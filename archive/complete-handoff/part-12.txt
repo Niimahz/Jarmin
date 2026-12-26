@@ -1,0 +1,2000 @@
+    "admit",
+    "entropy",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit"
+  ],
+  "physical_io": false,
+  "release": "50.01.01",
+  "uart": 2,
+  "route": [
+    "0x804eb020",
+    "0x801b115c",
+    "0x802075c8",
+    "0x8056787c",
+    "0x805678a4",
+    "0x804e0578",
+    "0x8067a498"
+  ],
+  "messages": [
+    [
+      "init",
+      9
+    ],
+    [
+      "read",
+      4139,
+      0
+    ],
+    [
+      "submit",
+      0
+    ],
+    [
+      "dispatch",
+      9,
+      0
+    ]
+  ],
+  "cases": [
+    {
+      "case": "0",
+      "bulk": [
+        [
+          2,
+          512,
+          512,
+          "b8f7067e520ed5794fddb8a1b42718b1735a10cccbaeb4f169f575631e99e713"
+        ],
+        [
+          129,
+          512,
+          512,
+          "64eee7f95178bde7b143d37a6f4bfa184df4e0a8e5462292bf8d7c4ae30a1b29"
+        ],
+        [
+          129,
+          512,
+          0,
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ]
+      ],
+      "completions": [
+        {
+          "pool": 4099,
+          "queue": 4100,
+          "submit": 7,
+          "notification": 8,
+          "pipe": 1,
+          "packet": 512,
+          "requested": 512,
+          "actual": 512,
+          "status": 0,
+          "events": [
+            "BEMP"
+          ]
+        },
+        {
+          "pool": 4099,
+          "queue": 4100,
+          "submit": 7,
+          "notification": 8,
+          "pipe": 2,
+          "packet": 512,
+          "requested": 512,
+          "actual": 512,
+          "status": 2,
+          "events": [
+            "BRDY"
+          ]
+        },
+        {
+          "pool": 4099,
+          "queue": 4100,
+          "submit": 7,
+          "notification": 8,
+          "pipe": 2,
+          "packet": 512,
+          "requested": 512,
+          "actual": 0,
+          "status": 2,
+          "events": [
+            "BRDY"
+          ]
+        }
+      ],
+      "pipes": [
+        [
+          0,
+          16402,
+          512
+        ],
+        [
+          0,
+          32899,
+          8
+        ],
+        [
+          0,
+          16513,
+          512
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202000200070581020002000705830308000a",
+      "generation": 2,
+      "returned": 0,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          32
+        ],
+        [
+          568,
+          32
+        ],
+        [
+          32,
+          568
+        ],
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "1",
+      "bulk": [
+        [
+          4,
+          65,
+          65,
+          "ef2e149bcffb5cd6aa3d58f8b11fd5a8e588615232f3e00825b9003d42cb16e2"
+        ],
+        [
+          134,
+          512,
+          65,
+          "946819e284b61ab43ee5623a41a6d0b50e342ecc3a3b18ed54a3570078f2d3be"
+        ],
+        [
+          134,
+          512,
+          0,
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ]
+      ],
+      "completions": [
+        {
+          "pool": 4099,
+          "queue": 4100,
+          "submit": 7,
+          "notification": 8,
+          "pipe": 1,
+          "packet": 64,
+          "requested": 65,
+          "actual": 65,
+          "status": 0,
+          "events": [
+            "BRDY",
+            "BEMP"
+          ]
+        },
+        {
+          "pool": 4099,
+          "queue": 4100,
+          "submit": 7,
+          "notification": 8,
+          "pipe": 2,
+          "packet": 64,
+          "requested": 512,
+          "actual": 65,
+          "status": 2,
+          "events": [
+            "BRDY",
+            "BRDY"
+          ]
+        },
+        {
+          "pool": 4099,
+          "queue": 4100,
+          "submit": 7,
+          "notification": 8,
+          "pipe": 2,
+          "packet": 64,
+          "requested": 512,
+          "actual": 0,
+          "status": 2,
+          "events": [
+            "BRDY"
+          ]
+        }
+      ],
+      "pipes": [
+        [
+          0,
+          16404,
+          64
+        ],
+        [
+          0,
+          32901,
+          4
+        ],
+        [
+          0,
+          16518,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050402400000070586024000000705850304000a",
+      "generation": 4,
+      "returned": 1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          33
+        ],
+        [
+          97,
+          32
+        ],
+        [
+          32,
+          97
+        ],
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "3",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16402,
+          64
+        ],
+        [
+          0,
+          32899,
+          4
+        ],
+        [
+          0,
+          16513,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202400000070581024000000705830304000a",
+      "generation": 6,
+      "returned": 3,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          35
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "8",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16404,
+          64
+        ],
+        [
+          0,
+          32901,
+          8
+        ],
+        [
+          0,
+          16518,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050402400000070586024000000705850308000a",
+      "generation": 8,
+      "returned": 8,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          40
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "timeout",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16402,
+          64
+        ],
+        [
+          0,
+          32899,
+          8
+        ],
+        [
+          0,
+          16513,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202400000070581024000000705830308000a",
+      "generation": 10,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "timeout_queue",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16404,
+          64
+        ],
+        [
+          0,
+          32901,
+          8
+        ],
+        [
+          0,
+          16518,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050402400000070586024000000705850308000a",
+      "generation": 12,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "detach",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16402,
+          64
+        ],
+        [
+          0,
+          32899,
+          8
+        ],
+        [
+          0,
+          16513,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202400000070581024000000705830308000a",
+      "generation": 14,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "busy",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16404,
+          64
+        ],
+        [
+          0,
+          32901,
+          8
+        ],
+        [
+          0,
+          16518,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050402400000070586024000000705850308000a",
+      "generation": 16,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "rpc_full",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16402,
+          64
+        ],
+        [
+          0,
+          32899,
+          8
+        ],
+        [
+          0,
+          16513,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202400000070581024000000705830308000a",
+      "generation": 18,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          0
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "rpc_alloc12",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16404,
+          64
+        ],
+        [
+          0,
+          32901,
+          8
+        ],
+        [
+          0,
+          16518,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050402400000070586024000000705850308000a",
+      "generation": 20,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          0
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "rpc_alloc32",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16402,
+          64
+        ],
+        [
+          0,
+          32899,
+          8
+        ],
+        [
+          0,
+          16513,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202400000070581024000000705830308000a",
+      "generation": 22,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          0
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "rpc_reject",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16404,
+          64
+        ],
+        [
+          0,
+          32901,
+          8
+        ],
+        [
+          0,
+          16518,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050402400000070586024000000705850308000a",
+      "generation": 24,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          0
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "enqueue",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "rpc_wait",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16402,
+          64
+        ],
+        [
+          0,
+          32899,
+          8
+        ],
+        [
+          0,
+          16513,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202400000070581024000000705830308000a",
+      "generation": 26,
+      "returned": -1,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          0
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "rpc_retry",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16404,
+          64
+        ],
+        [
+          0,
+          32901,
+          8
+        ],
+        [
+          0,
+          16518,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050402400000070586024000000705850308000a",
+      "generation": 28,
+      "returned": 8,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          40
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    },
+    {
+      "case": "8",
+      "bulk": [],
+      "completions": [],
+      "pipes": [
+        [
+          0,
+          16402,
+          64
+        ],
+        [
+          0,
+          32899,
+          8
+        ],
+        [
+          0,
+          16513,
+          64
+        ]
+      ],
+      "configuration": "0902270001010080320904000003ff00000007050202400000070581024000000705830308000a",
+      "generation": 30,
+      "returned": 8,
+      "frame_sizes": [
+        [
+          32,
+          32
+        ],
+        [
+          32,
+          40
+        ],
+        [
+          32,
+          32
+        ]
+      ],
+      "rpc": [
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ],
+        [
+          "rpc",
+          "lock",
+          "enqueue",
+          "wait",
+          "ack",
+          "unlock"
+        ]
+      ]
+    }
+  ]
+}
+
+===== FILE pending-ack/capture-events.json =====
+{
+  "50.01.01": [
+    {
+      "enabled": 0,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 0,
+      "pending": 1,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 0,
+      "pending": 2,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 0,
+      "pending": 3,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 0,
+      "pending": 4,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 0,
+      "pending": 5,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 0,
+      "pending": 6,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 0,
+      "pending": 7,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 1,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 2,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 3,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 4,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 5,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 6,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 1,
+      "pending": 7,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 1,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 2,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 3,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 4,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 5,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 6,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 2,
+      "pending": 7,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 1,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 2,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 3,
+      "selectors": [
+        5,
+        3
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 4,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 5,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 6,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 3,
+      "pending": 7,
+      "selectors": [
+        5,
+        3
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 1,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 2,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 3,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 4,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 5,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 6,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 4,
+      "pending": 7,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 1,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 2,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 3,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 4,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 5,
+      "selectors": [
+        4,
+        3
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 6,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 5,
+      "pending": 7,
+      "selectors": [
+        4,
+        3
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 1,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 2,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 3,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 4,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 5,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 6,
+      "selectors": [
+        4,
+        5
+      ]
+    },
+    {
+      "enabled": 6,
+      "pending": 7,
+      "selectors": [
+        4,
+        5
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 0,
+      "selectors": [
+        0
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 1,
+      "selectors": [
+        3
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 2,
+      "selectors": [
+        5
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 3,
+      "selectors": [
+        5,
+        3
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 4,
+      "selectors": [
+        4
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 5,
+      "selectors": [
+        4,
+        3
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 6,
+      "selectors": [
+        4,
+        5
+      ]
+    },
+    {
+      "enabled": 7,
+      "pending": 7,
+      "selectors": [
+        4,
+        5,
+        3
+      ]
+    },
+    {
+      "allocated": false,
+      "queue_result": 0,
+      "released": false,
+      "cleared": []
+    },
+    {
+      "allocated": true,
+      "queue_result": -50,
+      "released": true,
+      "cleared": [
+        [
+          64,
+          65279
+        ],
+        [
+          70,
+          65531
+        ]
+      ]
+    },
+    {
+      "allocated": true,
+      "queue_result": -1,
+      "released": true,
+      "cleared": [
+        [
+          64,
+          65279
+        ],
+        [
+          70,
+          65531
+        ]
+      ]
+    }
+  ],
+  "50.00.07": [
