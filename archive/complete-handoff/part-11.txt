@@ -1,0 +1,2000 @@
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 102
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 103
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 104
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 105
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 106
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 107
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 108
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 109
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 110
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 111
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 112
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 113
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 114
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 115
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 116
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 117
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 118
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 119
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 120
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 121
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 122
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 123
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 124
+          },
+          {
+            "event": "signal",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 125
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 125
+          },
+          {
+            "event": "worker",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 125
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 125
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 125
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 125
+          }
+        ]
+      },
+      {
+        "sem": false,
+        "start": 4294967295,
+        "delta": 1,
+        "deadline": 0,
+        "result": 0,
+        "end": 0,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967295
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967295
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967295
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967295
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967295
+          },
+          {
+            "event": "signal",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 0
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 0
+          },
+          {
+            "event": "worker",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 0
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 0
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 0
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 0
+          }
+        ]
+      },
+      {
+        "sem": false,
+        "start": 4294967280,
+        "delta": 32,
+        "deadline": 16,
+        "result": 0,
+        "end": 16,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967280
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967280
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967280
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967280
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967280
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967281
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967282
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967283
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967284
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967285
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967286
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967287
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967288
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967289
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967290
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967291
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967292
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967293
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967294
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4294967295
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 0
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 1
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 2
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 3
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 4
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 5
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 6
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 7
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 8
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 9
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 10
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 11
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 12
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 13
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 14
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 15
+          },
+          {
+            "event": "signal",
+            "task": 587276544,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 16
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 16
+          },
+          {
+            "event": "worker",
+            "task": 587276800,
+            "owner": 587276544,
+            "timer": 5365648,
+            "tick": 16
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 16
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 16
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276544,
+            "timer": 0,
+            "tick": 16
+          }
+        ]
+      },
+      {
+        "sem": true,
+        "start": 100,
+        "delta": 25,
+        "deadline": 125,
+        "result": 1,
+        "end": 124,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 101
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 102
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 103
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 104
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 105
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 106
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 107
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 108
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 109
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 110
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 111
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 112
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 113
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 114
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 115
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 116
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 117
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 118
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 119
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 120
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 121
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 122
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 123
+          },
+          {
+            "event": "post",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 124
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 124
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 124
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 124
+          },
+          {
+            "event": "post",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 124
+          }
+        ]
+      },
+      {
+        "sem": true,
+        "start": 4294967295,
+        "delta": 1,
+        "deadline": 0,
+        "result": 1,
+        "end": 4294967295,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "post",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "post",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 4294967295
+          }
+        ]
+      },
+      {
+        "sem": true,
+        "start": 4294967280,
+        "delta": 32,
+        "deadline": 16,
+        "result": 1,
+        "end": 15,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967281
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967282
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967283
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967284
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967285
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967286
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967287
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967288
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967289
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967290
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967291
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967292
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967293
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967294
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 0
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 1
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 2
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 3
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 5
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 6
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 7
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 8
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 9
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 10
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 11
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 12
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 13
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 14
+          },
+          {
+            "event": "post",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 15
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 15
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 15
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 15
+          },
+          {
+            "event": "post",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 15
+          }
+        ]
+      },
+      {
+        "sem": true,
+        "start": 100,
+        "delta": 25,
+        "deadline": 125,
+        "result": 0,
+        "end": 125,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 100
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 101
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 102
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 103
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 104
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 105
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 106
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 107
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 108
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 109
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 110
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 111
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 112
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 113
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 114
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 115
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 116
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 117
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 118
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 119
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 120
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 121
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 122
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 123
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 124
+          },
+          {
+            "event": "signal",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 125
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 125
+          },
+          {
+            "event": "worker",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 125
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 125
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 125
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 125
+          },
+          {
+            "event": "post",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 125
+          }
+        ]
+      },
+      {
+        "sem": true,
+        "start": 4294967295,
+        "delta": 1,
+        "deadline": 0,
+        "result": 0,
+        "end": 0,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "signal",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 0
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 0
+          },
+          {
+            "event": "worker",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 0
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 0
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 0
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 0
+          },
+          {
+            "event": "post",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 0
+          }
+        ]
+      },
+      {
+        "sem": true,
+        "start": 4294967280,
+        "delta": 32,
+        "deadline": 16,
+        "result": 0,
+        "end": 16,
+        "trace": [
+          {
+            "event": "park",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "worker_wait",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "switch",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967280
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967281
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967282
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967283
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967284
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967285
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967286
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967287
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967288
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967289
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967290
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967291
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967292
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967293
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967294
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4294967295
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 0
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 1
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 2
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 3
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 4
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 5
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 6
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 7
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 8
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 9
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 10
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 11
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 12
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 13
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 14
+          },
+          {
+            "event": "tick",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 15
+          },
+          {
+            "event": "signal",
+            "task": 587276544,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 16
+          },
+          {
+            "event": "switch",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 16
+          },
+          {
+            "event": "worker",
+            "task": 587276800,
+            "owner": 587276800,
+            "timer": 5365672,
+            "tick": 16
+          },
+          {
+            "event": "switch",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 16
+          },
+          {
+            "event": "resume",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 16
+          },
+          {
+            "event": "cancel_timer",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 16
+          },
+          {
+            "event": "post",
+            "task": 587276288,
+            "owner": 587276800,
+            "timer": 0,
+            "tick": 16
+          }
+        ]
+      }
+    ],
+    "conditions": [
+      [
+        587276544,
+        587276288,
+        587276544,
+        587276288
+      ],
+      [
+        587277056,
+        587276544,
+        587276288,
+        587276544,
+        587277056,
+        587276544,
+        587276288,
+        587277056,
+        587276288
+      ]
+    ],
+    "early_signal": [
+      [
+        "switch",
+        587276288
+      ],
+      [
+        "switch",
+        587276544
+      ],
+      [
+        "post",
+        587276544
+      ],
+      [
+        "switch",
+        587276288
+      ],
+      [
+        "take",
+        587276288
+      ],
+      [
+        "switch",
+        587276544
+      ]
+    ]
+  },
+  "callback_split": 32,
+  "arm_entry_executed": true,
+  "ready_before": 0,
+  "ready_after": 1,
+  "rejections": [
+    -15,
+    -15,
+    -15,
+    -16,
+    -17,
+    -18,
+    -18,
+    "admit",
+    "scheduler",
+    "entropy_test",
+    "thread_id"
+  ],
+  "context_confirmed": true,
+  "bare_runtime_status": -3,
+  "missing_profile_status": -12,
+  "missing_context_status": -10,
+  "first_open_from_entry": true,
+  "virtual_services": true,
+  "startup": 0,
+  "callbacks": [
+    "admit",
+    "admit",
+    "scheduler",
+    "admit",
+    "scheduler",
+    "entropy_test",
+    "admit",
+    "scheduler",
+    "entropy_test",
+    "thread_id",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "scheduler",
+    "entropy_test",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
+    "admit",
