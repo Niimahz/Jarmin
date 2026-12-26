@@ -1,0 +1,2000 @@
+#include <stdio.h>
+static _Alignas(64) uint8_t buf[JR_CHUNK];
+static unsigned state,fail;
+static int prepare(void *ctx,uint8_t *data,size_t n){
+    assert(!ctx && !state && data==buf && n==sizeof buf);
+    state=1;return fail==1;
+}
+static int32_t read_irq(uint32_t device,uint8_t *data,uint32_t *n){
+    assert(state==1 && data==buf && *n==8 && device==1);
+    state=2;data[0]=77;*n=1;return fail==2;
+}
+static int reclaim(void *ctx,uint8_t *data,size_t n){
+    assert(!ctx && data==buf && state && n==sizeof buf);
+    if(fail==3){fail=0;return -1;}
+    state=0;return 0;
+}
+static int idle(void *ctx,uint32_t gen,uint32_t device,unsigned ep){
+    assert(!ctx && state && gen==7 && device==1 && ep==131);return 0;
+}
+int main(void){
+ for(unsigned i=0;i<4;i++){
+    struct jr_lease l={.slot=1,.port={.generation=7},.observed_interrupt_in=131,.interrupt_packet=8};
+    struct jr_oem_irq p={.generation=7,.device=1,.endpoint=131,.packet=8,
+        .timeout_ms=20,.kind=JR_ACTUAL,.receive=read_irq,.memory=JR_DMA_RX,
+        .dma={buf+1,sizeof buf,prepare,reclaim}};
+    assert(jr_attach_irq(&l,&p)<0);
+    p.dma.buffer=buf;
+    assert(!jr_attach_irq(&l,&p));
+    fail=i;uint8_t out[8]={99};size_t n;
+    int rc=jr_oem_irq_read(&p,131,out,8,20,&n);
+    if(i){
+        assert(rc<0 && !n && out[0]==99 && state && p.device_owns && p.blocked);
+        assert(jr_retire_front(&l)<0 && p.device_owns);
+        p.confirm_idle=idle;
+    }else assert(!rc && n==1 && out[0]==77 && !state);
+    assert(!jr_retire_front(&l) && !state && !p.device_owns);
+ }
+ puts("PASS simulated DMA ownership, alignment, prepare, read, reclaim, drain");
+}
+
+
+===== FILE pending-ack/test/early_usb.c =====
+#include "../radio/early_usb.h"
+#include <assert.h>
+static struct jarmin_radio_state remote;
+static unsigned probes;
+static int stale;
+static int probe(void *ctx,const uint8_t *q,size_t n,uint8_t *r,size_t cap,size_t *used)
+{
+    (void)ctx;
+    ++probes;
+    int rc=jr_garmin_front_probe(q,n,r,cap,used);
+    if (!rc && stale) r[7]^=1;
+    return rc;
+}
+static int send(void *ctx,const uint8_t *p,size_t n)
+{
+    (void)ctx;
+    return jarmin_radio_decode(&remote,p,n);
+}
+static unsigned reads;
+static unsigned expected_probes;
+static uint8_t vendor_low=0xac;
+static int control_read(void *ctx,uint32_t key,const uint8_t setup[8],uint8_t *d,size_t cap,size_t *used)
+{
+    (void)ctx;
+    assert(key && probes==expected_probes && cap==18 && setup[0]==0x80 && setup[1]==6);
+    for (size_t i=0;i<18;++i) d[i]=0;
+    d[0]=18; d[1]=1; d[7]=64; d[8]=vendor_low; d[9]=5; d[10]=0xa8; d[11]=0x12; d[17]=1;
+    *used=18;
+    ++reads;
+    return 0;
+}
+static unsigned drained, resumed;
+static int drain(void *ctx,uint32_t key)
+{
+    (void)ctx;
+    assert(key==14);
+    return ++drained==1 ? -1 : 0;
+}
+static int resume(void *ctx,uint32_t key)
+{
+    (void)ctx;
+    assert(key==14 && drained>=2);
+    return ++resumed==1 ? -1 : 0;
+}
+int main(void)
+{
+    uint8_t d[18]={18,1,0,2,0,0,0,64,0xac,5,0xa8,0x12,0,1,0,0,0,1};
+    struct jr_event_sender sender={0};
+    struct jr_enumerated_usb slots[2]={{9,d,18},{0,NULL,0}};
+    assert(jr_radio_enumerated(&sender,slots,probe,send,NULL)==JR_FRONT_STOCK && !probes);
+    slots[1]=(struct jr_enumerated_usb){1,d,8};
+    assert(jr_radio_enumerated(&sender,slots,probe,send,NULL)==JR_FRONT_WAIT && !probes);
+    slots[1].length=18;
+    stale=1;
+    assert(jr_radio_enumerated(&sender,slots,probe,send,NULL)==JR_FRONT_WAIT && !remote.generation[1]);
+    stale=0;
+    assert(jr_radio_enumerated(&sender,slots,probe,send,NULL)==JR_FRONT_NEGOTIATE && remote.generation[1]);
+    slots[1].attachment=2;
+    d[8]=0x34;
+    assert(jr_radio_enumerated(&sender,slots,probe,send,NULL)==JR_FRONT_STOCK && probes==3);
+    assert(!remote.generation[0] && !remote.generation[1]);
+    expected_probes=probes+1;
+    assert(jr_radio_front_changed(&sender,3,probe,control_read,send,NULL)==JR_FRONT_NEGOTIATE);
+    assert(reads==1 && remote.generation[1]);
+    stale=1;
+    assert(jr_radio_front_changed(&sender,4,probe,control_read,send,NULL)==JR_FRONT_WAIT);
+    assert(reads==1 && !remote.generation[1]);
+    stale=0;
+    vendor_low=0x34;
+    expected_probes=probes+1;
+    assert(jr_radio_front_changed(&sender,4,probe,control_read,send,NULL)==JR_FRONT_STOCK);
+    assert(reads==2 && !remote.generation[1]);
+    struct jr_manual_usb mode={0};
+    remote=(struct jarmin_radio_state){0};
+    unsigned before=probes;
+    assert(jr_manual_front_changed(&mode,10,probe,control_read,send,NULL)==JR_FRONT_STOCK);
+    jr_usb_button_pressed(&mode); /* Existing stock attachment stays under its owner. */
+    assert(!mode.armed && probes==before);
+    assert(jr_manual_front_changed(&mode,0,probe,control_read,send,NULL)==JR_FRONT_STOCK);
+    jr_usb_button_pressed(&mode);
+    jr_usb_button_pressed(&mode);
+    assert(jr_manual_front_changed(&mode,0,probe,control_read,send,NULL)==JR_FRONT_STOCK && mode.armed);
+    vendor_low=0xac;
+    stale=1;
+    assert(jr_manual_front_changed(&mode,11,probe,control_read,send,NULL)==JR_FRONT_WAIT);
+    stale=0;
+    expected_probes=probes+1;
+    assert(jr_manual_front_changed(&mode,11,probe,control_read,send,NULL)==JR_FRONT_NEGOTIATE);
+    before=probes;
+    assert(jr_manual_front_changed(&mode,11,probe,control_read,send,NULL)==JR_FRONT_NEGOTIATE && probes==before);
+    assert(jr_manual_front_changed(&mode,12,probe,control_read,send,NULL)==JR_FRONT_STOCK);
+    assert(!mode.armed && !remote.generation[1] && probes==before);
+    assert(jr_manual_front_changed(&mode,0,probe,control_read,send,NULL)==JR_FRONT_STOCK);
+    jr_usb_button_pressed(&mode);
+    expected_probes=probes+1;
+    vendor_low=0x34;
+    assert(jr_manual_front_changed(&mode,13,probe,control_read,send,NULL)==JR_FRONT_STOCK);
+    assert(jr_manual_front_changed(&mode,0,probe,control_read,send,NULL)==JR_FRONT_STOCK);
+    jr_usb_button_pressed(&mode);
+    stale=1;
+    assert(jr_manual_front_changed(&mode,14,probe,control_read,send,NULL)==JR_FRONT_WAIT);
+    assert(jr_manual_return_stock(&mode,13,drain,resume,NULL)==JR_FRONT_WAIT && !drained);
+    assert(jr_manual_return_stock(&mode,14,drain,resume,NULL)==JR_FRONT_WAIT && !resumed);
+    assert(jr_manual_front_changed(&mode,14,probe,control_read,send,NULL)==JR_FRONT_WAIT);
+    assert(jr_manual_return_stock(&mode,14,drain,resume,NULL)==JR_FRONT_WAIT);
+    assert(jr_manual_return_stock(&mode,14,drain,resume,NULL)==JR_FRONT_STOCK);
+    assert(jr_manual_return_stock(&mode,14,drain,resume,NULL)==JR_FRONT_STOCK && drained==2 && resumed==2);
+}
+
+
+===== FILE pending-ack/test/event-results.txt =====
+PASS: faceplate only, reconnect, duplicate event, timeout, cleanup and no dashboard fallback
+PASS mock IRQ read, timeout, errors, short capacity, oversized count, truncated reply, stale generation
+PASS 05ac:12a8 manual, generation, interface, endpoints, mock OUT/IN, release, detach
+PASS simulated DMA ownership, alignment, prepare, read, reclaim, drain
+PASS channel binding, duplicate and 15 invalid inputs
+PASS seven CPU0 completion translations
+PASS 10 bulk provider cases including short I/O, stale generation, oversize and failure
+PASS 9 partial/malformed request cases and stale Garmin reply
+Bare runtime before platform initialization: -3
+PASS 8 ARM mailbox rejection cases, empty on retry
+PASS 11 ARM TX rejection cases
+ARM cold start 0 rejected invalid setups 11
+PASS OpenSSL ARM lock creation, ownership, recursion rejection and release x3
+Stock mutex counts {'created': [3723484, 3723516, 3723544, 3723572, 3723600, 3723628], 'sha256': 'c126d6f145a8ecf04a1784ab4b81429edfc3a41d5ae5bfacbfced1bb1d301c77', 'task_memory': 'synthetic', 'before_start': {'init': 2, 'attempt': 3, 'unlock': 2}, 'total': {'init': 6, 'attempt': 10, 'unlock': 383}, 'after_start': {'init': 3, 'attempt': 3, 'unlock': 9}, 'crypto_locks': [3723572, 3723600, 3723628], 'usb_end': {'init': 6, 'attempt': 10, 'unlock': 383}}
+PASS 6 mutex and 6 semaphore cases, 42 stock switches, modeled pulse source
+PASS condition signal [587276544, 587276288, 587276544, 587276288]
+PASS two-waiter broadcast [587277056, 587276544, 587276288, 587276544, 587277056, 587276544, 587276288, 587277056, 587276288]
+PASS early notification order [('switch', 587276288), ('switch', 587276544), ('post', 587276544), ('switch', 587276288), ('take', 587276288), ('switch', 587276544)]
+PASS 15 ARM ELF client + host radio C + stock SH routines, modeled IO
+Bare runtime before platform initialization: -3
+PASS 8 ARM mailbox rejection cases, empty on retry
+PASS 11 ARM TX rejection cases
+ARM cold start 0 rejected invalid setups 11
+PASS OpenSSL ARM lock creation, ownership, recursion rejection and release x3
+Stock mutex counts {'created': [3723484, 3723516, 3723544, 3723572, 3723600, 3723628], 'sha256': 'c126d6f145a8ecf04a1784ab4b81429edfc3a41d5ae5bfacbfced1bb1d301c77', 'task_memory': 'synthetic', 'before_start': {'init': 2, 'attempt': 3, 'unlock': 2}, 'total': {'init': 6, 'attempt': 10, 'unlock': 383}, 'after_start': {'init': 3, 'attempt': 3, 'unlock': 9}, 'crypto_locks': [3723572, 3723600, 3723628], 'usb_end': {'init': 6, 'attempt': 10, 'unlock': 383}}
+PASS 6 mutex and 6 semaphore cases, 42 stock switches, modeled pulse source
+PASS condition signal [587276544, 587276288, 587276544, 587276288]
+PASS two-waiter broadcast [587277056, 587276544, 587276288, 587276544, 587277056, 587276544, 587276288, 587277056, 587276288]
+PASS early notification order [('switch', 587276288), ('switch', 587276544), ('post', 587276544), ('switch', 587276288), ('take', 587276288), ('switch', 587276544)]
+PASS 15 ARM ELF client + host radio C + stock SH routines, modeled IO
+PASS both CPU0 releases, matching serialized frame streams {'cases': 15, 'garmin_to_cpu0': 44, 'scif_to_garmin_vm': 39, 'ack_frames': 39}
+PASS four integrated USB channel profiles on both CPU0 releases
+PASS 577 bytes per direction per CPU0 release
+PASS single 512-byte bulk packet each way across three serial frames
+BRDY 0x198e1124 0x198e122c 0x198e2db8
+BEMP 0x198e1134 0x198e1230 0x198e2f6e
+NRDY 0x198e1144 0x198e1234 0x198e2eaa
+BRDY 0x198e1130 0x198e1238 0x198e2dc4
+BEMP 0x198e1140 0x198e123c 0x198e2f7a
+NRDY 0x198e1150 0x198e1240 0x198e2eb6
+
+
+===== FILE pending-ack/test/event_rx407.py =====
+"""VM faults at the task/port boundary. No manual receive or retirement."""
+from pnd_queue407 import Queue,DATA,register,ELFFile,Device,UC_HOOK_CODE,UC_ARM_REG_LR,UC_ARM_REG_PC,UC_ARM_REG_R0,UC_ARM_REG_R1
+import struct
+message=b'JIO1'+bytes([3,1,129,0])+struct.pack('>III',7,0,0)
+def packet(seq):
+ return struct.pack('<III',20,0x4a52,24)+struct.pack('>I',seq)+message
+v=Queue();v.descriptor(2,64);v.configure(512,registration=register);v.install()
+with open('pnd407-arm.LAB.elf','rb') as f:
+ table=ELFFile(f).get_section_by_name('.symtab')
+ def entry(name):return table.get_symbol_by_name(name)[0]['st_value']
+ v.bind_receiver(entry('jr_receive407'),DATA,entry('jr_bind407'))
+ v.route_producer(entry('jr_enqueue407'))
+ v.route_consumer(entry)
+ notify=entry('jr_notify407')&~1
+ space_entry=entry('jr_space407')
+ receipt=entry('jr_credit407')
+v.start_session(bytes,struct.pack('<III',0,5,0))
+attempts=[];delays=[]
+def inject(u,pc,*args):
+ if pc==notify:
+  attempts.append(v.word(v.ctx+48))
+  if len(attempts)==1:u.reg_write(UC_ARM_REG_R1,1)
+  return
+ if pc==0x801b083c:
+  assert u.reg_read(UC_ARM_REG_R0)==2 and not v.word(v.app+24)
+  assert v.live and v.word(v.ctx+48)==attempts[0] and not v.drained
+  delays.append(2)
+ u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+for pc in (notify,0x80289d90,0x801b083c):
+ v.u.hook_add(UC_HOOK_CODE,inject,begin=pc,end=pc)
+out=0x20001e00
+v.receive(packet(1))
+assert attempts==[v.current]*2 and delays==[2] and v.drained==1
+def space(gen=7):
+ v.args(v.ctx,gen);v.call(space_entry)
+ return v.u.reg_read(UC_ARM_REG_R0)
+def take(expected):
+ before=bytes(v.u.mem_read(out,532))
+ assert v.take(out,len(expected)-1,7)==v.take(out,532,8)==0xffffffff
+ assert before==bytes(v.u.mem_read(out,532))
+ assert v.take(out,532,7)==len(expected)
+ assert bytes(v.u.mem_read(out,len(expected)))==expected
+def credit(done):
+ buf=0x20001400
+ v.args(v.ctx,buf,32);v.call(receipt)
+ assert v.u.reg_read(UC_ARM_REG_R0)==(32 if done else 0)
+ if done:
+  raw=bytes(v.u.mem_read(buf,32))
+  assert int.from_bytes(raw[8:12],'big')==done
+  assert raw[16:20]==bytes([126,1,0,0]) and int.from_bytes(raw[20:24],'big')==7
+assert space()==5 and space(8)==0xffffffff
+credit(0)
+v.receive(packet(2))
+assert space()==4 and v.word(v.ctx+600)==2
+# A replay must leave the previous two messages untouched.
+Device.receive(v,packet(1))
+v.process_event(0x100)
+assert not v.live and not v.word(v.app+24) and space()==4
+assert v.word(v.ctx+608)==0xffffffff and v.word(v.ctx+16)==2
+assert len(attempts)==4
+take(message);credit(1);take(message);credit(2)
+assert not v.take(out,532,7) and delays==[2] and v.drained==3
+print('PASS OEM retry, two unread results preserved across replay')
+def payload(seq):
+ n=(512,0,475,476,1,477,127,511)[seq%8]
+ return b'JIO1'+bytes([3,1,129,0])+struct.pack('>III',7,0,n)+bytes((seq+13*i)%256 for i in range(n))
+def send(seq):
+ msg=payload(seq)
+ raw=struct.pack('<III',20,0x4a52,len(msg)+4)+struct.pack('>I',seq)+msg
+ for j in range(0,len(raw),512):v.receive(raw[j:j+512])
+ if len(raw)==512:v.receive(b'')
+ assert not v.live
+ return msg
+expected=[]
+for seq in range(3,9):
+ expected.append(send(seq))
+ assert space()==6-len(expected)
+assert space()==0 and v.word(v.ctx+16)==8
+free=v.frees
+send(9)
+assert v.frees==free+1 and v.word(v.ctx+616)==1 and v.word(v.ctx+16)==8
+assert v.bind_live(32)==0xffffffff
+# Reject stale generation even if a caller mistakenly edits the active epoch.
+v.put(v.ctx+12,8)
+assert space(8)==0xffffffff and v.take(out,532,8)==0xffffffff
+v.put(v.ctx+12,7)
+# Release one slot then retransmit the skipped sequence. Subsequent sends
+# obey the local space check. This test does not model a radio ACK link.
+for seq in range(9,75):
+ take(expected.pop(0))
+ assert space()==1
+ credit(seq-6)
+ expected.append(send(seq))
+ assert space()==0 and v.word(v.ctx+16)==seq
+for msg in expected:take(msg)
+credit(74)
+assert space()==6 and not v.take(out,532,7) and v.word(v.ctx+616)==1
+assert not v.live and v.frees==77 and v.drained==75
+assert v.word(v.ctx+612)==2
+for offset,bad in ((612,6),(600,7)):
+ old=v.word(v.ctx+offset);v.put(v.ctx+offset,bad)
+ assert space()==0xffffffff and v.take(out,532,7)==0xffffffff
+ v.put(v.ctx+offset,old)
+print('PASS 72 variable payloads, six slots, 12 wraps, full rejection, manual retry, stale epoch, corrupt indices')
+
+
+===== FILE pending-ack/test/fifo_receive.py =====
+from run_bulk import BUF
+from run_consumer import MMIO,ACTIVE,STATE,SLOT,BEGIN
+def transfer(v,delta,req,payload,config=0x8083):
+    pipe=v.rd(req+24,2)
+    cap=v.rd(req+16,4)
+    ptr=v.rd(req+8,4)
+    assert pipe in (6,7) and cap in (4,8) and len(payload)<=cap
+    v.allow_lower=True
+    v.w(MMIO+108,2,cap)
+    v.w(0x38099d34+12*pipe,2,pipe)
+    v.w(0x38099d34+12*pipe+10,2,0)
+    v.w(MMIO+104,2,config)
+    v.w(MMIO+0xd0+2*pipe,2,0xc0)
+    v.w(MMIO+108,2,0x1000|cap)
+    v.w(MMIO+8,2,1)
+    v.w(MMIO+94,2,0x1000)
+    v.w(MMIO+0xd2,2,0xc0)
+    v.w(STATE+2*pipe,2,0)
+    v.pc=BEGIN+delta
+    v.r[11:14]=[2,SLOT,0x198e065e+delta]
+    v.r[9]=17;v.r[15]-=12
+    for _ in range(500):
+        if v.pc==0x198df6d8+delta:break
+        v.step()
+    else:raise RuntimeError(hex(v.pc))
+    assert v.r[4:7]==[pipe,cap,ptr] and v.rd(ACTIVE+4*pipe,4)==req
+    assert v.rd(STATE+2*pipe,2)==1 and len(v.arrival)==1
+    v.invoke(0x198df6d8+delta,pipe,cap,ptr)
+    assert v.r[0]==0 and v.rd(0x38099b14+pipe*4,4)==cap
+    v.w(MMIO+34,2,0x2000|len(payload))
+    v.fifo_in=bytearray(payload+b'\xa5'*((-len(payload))%4))
+    v.invoke(0x198dfa64+delta,pipe)
+    assert v.rd(0x38099b64+4*pipe,4)==len(payload),(v.r[0],v.mmio)
+    assert v.rd(0x38099b14+4*pipe,4)==cap-len(payload)
+    assert bytes(v.rd(ptr+i,1) for i in range(len(payload)))==payload
+    v.invoke(0x198dfbba+delta,pipe,2 if len(payload)<cap else 0)
+    assert v.rd(req+16,4)==len(payload)
+
+
+===== FILE pending-ack/test/front_bind.c =====
+#include "../radio/front_bind.h"
+#include <assert.h>
+#include <string.h>
+#include <stdio.h>
+static uint8_t dev[]={18,1,0,2,0,0,0,64,0xac,5,0xa8,0x12,0,1,0,0,0,1};
+static uint8_t cfg[]={9,2,39,0,1,1,0,128,50,9,4,0,0,3,255,0,0,0,
+    7,5,2,2,64,0,0,7,5,129,2,64,0,0,7,5,131,3,8,0,10};
+static struct jarmin_radio_state peer;
+static int probe(void*c,const uint8_t*q,size_t n,uint8_t*r,size_t cap,size_t*u){
+    (void)c;
+    if(n==JR_PROBE_BYTES) assert(!memcmp(q+8,dev,18));
+    return jr_garmin_front_probe(q,n,r,cap,u);
+}
+static int readdev(void*c,uint32_t key,const uint8_t*q,uint8_t*b,size_t n,size_t*u){
+    (void)c; assert(key==42 && q[1]==6 && n==18);
+    memcpy(b,dev,18); *u=18;return 0;
+}
+static int event(void*c,const uint8_t*q,size_t n){
+    (void)c;return jarmin_radio_decode(&peer,q,n);
+}
+static int truncate_reply;
+static int carrier(void*c,const uint8_t*q,size_t n,uint8_t*r,size_t cap,size_t*u){
+    uint8_t tmp[JR_HEADER+JR_CHUNK];assert(n<=sizeof tmp);memcpy(tmp,q,n);
+    int rc=jr_dispatch(c,tmp,n,r,cap,u);
+    if (!rc && truncate_reply && *u) --*u;
+    return rc;
+}
+static int opened, fail_release;
+static int claim(void*c,uint8_t i,uint8_t a){
+    (void)c;assert(!opened && !i && !a);opened=1;return 0;
+}
+static int release(void*c,uint8_t i){
+    (void)c;assert(opened && !i);if(fail_release)return -1;opened=0;return 0;
+}
+static int tx(void*c,uint8_t ep,void*b,size_t n,size_t*u){
+    (void)c;assert(opened && ep==2 && n==4 && !memcmp(b,"PING",4));*u=n;return 0;
+}
+static int rx(void*c,uint8_t ep,void*b,size_t n,int t,size_t*u){
+    (void)c;assert(opened && ep==129 && n==4 && t==25);memcpy(b,"PONG",4);*u=4;return 0;
+}
+static int behavior, calls;
+static int irq(void*c,uint8_t ep,uint8_t*b,size_t cap,int t,size_t*u){
+    (void)c;
+    assert(opened && ep==131 && cap==8 && t==20);
+    calls++;
+    if(behavior==1){*u=0;return 0;}
+    memcpy(b,"EVT",3); *u=behavior==3 ? cap+1 : 3;
+    return behavior==2 ? -1 : 0;
+}
+int main(void){
+    const struct jarmin_usb_port_ops drv={{claim,release,tx},rx};
+    struct jr_manual_usb m={0};
+    struct jr_lease lease={0};
+    struct jarmin_phone_port port={.ops=&drv,.configuration=cfg,.length=sizeof cfg};
+    jr_usb_button_pressed(&m);
+    assert(jr_manual_front_changed(&m,42,probe,readdev,event,NULL)==JR_FRONT_NEGOTIATE);
+    assert(peer.generation[1]);
+    assert(jr_bind_front(&m,42,&port,&lease)<0);
+    port.generation=peer.generation[1];
+    assert(jr_bind_front(&m,41,&port,&lease)<0);
+    cfg[14]=8;assert(jr_bind_front(&m,42,&port,&lease)<0);cfg[14]=255;
+    cfg[27]=3;assert(jr_bind_front(&m,42,&port,&lease)<0);cfg[27]=129;
+    port.length--;assert(jr_bind_front(&m,42,&port,&lease)<0);port.length++;
+    assert(!jr_bind_front(&m,42,&port,&lease));
+    assert(lease.observed_interrupt_in==0x83);
+    assert(jr_bind_front(&m,42,&port,&lease)<0);
+    struct jr_proxy proxy={.slot=1,.generation=port.generation,.channel=&lease,.exchange=carrier};
+    struct jarmin_usb_session session={0};
+    assert(!jarmin_usb_open(&session,&jr_proxy_ops.session,&proxy,cfg,sizeof cfg,0,0));
+    uint8_t notice[16]={0}; size_t got;
+    assert(jr_interrupt_read(&proxy,notice,16,20,&got)<0 && !got);
+    lease.interrupt_read=irq;
+    assert(jr_interrupt_read(&proxy,notice,7,20,&got)<0 && !got);
+    assert(jr_interrupt_read(&proxy,notice,16,0,&got)<0 && !got && !calls);
+    assert(!jr_interrupt_read(&proxy,notice,16,20,&got) && got==3 && !memcmp(notice,"EVT",3));
+    behavior=1; notice[0]=42;
+    assert(!jr_interrupt_read(&proxy,notice,16,20,&got) && !got && notice[0]==42);
+    for(behavior=2;behavior<=3;behavior++)
+        assert(jr_interrupt_read(&proxy,notice,16,20,&got)<0 && !got && notice[0]==42);
+    behavior=0;truncate_reply=1;
+    struct jr_proxy damaged=proxy;
+    assert(jr_interrupt_read(&damaged,notice,16,20,&got)<0 && !got && damaged.fenced);
+    assert(jr_interrupt_read(&damaged,notice,16,20,&got)<0 && calls==5);
+    truncate_reply=0;
+    char buf[4]="PING";size_t n;
+    assert(!jarmin_usb_transfer(&session,0,buf,4,&n) && n==4);
+    assert(!jr_proxy_ops.bulk_read(&proxy,session.ep.bulk_in,buf,4,25,&n) && n==4 && !memcmp(buf,"PONG",4));
+    assert(!jarmin_usb_close(&session) && !opened && !lease.claimed);
+    assert(jr_interrupt_read(&proxy,notice,16,20,&got)<0 && !got && calls==5);
+    assert(!jr_proxy_ops.session.claim(&proxy,0,0));
+    fail_release=1;
+    assert(jr_retire_front(&lease)<0 && opened && !lease.port.generation);
+    assert(jr_proxy_ops.bulk_read(&proxy,129,buf,4,25,&n)<0 && !n);
+    assert(jr_interrupt_read(&proxy,notice,16,20,&got)<0 && !got && calls==5);
+    fail_release=0;
+    assert(!jr_retire_front(&lease) && !opened);
+    assert(jr_manual_front_changed(&m,0,probe,readdev,event,NULL)==JR_FRONT_STOCK);
+    assert(!peer.generation[1]);
+    jr_usb_button_pressed(&m);
+    assert(jr_manual_front_changed(&m,42,probe,readdev,event,NULL)==JR_FRONT_NEGOTIATE);
+    assert(port.generation!=peer.generation[1]);
+    assert(jr_bind_front(&m,42,&port,&lease)<0);
+    port.generation=peer.generation[1];
+    assert(!jr_bind_front(&m,42,&port,&lease));
+    assert(lease.observed_interrupt_in==0x83);
+    assert(jr_proxy_ops.session.claim(&proxy,0,0)<0 && !opened);
+    assert(!lease.interrupt_read);
+    lease.interrupt_read=irq;
+    struct jr_proxy fresh={.slot=1,.generation=port.generation,.channel=&lease,.exchange=carrier};
+    assert(!jr_proxy_ops.session.claim(&fresh,0,0));
+    assert(jr_interrupt_read(&proxy,notice,16,20,&got)<0 && !got && calls==5);
+    assert(!jr_interrupt_read(&fresh,notice,16,20,&got) && got==3 && calls==6);
+    puts("PASS mock IRQ read, timeout, errors, short capacity, oversized count, truncated reply, stale generation");
+    assert(!jr_retire_front(&lease));
+    puts("PASS 05ac:12a8 manual, generation, interface, endpoints, mock OUT/IN, release, detach");
+}
+
+
+===== FILE pending-ack/test/garmin_rx.py =====
+"""Garmin 4.07 parser in an isolated ARM VM. Synthetic ring and allocator."""
+from unicorn import Uc,UC_ARCH_ARM,UC_MODE_THUMB,UC_HOOK_CODE
+from unicorn.arm_const import *
+from stock407 import b,digest
+import struct
+if not __debug__:raise RuntimeError('assertions required')
+BASE=0x80100000
+ENTRY=0x80567a75
+R=0x25000000
+DATA=R+0x1000
+BLOCK=R+0x2000
+STOP=R+0x3000
+SIZE=1024
+REG=[UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3]
+class Receiver:
+ def __init__(self):
+  u=self.u=Uc(UC_ARCH_ARM,UC_MODE_THUMB)
+  u.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A8)
+  span=(len(b)+4095)&~4095
+  u.mem_map(BASE,span);u.mem_write(BASE,bytes(b));u.mem_protect(BASE,span,5)
+  u.mem_map(R,65536)
+  for pc in [0x8028a0fc,0x8028a264]:
+   u.hook_add(UC_HOOK_CODE,self.memory,begin=pc,end=pc)
+  self.reset()
+ def memory(self,u,pc,size,user):
+  a,kind,ptr,_=[u.reg_read(r) for r in REG]
+  if pc==0x8028a0fc:
+   assert 9<=a<=264 and kind==3 and (ptr==R+16 or ptr==R+0xefe0) and self.size==0
+   self.size=a
+   u.mem_write(ptr,struct.pack('<I',0 if self.exhausted else BLOCK))
+  else:
+   assert a==BLOCK and self.size
+   u.reg_write(REG[0],BLOCK)
+  u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+ def reset(self,start=0):
+  assert 0<=start<SIZE
+  self.u.mem_write(R,struct.pack('<HHIH',start,start,DATA,SIZE))
+ def indices(self):return struct.unpack('<HH',self.u.mem_read(R,4))
+ def feed(self,raw):
+  head,tail=self.indices()
+  if len(raw)>=(SIZE-(tail-head)%SIZE):raise BufferError
+  first=min(len(raw),SIZE-tail)
+  self.u.mem_write(DATA+tail,raw[:first])
+  if first<len(raw):self.u.mem_write(DATA,raw[first:])
+  self.u.mem_write(R+2,struct.pack('<H',(tail+len(raw))%SIZE))
+ def read(self,exhausted=False):
+  u=self.u;self.size=0;self.exhausted=exhausted
+  u.mem_write(BLOCK-8,b'\xcc'*288)
+  u.mem_write(R+16,bytes(12))
+  for r,val in zip(REG,[R,R+16,R+20,R+24]):u.reg_write(r,val)
+  u.reg_write(UC_ARM_REG_SP,R+0xf000);u.reg_write(UC_ARM_REG_LR,STOP|1)
+  u.emu_start(ENTRY,STOP,count=300000)
+  assert u.reg_read(UC_ARM_REG_PC)==STOP and u.reg_read(UC_ARM_REG_SP)==R+0xf000
+  handle,p,checksum=struct.unpack('<IIB',u.mem_read(R+16,9))
+  assert bytes(u.mem_read(BLOCK-8,8))==b'\xcc'*8 and bytes(u.mem_read(BLOCK+self.size,8))==b'\xcc'*8
+  self.status=u.reg_read(REG[0]);self.checksum=checksum
+  if not self.status or checksum:return None
+  assert self.status==1 and handle==p==BLOCK
+  cmd,n=struct.unpack('<H2xI',u.mem_read(p,8))
+  assert n+9==self.size and n<=255
+  return cmd,bytes(u.mem_read(p+8,n))
+
+class Dispatch(Receiver):
+ """Execute the stock caller through the message queue submission boundary."""
+ def __init__(self):
+  super().__init__()
+  self.u.mem_map(0x81b89000,4096)
+  self.u.mem_write(0x81b89284,struct.pack('<H',37)) # synthetic queue id
+  from garmin_tx import Tx
+  self.tx=Tx(self.u)
+  for pc in [0x8067edf0,0x80569a20,0x805698fc,0x8056696c]:
+   self.u.hook_add(UC_HOOK_CODE,self.service,begin=pc,end=pc)
+ def service(self,u,pc,size,user):
+  a,h,n,channel=[u.reg_read(r) for r in REG]
+  if pc==0x8067edf0:
+   if a==0x42 and h==R+0x6000:return
+   assert a in (6,21) and n==2 and channel==getattr(self,'port',0)
+   self.signals.append(a)
+   self.tx.begin()
+   return
+  elif pc==0x80569a20:
+   assert h==BLOCK and int.from_bytes(u.mem_read(a,4),'little')==BLOCK
+   self.released=True
+  elif pc==0x805698fc:
+   assert self.released and h==BLOCK and int.from_bytes(u.mem_read(a,2),'little')==getattr(self,'queue_id',37)
+   cmd,length=struct.unpack('<H2xI',u.mem_read(h,8))
+   assert length+8==n and self.size==n+1
+   self.records.append(bytes(u.mem_read(h,n)))
+   self.queued.append((cmd,bytes(u.mem_read(h+8,length))))
+   self.size=0;self.released=False
+  else:
+   assert self.signals[-1]==21
+   self.size=0
+  u.reg_write(REG[0],1);u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+ def drain(self):
+  u=self.u
+  self.size=0;self.exhausted=False;self.signals=[];self.records=[];self.queued=[];self.released=False
+  u.mem_write(0x81b89200,bytes(u.mem_read(R,10)))
+  u.reg_write(REG[0],0)
+  u.reg_write(UC_ARM_REG_SP,R+0xf000);u.reg_write(UC_ARM_REG_LR,STOP|1)
+  u.emu_start(0x8061fcb1,STOP,count=500000)
+  assert u.reg_read(UC_ARM_REG_PC)==STOP and u.reg_read(UC_ARM_REG_SP)==R+0xf000
+  u.mem_write(R,bytes(u.mem_read(0x81b89200,10)))
+  return self.queued
+
+if __name__=='__main__':
+ from pnd_scif import check
+ from pathlib import Path
+ import json
+ v=Dispatch();results=[]
+ def encode(d):return check(bytes([0x42,len(d)])+d,0,True)
+ for d in [b'x',bytes([16])*16,bytes(range(32)),bytes(range(255)),b'\xad']:
+  raw=encode(d)
+  v.reset(1022);v.feed(raw[:-1])
+  assert not v.drain() and v.indices()[0]==1022
+  v.feed(raw[-1:])
+  assert v.drain()==[(66,d)] and v.signals==[6]
+  assert v.indices()[0]==v.indices()[1]
+  results.append(dict(length=len(d),wire=len(raw),split_at=len(raw)-1))
+ raw=encode(b'abc')
+ bad=raw[:3]+bytes([raw[3]^1])+raw[4:]
+ v.reset();v.feed(bad+raw+raw)
+ assert v.drain()==[(66,b'abc')]*2 and v.signals==[21,6,6]
+ assert v.indices()[0]==v.indices()[1]
+ v.reset();v.feed(raw)
+ assert v.read(exhausted=True) is None
+ stalled=v.indices()
+ v.reset();v.feed(raw)
+ assert v.read()==(66,b'abc')
+ Path('garmin-rx-results.json').write_text(json.dumps(dict(stock=digest,split=results,corrupt_then_valid=v.signals,allocation_failure_indices=stalled,hardware=False),indent=2))
+ print('PASS 5 SCIF to ARM split frames, checksum rejection and resync, allocation failure at',stalled)
+
+
+===== FILE pending-ack/test/garmin_tx.py =====
+"""Stock 4.07 transmitter with a modeled UART write boundary."""
+import struct
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_SP,UC_ARM_REG_LR,UC_ARM_REG_PC
+from garmin_rx import REG,STOP,R,Receiver
+UART=0x81ba1694
+BUF=0x81b888d0
+TASK=R+0x4000
+WORKER=TASK+256
+CONFIG=R+0x5000
+SEND=0x8067edf1
+def pack(*args):return struct.pack('<'+'I'*len(args),*args)
+class Tx:
+ def __init__(self,u,shared=False,port=0):
+  self.u=u
+  self.port=port
+  for page in [0x81b88000,0x81b8b000,0x81120000,0x81ba1000]+([] if shared else [0x81135000]):
+   u.mem_map(page,4096)
+  if shared:
+   u.mem_map(0x81b89000,4096);u.mem_map(CONFIG,4096)
+  else:u.mem_write(0x81135f18,pack(TASK,0,0,0,WORKER))
+  u.mem_write(0x811207e4+port,b'\1\0\0\0\1')
+  u.mem_write(UART+276*port,pack(CONFIG,1,0,0,0,0,0,0,0,0xd4475b83))
+  u.mem_write(CONFIG+36,pack(2))
+  self.limit=16
+  self.data=bytearray();self.parts=[]
+  u.hook_add(UC_HOOK_CODE,self.write,begin=0x804bd618,end=0x804bd618)
+ def write(self,u,pc,size,user):
+  port,src,n=[u.reg_read(r) for r in REG[:3]]
+  assert port==self.port and src==BUF+524*port+4+len(self.data) and 0<n<=517
+  k=min(self.limit,n)
+  self.data.extend(u.mem_read(src,k));self.parts.append(k)
+  u.reg_write(REG[0],k);u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+ def begin(self):
+  self.data.clear();self.parts.clear()
+ def finish(self):
+  count=int.from_bytes(self.u.mem_read(BUF+524*self.port,4),'little')
+  assert count==len(self.data) and bytes(self.data)==bytes(self.u.mem_read(BUF+524*self.port+4,count))
+  assert self.u.mem_read(UART+276*self.port+8,4)==bytes(4)
+  return bytes(self.data)
+ def send(self,cmd,payload):
+  assert 0<len(payload)<=255
+  self.begin()
+  u=self.u
+  u.mem_write(R+0x6000,payload)
+  for reg,val in zip(REG,(cmd,R+0x6000,len(payload),self.port)):u.reg_write(reg,val)
+  u.reg_write(UC_ARM_REG_SP,R+0xf000);u.reg_write(UC_ARM_REG_LR,STOP|1)
+  u.emu_start(SEND,STOP,count=500000)
+  assert u.reg_read(UC_ARM_REG_PC)==STOP and u.reg_read(UC_ARM_REG_SP)==R+0xf000
+  return self.finish()
+if __name__=='__main__':
+ import ring,json
+ from pathlib import Path
+ from garmin_rx import Dispatch
+ v=Dispatch();tx=v.tx
+ ring.rom,ring.shift,ring.copy=ring.old,-0x494,0x19972260
+ rows=[]
+ for n in (1,15,16,17,32,127,128,254,255):
+  for d in (bytes(range(n)),b'\x10'*n):
+   raw=tx.send(66,d)
+   assert ring.decode(d,raw)==d
+   rows.append(dict(n=n,wire=len(raw),chunks=tx.parts.copy()))
+ raw=tx.send(66,b'\xad')
+ assert raw[-4:]==b'\x10\x10\x10\x03'
+ assert ring.decode(b'\xad',raw)==b'\xad'
+ from pnd_scif import check
+ frame=check(bytes([66,1,0x61]),0,True)
+ damaged=frame[:3]+b'b'+frame[4:]
+ v.feed(damaged)
+ assert v.drain()==[] and v.signals==[21]
+ assert ring.decode(bytes([66,0]),tx.finish(),21)==bytes([66,0])
+ print('PASS stock NAK decoded by CPU0 after damaged frame')
+ Path('garmin-tx-results.json').write_text(json.dumps(rows,indent=2))
+ print('PASS 19 stock Garmin TX to CPU0 RX cases, modeled UART')
+
+
+===== FILE pending-ack/test/handoff407.py =====
+"""Stock 4.07 finite waits under Unicorn. No production admission changes."""
+from unicorn.arm_const import UC_ARM_REG_C1_C0_2,UC_ARM_REG_CPSR
+from unicorn import UC_HOOK_CODE
+
+def exercise(u,call,symbols,pack):
+ G,T,O,W=0x81135f18,0x23012000,0x23012100,0x23012200
+ for page in [0x81111000,0x81138000,0x81120000,0x81101000]:u.mem_map(page,4096)
+ def wr(p,*args):u.mem_write(p,pack(*args))
+ def rd(p):return int.from_bytes(u.mem_read(p,4),'little')
+ def fn(n,*args):return call('jr_stock_'+n,*args)
+ sample=0x23015000
+ def wait(ticks):return fn('lab_wait',m,ticks,sample)
+ u.reg_write(UC_ARM_REG_C1_C0_2,0xf00000)
+ u.reg_write(UC_ARM_REG_CPSR,0x3f)
+ names={0x8028a714:'post',0x801b0938:'tick',0x801afc9c:'signal',0x801afe98:'worker_wait',0x801b0598:'park',0x801af998:'switch',0x801b039c:'release',
+        0x801b064c:'resume',0x801b0694:'cancel_timer',0x801b09da:'worker'}
+ def record(machine,pc,size,user):
+  timer=rd(G+12)
+  if pc==0x801b0598:
+   assert timer and rd(timer+8)==deadline and rd(timer+4)==T
+  if pc==0x801b09da:
+   assert rd(G+8)==deadline and rd(W+4)==0
+   assert rd(G)==W and rd(m+8)==(W if sem else O)
+
+  trace.append(dict(event=names[pc],task=rd(G),owner=rd(m+8),timer=timer,tick=rd(G+8)))
+ hooks=[u.hook_add(UC_HOOK_CODE,record,begin=a,end=a) for a in names]
+ results=[]
+ for sem,timeout in [(False,False),(False,True),(True,False),(True,True)]:
+  for start,delta in [(100,25),(0xffffffff,1),(0xfffffff0,32)]:
+   trace=[]
+   deadline=(start+delta)&0xffffffff
+   u.mem_write(T,bytes(0x300))
+   wr(G-4,0,O,0,start,0,W)
+   pulses=delta if timeout else delta-1
+   if not sem:
+    m=fn('create')
+    assert m and fn('try',m)==0 and wait(delta)==-1
+    assert wait(0xffffffff)==-1
+   def task(addr,priority,nxt,entry,frame,sp):
+    wr(addr,nxt);wr(addr+12,frame)
+    u.mem_write(addr+16,bytes([priority,priority,0,0,0,0,1,int(bool(frame))]))
+    if frame:wr(frame,0x3f,entry,m,pulses,0,0,*([0]*9),sp,0)
+   if sem:
+    m=0
+    task(T,1,W,0,0,0)
+    task(W,2,O,0x801b09d1,0x23014000,0x2301d000)
+    wr(G,T)
+    m=fn('lab_sem_new')
+    assert m
+    track=sample+16
+    wr(track,0,0)
+    def take(n):return fn('lab_sem_wait',m,n,track)
+    assert take(0)==1 and rd(track)==1 and rd(m+28)==0
+    assert take(0)==0 and not trace
+    assert take(1025)==-1 and not fn("lab_sem_signal",m,track+4)
+    u.reg_write(UC_ARM_REG_CPSR,0xbf)
+    assert take(delta)==-1 and not trace
+    u.reg_write(UC_ARM_REG_CPSR,0x3f)
+   task(O,3,0,symbols['jr_stock_lab_owner'],0x23013000,0x2301f000)
+   task(W,2,O,0x801b09d1,0x23014000,0x2301d000)
+   task(T,1,W,0,0,0)
+   if not sem:assert wait(0)==-1 and not trace # owner cannot recursively acquire
+   wr(G,T)
+
+   if sem:
+    r=take(delta)
+    assert rd(track)==(1 if timeout else 2) and rd(m+28)==0
+    assert rd(m+8)==W and rd(m+12)==0 and rd(G+12)==0 and rd(G)==T
+    assert r==int(not timeout)
+   else:
+    u.reg_write(UC_ARM_REG_CPSR,0xbf)
+    assert wait(delta)==-1 and not trace
+    u.reg_write(UC_ARM_REG_CPSR,0x3f)
+    assert fn('lab_wait',m,delta,0)==-1 and wait(0xffffffff)==-1
+    assert wait(0)==0 and not trace
+    # No test writes to the running task, owner, result or queue during wait.
+    r=wait(delta)
+    assert rd(sample)==start and rd(sample+4)==((start+pulses)&0xffffffff)
+    assert r==int(not timeout) and rd(G)==T and rd(m+8)==(O if timeout else T)
+    assert rd(m+12)==0 and rd(G+12)==0
+   assert rd(G+8)==(start+pulses)&0xffffffff
+   assert [e["tick"] for e in trace if e["event"]=="tick"]==[(start+i)&0xffffffff for i in range(pulses)]
+   assert [e['event'] for e in trace]==['park','switch','worker_wait','switch']+['tick']*pulses+(['signal','switch','worker'] if timeout else ['post' if sem else 'release'])+['switch','resume','cancel_timer']
+   assert [e['task'] for e in trace if e['event']=='switch']==([W,O,W,T] if timeout else [W,O,T])
+   if sem:
+    assert fn("lab_sem_signal",m,track)==1 and rd(m+28)==1
+    assert take(0)==1 and rd(m+28)==0
+    assert fn("lab_sem_close",m)==1 and take(0)==-1 and not fn("lab_sem_close",m)
+    assert rd(W+36)==0 and rd(m+24)==0
+   elif timeout:
+    assert fn('unlock',m)==1 and fn('destroy',m)==1
+    wr(G,O) # teardown only
+   if not sem:assert fn('unlock',m)==0 and fn('destroy',m)==0
+   results.append(dict(sem=sem,start=start,delta=delta,deadline=deadline,result=r,end=rd(G+8),trace=trace))
+ for h in hooks:u.hook_del(h)
+ assert len(results)==12 and sum(e['event']=='switch' for c in results for e in c['trace'])==42
+ print('PASS 6 mutex and 6 semaphore cases, 42 stock switches, modeled pulse source')
+ return results
+
+
+===== FILE pending-ack/test/heap407.py =====
+"""Garmin handle lifecycle on a modeled backing arena. No hand-built handles."""
+from pnd_queue407 import Queue,DATA,register,ELFFile,UC_HOOK_CODE,UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_PC,UC_ARM_REG_LR
+import struct
+class Heap(Queue):
+ def arena(self):
+  self.base=self.word(0x8028a1a4)
+  assert self.base+88==self.word(0x805048a0)
+  self.u.mem_map(self.base&~4095,4096)
+  self.args(self.base+24);self.call(0x801b0130)
+  self.blocks=[];self.freed=[];self.exhaust=False
+  for x in (0x8067c3a8,0x80289f34):
+   self.u.hook_add(UC_HOOK_CODE,self.service,begin=x,end=x)
+ def service(self,u,pc,*args):
+  if hasattr(self,"blocks") and pc in (0x8028a0fc,0x8028a1bc):return
+  if pc not in (0x8067c3a8,0x80289f34):
+   return super().service(u,pc,*args)
+  a=u.reg_read(UC_ARM_REG_R0)
+  assert self.word(self.base+32)==self.word(0x81135f18)
+  result=0
+  if pc==0x8067c3a8:
+   assert u.reg_read(UC_ARM_REG_R1)==3 and 40<=a<=552
+   assert not self.live
+   if not self.exhaust:
+    self.length=a-8
+    result=0x22002008+640*len(self.blocks)
+    assert result+a<=0x22003000
+    self.put(result-8,2)
+    self.current=result;self.live=True;self.blocks.append(result)
+  else:
+   assert self.live and self.current==a and self.word(a)==a+8 and not self.word(a+4)
+   assert not self.word(self.base+88)
+   self.live=False;self.frees+=1;self.freed.append(a)
+   self.put(a-8,0)
+  u.reg_write(UC_ARM_REG_R0,result);u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+v=Heap();v.descriptor(2,64);v.configure(512,registration=register);v.install()
+with open('pnd407-arm.LAB.elf','rb') as f:
+ table=ELFFile(f).get_section_by_name('.symtab')
+ def entry(name):return table.get_symbol_by_name(name)[0]['st_value']
+ v.bind_receiver(entry('jr_receive407'),DATA,entry('jr_bind407'))
+ v.route_consumer(entry)
+ v.route_producer(entry('jr_enqueue407'))
+# Begin the deeper heap test after the modeled control handshake.
+v.start_session(bytes,struct.pack('<III',0,5,0))
+v.arena()
+for seq,n in enumerate((0,1,475,476,477,512),1):
+ msg=b'JIO1'+bytes([3,1,129,0])+struct.pack('>III',7,0,n)+bytes([seq])*n
+ packet=struct.pack('<III',20,0x4a52,4+len(msg))+struct.pack('>I',seq)+msg
+ for i in range(0,len(packet),512):v.receive(packet[i:i+512])
+ if len(packet)==512:v.receive(b'')
+ assert not v.word(v.base+88) and not v.word(v.ctx+20)
+ v.deliver(0x20001e00,msg)
+ assert not v.word(v.base+88) and not v.word(v.base+32)
+ assert not v.word(v.word(0x81135f18)+36)
+v.exhaust=True
+v.receive(packet[:512]);v.receive(packet[512:])
+assert not v.live and v.blocks==v.freed and len(v.blocks)==v.routed==6
+assert v.word(v.base+92)==1 and v.signal==6 and not v.word(v.base+88)
+print('PASS six native handle lifecycles, heap count returned to zero, exhaustion rejected')
+
+
+===== FILE pending-ack/test/hub407.py =====
+"""Run the stock hub branch up to the open call. No peripheral access."""
+from shared407 import Host,BUF,ring
+import json
+from pathlib import Path
+
+def trace(rom,d,h,dev,busy):
+ v=Host(rom,d,h)
+ v.pc=0x198dd498+d
+ v.r[13]=BUF
+ v.r[12]=v.log
+ v.w(BUF,2,dev)
+ v.r[15]=0x20001fc0
+ v.w(0x3809954c+2*dev,2,9 if busy else 0)
+ for _ in range(48):
+  if v.pc in (0x198dd4e8+d,0x198dd5ac+d):break
+  v.step()
+ else:raise AssertionError(hex(v.pc))
+ out=dict(address=dev,occupied=busy,open_call=False)
+ if busy or dev>2:
+  assert v.pc==0x198dd5ac+d
+  return out
+ assert v.pc==0x198dd4e8+d and v.r[4]==dev and v.r[5]==0x380996a4
+ ptr=v.rd(v.r[15],4)
+ assert ptr-v.records==0x348+24*(dev-1)
+ assert v.rd(ptr,2)==6+dev and v.rd(ptr+4,2)==5
+ out.update(open_call=True,pc=hex(v.pc),entry=hex(v.r[14]),template=hex(ptr),pipe=v.rd(ptr,2),buffer=v.rd(ptr+4,2))
+ # Simulate only the return value of the external hub-open call.
+ for rc in (1,0):
+  v.pc=0x198dd4ea+d;v.r[0]=rc;v.r[15]=0x20001fbc
+  v.w(0x3809954c+2*dev,2,0)
+  for _ in range(32):
+   if v.pc==0x198dd5ac+d:break
+   v.step()
+  else:raise AssertionError(hex(v.pc))
+  key='class_after_error' if rc else 'class_after_success'
+  out[key]=v.rd(0x3809954c+2*dev,2)
+  assert out[key]==(0 if rc else 9)
+ return out
+reports={name:[trace(rom,d,h,a,b) for a in range(1,4) for b in (False,True)]
+ for name,rom,d,h in [('50.01.01',ring.new,0,0),('50.00.07',ring.old,12,-1204)]}
+Path('hub-routing.json').write_text(json.dumps(reports,indent=2))
+print('PASS 12 stock hub route checks')
+
+
+===== FILE pending-ack/test/late_result.c =====
+#include "../radio/bulk.h"
+#include <assert.h>
+static int notice(void*c,uint8_t ep,uint8_t*p,size_t n,int t,size_t*u){
+ (void)c;(void)ep;(void)p;(void)n;(void)t;(void)u;return -1;
+}
+void check_result(jr_fifo_fn fn,unsigned gen,unsigned serial,int valid){
+ struct jr_lease l={.slot=1,.claimed=1,.ep_in=129,.interrupt_read=notice};
+ struct jr_bulk b={.lease=&l,.generation=gen,.transfer=fn,.serial=serial};
+ l.port.ctx=&b;l.port.generation=gen;
+ uint8_t data[4]={8,8,8,8};size_t n=99;
+ int rc=jr_bulk_read(&b,129,data,4,20,&n);
+ assert(!b.busy);
+ if(valid){
+  assert(!rc && !b.failed && n==4 && data[0]==99);
+ }else{
+  assert(rc<0 && b.failed && !n);
+  for(unsigned i=0;i<4;i++)assert(data[i]==8);
+  assert(jr_bulk_read(&b,129,data,4,20,&n)<0 && !n);
+ }
+}
+
+
+===== FILE pending-ack/test/late_result.py =====
+"""Use the pointer returned by the OEM mailbox to look up immutable
+submission metadata in a test-side table. No live descriptor binding."""
+from mail_wait import Wait,ring,BUF,TIMEOUT,FRAME
+import ctypes as C,subprocess,tempfile
+from bulk407 import callback,Receipt
+
+def test(lib,rom,kind):
+ m=Wait(rom)
+ q=4105
+ stale,new=BUF+32,BUF+64
+ m.register(q,20);m.advance(20)
+ assert m.rd(FRAME+40,4)==TIMEOUT
+ m.ready();m.idle_timer()
+ keys={stale:((8,1,129) if kind=='reconnect' else (9,1,129))}
+ if kind!='wrap':
+  m.service(264,q,stale)
+ seen=[]
+ @callback
+ def transfer(gen,ep,buf,n,t,used,serial,reply):
+  keys[new]=(gen,serial,ep)
+  m.service(264,q,new)
+  ptr=m.service(276,q,t=t)
+  C.memset(buf,17 if ptr==stale else 99,n)
+  reply[0]=Receipt(*keys[ptr],1)
+  used[0]=n
+  seen.append(ptr)
+  return 0
+ if kind=='drained':
+  assert m.service(272,q)==stale
+ lib.check_result(transfer,9,{'reconnect':0,'wrap':0xffffffff}.get(kind,1),int(kind=='drained'))
+ if kind=='wrap':assert not seen
+ elif kind=='drained':assert seen==[new]
+ else:
+  assert seen==[stale]
+  assert m.service(272,q)==new # verify no blind drain of the next reply
+ assert m.service(272,q)==-50
+
+with tempfile.TemporaryDirectory() as tmp:
+ path=tmp+'/late.so'
+ subprocess.run(['cc','-shared','-fPIC','-std=c11','-Wall','-Wextra','-Werror','-Iusb','radio/bulk.c','test/late_result.c','-o',path],check=True)
+ lib=C.CDLL(path)
+ lib.check_result.argtypes=[callback,C.c_uint32,C.c_uint32,C.c_int]
+ lib.check_result.restype=None
+ for rom in (ring.old,ring.new):
+  for k in ('reconnect','duplicate','drained','wrap'):test(lib,rom,k)
+ print('PASS 8 queue-to-C tests including old connection, old serial, drained queue and wrap')
+
+
+===== FILE pending-ack/test/line_rate.py =====
+"""Pair the CPU0 table load with actual Garmin 4.07 UART register writes.
+Timing assumptions are scenario inputs, never board measurements."""
+import json
+from pathlib import Path
+from pnd_scif import check, Pnd, BUF, release, resolve
+from uart407 import Registered
+from uart_candidate import Candidate
+
+def radio():
+ config=check(b'Z',0)['config']
+ v=Pnd()
+ # Isolate the table lookup in the stock open helper. R11 points to
+ # the exact seven-word configuration captured at the PND boundary.
+ v.pc=resolve(0x199815f2)
+ v.r[11]=BUF
+ for i,x in enumerate(config):v.w(BUF+4*i,4,x)
+ for _ in range(8):v.step()
+ assert v.pc==resolve(0x199815f2)+16
+ table=v.r[10]
+ assert [v.rd(table+4*i,4) for i in range(7)]==[4800,9600,19200,31250,38400,57600,115200]
+ v.step()
+ assert config[0]==6 and v.r[0]==115200
+ return dict(release=release,config=config,table=hex(table),requested=v.r[0])
+
+def garmin(cls,setting,target):
+ v=cls(setting=setting)
+ writes={int(pc,16):(int(offset,16),width,value) for pc,offset,width,value in v.writes}
+ assert writes[0x805f7a1c]==(0,2,v.divisor&255)
+ assert writes[0x805f7a26]==(4,2,v.divisor>>8)
+ assert writes[0x805f79dc]==(32,2,0) and writes[0x805f7b0a]==(12,2,3)
+ # Independent ROM helper maps 115200 to 13. Do not extrapolate its
+ # fallback to unsupported inputs.
+ selector=v.invoke(0x80517d05,target)
+ assert selector==13
+ profile='stock' if cls is Registered else 'candidate'
+ assert (v.selector,v.divisor)==((6,312) if cls is Registered else (13,26))
+ return dict(setting=setting,profile=profile,selector=v.selector,divisor=v.divisor,
+             helper_selector=selector,selector_matches=v.selector==selector,
+             irq=v.irq[2],register_writes=[row for row in v.writes if int(row[1],16)<100])
+
+r=radio()
+matrix=[garmin(cls,k,r['requested']) for cls in (Registered,Candidate) for k in (0,1)]
+Path('line-'+release+'.json').write_text(json.dumps(dict(cpu0=r,garmin=matrix,physical=False),indent=2))
+print('PASS',release,r['requested'],[(x['profile'],x['setting'],x['divisor']) for x in matrix])
+
+
+===== FILE pending-ack/test/link_budget.py =====
+"""Budget the 512-byte radio-to-Garmin response from each recorded run."""
+import json, hashlib
+from pathlib import Path
+def load(path):return json.loads(Path(path).read_text())
+rows=[]
+for name,release in [('legacy','50.00.07'),('results','50.01.01')]:
+ line=load('line-'+release+'.json')
+ assert line['cpu0']['release']==release and not line['physical']
+ baud=line['cpu0']['requested']
+ divisor={x['profile']:x['divisor'] for x in line['garmin']}
+ for profile,prefix in [('stock',''),('candidate','candidate-')]:
+  run=load(prefix+'chain-'+name+'.json')
+  assert run['open_profile']==profile and run['divisor']==divisor[profile]
+  assert run['sh_object']==hashlib.sha256(Path('radio-407-LAB.o').read_bytes()).hexdigest()
+  assert run['release']==release and not run['physical_io']
+  assert len(run['cases'])==15 and run['cases'][0]['bulk'][1][2]==512
+  frames=run['scif_to_garmin_vm'][3:6]
+  assert [x[0] for x in frames]==[255,255,58]
+  wire=sum(x[1] for x in frames)
+  assert wire==588
+  rows.append(dict(release=release,profile=profile,wire_digest=run['wire_digest'],
+                   radio_to_garmin_bytes=wire,reply_data=512,frames=frames))
+assert len({x['wire_digest'] for x in rows})==1
+# Upper bound for repeated copies of this packet, ignoring return traffic and gaps.
+line_ms=wire*10*1000/baud
+payload=512*8*1000/line_ms
+summary=dict(physical_io=False,assumed_bits_per_char=10,requested_baud=baud,
+             raw_bytes_per_second=baud/10,one_reply_ms=line_ms,
+             useful_bits_per_second=payload,bytes_per_frame_at_30fps=payload/8/30,
+             example_1Mbps_required_baud=1e6*10*wire/(512*8),
+             notes='The example is not a CarPlay requirement. No clock or pin measurements. VM copies bypass serial timing.',
+             runs=rows)
+Path('link-budget.json').write_text(json.dumps(summary,indent=2))
+print('PASS four runs agree on byte streams. VM transport ignores rate mismatch.')
+print(f'At {baud} baud assuming 8N1, {wire} line bytes need {line_ms:.3f} ms and yield at most {payload:.1f} payload bit/s for repeated identical packets.')
+
+
+===== FILE pending-ack/test/lost_event.py =====
+"""Inject loss after IRQ acknowledgement. A virtual deadline supplies cancellation."""
+from pipe_events import Task,init,ring,MMIO,STATE,BUF,REQ
+import json
+from pathlib import Path
+
+def exercise(rom,d,p,queue_error):
+ v=Task(rom);init(v,d,p,64,64)
+ v.w(MMIO+34,2,0x2000)
+ v.submit(p)
+ src=0x400 if p==1 else 0x100
+ offset=74 if p==1 else 70
+ v.w(MMIO+48,2,0x700);v.w(MMIO+64,2,src)
+ v.w(MMIO+offset,2,1<<p)
+ assert v.capture(True,queue_error) is None
+ assert v.returned and not v.callbacks and v.rd(STATE+2*p,2)==1
+ assert v.rd(MMIO+64,2)==0 and v.rd(MMIO+offset,2)==0
+ sent=len(v.fifo_out)
+ v.queue_result=0
+ v.mail_item=BUF+3200
+ v.w(v.mail_item+4,2,9)
+ v.w(v.mail_item+16,2,p)
+ assert not v.worker(True)
+ assert not v.callbacks and not v.rd(STATE+2*p,2)
+ assert len(v.fifo_out)==sent
+ return dict(pipe=p,queue_result=queue_error,bytes_staged=sent,manual_cancel=9,active_after=False,callbacks=0)
+results={}
+for label,rom,d in [('50.01.01',ring.new,0),('50.00.07',ring.old,12)]:
+ results[label]=[exercise(rom,d,p,err) for p in (1,2) for err in (-50,-1)]
+assert results['50.00.07']==results['50.01.01']
+Path('lost-event.json').write_text(json.dumps(results,indent=2))
+print('PASS four lost notification and cancellation cases per release')
+
+
+===== FILE pending-ack/test/mail-results.txt =====
+PASS 30 ROM mailbox operations
+PASS 30 ROM mailbox operations
+PASS 9 register, direct delivery and ready-list cases
+PASS 9 register, direct delivery and ready-list cases
+PASS 12 bulk timeout cases
+
+
+===== FILE pending-ack/test/mail407.py =====
+"""ROM mailbox cores with synthetic local FIFO control blocks and serialized CPU."""
+import ring
+from run_bulk import Bulk,BUF
+from run_host import BASE,STACK,sx
+K=BUF+512
+HEAD=K+256
+DEST=K+800
+class Mail(Bulk):
+ def __init__(self,rom):
+  super().__init__(rom)
+  assert self.rd(0x198c2204,4)==0xd101414a
+  self.tbr=self.rd(0x198c220c,4)
+  assert self.tbr==0x198bcd38
+  self.w(K+116,4,HEAD);self.w(K+120,4,K+600);self.w(K+124,4,K+650)
+  for i in range(1,17):
+   h=HEAD+16*i
+   self.w(h,4,h);self.w(h+4,4,h)
+  self.ops=[]
+ def until(self,*ends):
+  for _ in range(160):
+   if self.pc in ends:return self.pc
+   if self.pc in (0x198cc8e4,0x198cc922):
+    # No interrupt mask changes in a serialized fixture.
+    assert self.rd(self.pc,2) in (0x400e,0x4e0e)
+    self.pc+=2
+   elif self.rd(self.pc,2)>>12==9:
+    word=self.rd(self.pc,2)
+    self.r[(word>>8)&15]=sx(self.rd(self.pc+4+2*(word&255),2),16)&0xffffffff;self.pc+=2
+   else:self.step()
+  raise RuntimeError(hex(self.pc))
+ def service(self,off,q,msg=0,t=20):
+  assert 0x1001<=q<=0x1010
+  i=q&4095
+  dest=DEST if off==276 else DEST+8
+  self.r=[0]*16;self.r[15]=STACK;self.steps=0
+  self.r[4:7]=[q,msg if off==264 else dest,t]
+  self.pc=self.rd(self.tbr+off,4)
+  gate=self.until(0x198c9198,0x198c1d78)
+  assert self.r[4]==i
+  self.r[13]=K;self.r[12]=K+720;self.r[14]=0
+  if off==264:
+   assert gate==0x198c9198
+   self.pc=0x198c91ee # after context setup and argument checks
+   end=self.until(0x198c933c,0x198c9190)
+   assert end==0x198c933c and self.r[0]==0
+   result=msg
+  else:
+   assert gate==0x198c1d78
+   self.pc=self.r[3]
+   assert self.pc=={268:0x198c89e4,272:0x198c897c,276:0x198c9622}[off]
+   self.until(0x198c9622)
+   assert self.r[6]=={268:0xffffffff,272:0,276:t}[off]
+   self.pc=self.rd(0x198c9658,4)
+   self.w(dest,4,0)
+   end=self.until(0x198cc908,0x198cc92e,0x198cc94a,0x198cc954)
+   if end==0x198cc908:
+    result=self.rd(dest,4)
+    assert result and self.rd(result,4)==0
+   elif end==0x198cc92e:
+    result=sx(self.r[0],32);assert result==-50
+   else:result='wait'
+  self.ops.append((off,q,result))
+  return result
+
+if __name__=='__main__':
+ for rom in (ring.old,ring.new):
+  m=Mail(rom)
+  for q in [0x1004,0x1009,0x1008]:
+   assert m.service(272,q)==-50
+   assert m.service(276,q)=='wait'
+   assert m.service(268,q)=='wait'
+   for x in (64,96,128):m.service(264,q,BUF+x)
+   for off,x in zip((268,272,276),(64,96,128)):
+    assert m.service(off,q)==BUF+x
+   assert m.service(272,q)==-50
+   h=HEAD+16*(q&4095)
+   assert m.rd(h,4)==m.rd(h+4,4)==h
+  print('PASS',len(m.ops),'ROM mailbox operations')
+
+
+===== FILE pending-ack/test/mail_timer.py =====
+"""Deadline order tests on the two CPU0 images. Clock input is simulated."""
+from mail_wait import Wait,ring,BUF,TASK,FRAME,DEST,TIMEOUT
+
+def trial(rom,q,t,order):
+ m=Wait(rom);h=m.register(q,t)
+ if t>1:
+  m.advance(t-1)
+  assert m.rd(TASK+40,4)==1 and m.rd(FRAME+40,4)==0
+  assert m.rd(h,4)==TASK
+ if order=='same-tick-send':m.advance(1,False)
+ if order in ('early','same-tick-send'):
+  m.service(264,q,BUF+32)
+  m.idle_timer();m.ready()
+  assert m.rd(DEST,4)==BUF+32
+  m.advance(t+1)
+  assert m.rd(FRAME+40,4)==0 and m.rd(DEST,4)==BUF+32
+ else:
+  m.advance(1 if order=='timeout' else 3)
+  assert m.rd(FRAME+40,4)==TIMEOUT and m.rd(DEST,4)==0
+  m.ready();m.idle_timer()
+  # Drain a late notification before reuse in this isolated fixture.
+  m.service(264,q,BUF+32)
+  assert m.rd(DEST,4)==0 and m.rd(FRAME+40,4)==TIMEOUT
+  assert m.service(272,q)==BUF+32
+ assert m.service(272,q)==-50
+ assert m.rd(h,4)==m.rd(h+4,4)==h
+ m.ready();m.idle_timer()
+
+for rom in (ring.new,ring.old):
+ for q in (4100,4105,4106):
+  for t in (1,20,500):
+   for mode in ('early','same-tick-send','timeout','overshoot'):trial(rom,q,t,mode)
+ print('PASS 36 CPU0 timer cases')
+
+
+===== FILE pending-ack/test/mail_wait.py =====
+"""Serialized task with stock timer and ready list, simulated clock and context."""
+from mail407 import Mail,ring,K,HEAD,DEST,BUF,sx
+TASK=K+900
+FRAME=K+1024
+READY=K+1200
+TIMER=K+1300
+TIMEOUT=0xffffffce
+class Wait(Mail):
+ def advance(self,elapsed,dispatch=True):
+  assert elapsed>0 and self.rd(0x198c68fc,4)==0x198c64e8
+  self.r[8]=TIMER;self.r[3]=elapsed
+  self.pr=0x10000000;self.pc=self.rd(0x198c68fc,4)
+  self.until(self.pr)
+  if dispatch:self.expire()
+ def expire(self):
+  self.r[8]=TIMER;self.pc=self.rd(0x198c6910,4)
+  assert self.pc==0x198c6754
+  self.pr=0x10000000
+  self.until(self.pr)
+  return self.rd(FRAME+40,4)
+ def idle_timer(self):
+  assert self.rd(TIMER,4)==self.rd(TIMER+4,4)==TIMER
+  assert not self.rd(TASK+12,4)&0x08000000
+ def ready(self):
+  assert self.rd(READY,4)==self.rd(READY+4,4)==TASK
+  assert self.rd(TASK,4)==self.rd(TASK+4,4)==READY
+  assert self.rd(READY+16,4)==8 and self.rd(TASK+12,4)&256
+
+ def step(self):
+  if self.pc==0x198c64f8:
+   assert self.rd(self.pc,2)==8
+   self.t=False;self.pc+=2
+  elif self.pc==0x198c64fe:
+   assert self.rd(self.pc,2)==0x630b
+   self.r[3]=(-self.r[0])&0xffffffff;self.pc+=2
+  elif self.rd(self.pc,2) in (0x4e0e,0x400e):
+   assert self.rd(self.pc,2) in (0x4e0e,0x400e)
+   self.pc+=2
+  elif self.pc==0x198cc9e4:
+   assert self.rd(self.pc,2)==0x4615
+   self.t=sx(self.r[6],32)>0;self.pc+=2
+  else:super().step()
+ def register(self,q,t):
+  assert self.service(276,q,t=t)=='wait' and self.pc==0x198cc94a
+  self.w(K+156,4,K+1300);self.w(K+1332,4,1)
+  self.w(K+720,4,TASK);self.w(TASK+28,4,FRAME)
+  self.w(TASK+16,4,READY);self.w(TASK+20,4,READY+16);self.w(TASK+24,4,8)
+  self.w(K+448,4,0);self.w(K+452,4,1)
+  self.w(FRAME+40,4,0)
+  if not self.rd(TIMER,4):
+   for j in (0,4):self.w(TIMER+j,4,TIMER)
+   self.w(TASK+12,4,256)
+   for j in (0,4):self.w(READY+j,4,TASK);self.w(TASK+j,4,READY)
+   self.w(READY+16,4,8)
+  self.ready();self.idle_timer()
+  self.until(0x198cadb0)
+  assert self.r[2]==TASK
+  self.until(0x198c20cc)
+  assert self.rd(READY,4)==self.rd(READY+4,4)==READY
+  assert self.rd(READY+16,4)==0
+  assert self.r[2:4]==[TASK,t]
+  h=HEAD+16*(q&4095)
+  assert self.rd(h,4)==self.rd(h+4,4)==TASK
+  assert self.rd(TASK,4)==self.rd(TASK+4,4)==self.rd(TASK+44,4)==h
+  assert [self.rd(FRAME+j,4) for j in (56,60,64)]==[q&4095,DEST,t]
+  self.until(0x198cc9f4)
+  assert self.rd(TIMER,4)==self.rd(TIMER+4,4)==TASK+32
+  assert self.rd(TASK+40,4)==t and self.rd(TASK+12,4)&0x08000000
+  assert self.rd(DEST,4)==0
+  return h
+if __name__=='__main__':
+ for rom in (ring.old,ring.new):
+  for q in (0x1004,0x1009,0x100a):
+   for t in (1,20,500):
+    m=Wait(rom);h=m.register(q,t)
+    assert m.service(264,q,BUF+32)==BUF+32
+    assert m.rd(DEST,4)==BUF+32
+    assert m.rd(h,4)==m.rd(h+4,4)==h
+    assert m.rd(READY,4)==m.rd(READY+4,4)==TASK
+    assert m.rd(READY+16,4)==8
+  print('PASS 9 register, direct delivery and ready-list cases')
+
+
+===== FILE pending-ack/test/native_pipes.py =====
+"""Offline radio CPU0 channel descriptor processing. No hardware or ROM writes."""
+import sys, hashlib, zipfile, json
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent/'stock_model'))
+from run_bulk import Bulk,BUF
+from run_host import EXPECTED,BASE,DIS
+if not __debug__: raise RuntimeError("Enable assertions")
+from stock_media import member,manifest,sha
+with zipfile.ZipFile(sys.argv[2]) as z: newer=z.read("MAIN_APL_CPU0.mbi")
+older=member("MAIN_APL_CPU0.mbi")
+assert sha(newer)==EXPECTED and sha(older)==manifest["MAIN_APL_CPU0.mbi"]["50.00.07"]
+from pipe_vm import channels,Pipes
+def test(data,ch):
+ name,entry,base,pipe=ch
+ v=Pipes(rom);v.pipe_delta=low;v.visited=[];v.fifo_active=False
+ v.regions.append((base,base+104))
+ for i,b in enumerate(data):v.w(BUF+i,1,b)
+ v.w(base+52+16,4,BUF+1024);v.w(BUF+1024,4,BUF+1100);v.w(BUF+1100,2,pipe)
+ o=v.invoke(entry+high,1,BUF,int(name=='out'))
+ assert not o['mmio']
+ return dict(channel=name,status=v.r[0],visited=v.visited,pipe_config=hex(v.rd(BUF+1102,2)),size=v.rd(BUF+1106,2)&2047,steps=v.steps)
+def config(eps,cls=255):
+ return bytes([9,2,18+7*len(eps),0,1,1,0,128,50,9,4,0,0,len(eps),cls,0,0,0])+b''.join(bytes([7,5,ep,attr,8 if attr==3 else 64,0,10 if attr==3 else 0]) for ep,attr in eps)
+out,inp,irq=(2,2),(129,2),(131,3)
+import itertools
+reports={}
+for label,rom,low,high in [('50.00.07',older,12,-1204),('50.01.01',newer,0,0)]:
+ rows=[]
+ for n in (1,2,3):
+  for eps in itertools.permutations([out,inp,irq],n):
+   for cls in (255,8):
+    data=config(eps,cls)
+    results=[test(data,ch) for ch in channels]
+    for result,ep in zip(results,(out,irq,inp)):
+     assert (result['status']==0)==(cls==255 and ep in eps),(eps,cls,result)
+    rows.append(dict(configuration=data.hex(),channels=results))
+ reports[label]=rows
+ print(label,len(rows)*3,'channel tests')
+assert reports['50.00.07']==reports['50.01.01']
+print('PASS identical outputs for tested configurations')
+import ctypes, subprocess, tempfile
+root=Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as tmp:
+ lib=Path(tmp)/'profile.so'
+ subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-shared','-fPIC','-Iusb','radio/pnd_profile.c','usb/usb_probe.c','-o',str(lib)],cwd=root,check=True)
+ check=ctypes.CDLL(str(lib)).jr_channel_profile
+ class Channels(ctypes.Structure):
+  _fields_=[("tx",ctypes.c_uint8),("irq",ctypes.c_uint8),("rx",ctypes.c_uint8),("packet",ctypes.c_uint16)]
+ check.argtypes=[ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(Channels)]
+ for label,records in reports.items():
+  for row in records:
+   d=bytes.fromhex(row['configuration'])
+   endpoints=Channels()
+   rc=check(d,len(d),ctypes.byref(endpoints))
+   expected=all(c['status']==0 for c in row['channels'])
+   assert (rc==0)==expected
+   if expected:
+    assert (endpoints.tx,endpoints.irq,endpoints.rx,endpoints.packet)==(2,131,129,8)
+    assert [int(c['pipe_config'],16)&15 for c in row['channels']]==[2,3,1]
+    assert [c['size'] for c in row['channels']]==[64,8,64]
+   row['jarmin_match']=rc==0
+ print('PASS 60 C profile comparisons')
+Path('pipes.json').write_text(json.dumps(reports,indent=2))
+
+
+===== FILE pending-ack/test/native_queue407.py =====
+"""Run stock ring operations and the RX task body in the Garmin 4.07 VM."""
+from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3,UC_ARM_REG_SP,UC_ARM_REG_PC
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_R7,UC_ARM_REG_R11
+from pnd407 import Device
+RX,TX=0x81b9307c,0x81b93098
+TMP=0x20001c00
+class Native(Device):
+ def args(self,*args):
+  for reg,x in zip((UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3),args):self.u.reg_write(reg,x)
+ def resume_to(self,start,end):
+  stop=self.u.hook_add(UC_HOOK_CODE,lambda u,*args:u.emu_stop(),begin=end,end=end)
+  try:self.u.emu_start(start|1,end,count=12000)
+  except Exception:
+   print("stop",hex(self.u.reg_read(UC_ARM_REG_PC)));raise
+  finally:self.u.hook_del(stop)
+  assert self.u.reg_read(UC_ARM_REG_PC)==end
+ def process_event(self,event):
+  assert event in (0x100,0x400)
+  handle=self.word(0x81120804)
+  assert self.word(0x81135f18)==handle and self.word(handle+4)==event
+  u=self.u
+  saved=u.context_save()
+  self.forwarding=event==0x100
+  try:
+   u.context_restore(self.usb_wait)
+   sp=u.reg_read(UC_ARM_REG_SP)
+   assert u.reg_read(UC_ARM_REG_PC)==0x80569a62
+   self.resume_to(0x80569a62,0x80569acc)
+   assert u.reg_read(UC_ARM_REG_PC)==0x80569acc
+   assert u.reg_read(UC_ARM_REG_R7)==event and not self.word(handle+4)
+   self.resume_to(0x80569acc,0x80569a62)
+   assert u.reg_read(UC_ARM_REG_PC)==0x80569a62 and u.reg_read(UC_ARM_REG_SP)==sp
+   if self.forwarding:assert self.word(sp+8)&65535==self.port
+   self.usb_wait=u.context_save()
+   key='native_rx' if self.forwarding else 'native_close'
+   self.boot[key]=self.boot.get(key,0)+1
+  finally:
+   self.forwarding=False
+   u.context_restore(saved)
+ def ring(self,entry,q,ptr):
+  self.args(q,ptr)
+  self.call(entry)
+  return self.u.reg_read(UC_ARM_REG_R0)
+ def init_rings(self):
+  assert self.boot["event"]==16
+  for q,ptr in ((RX,0x81b930b4),(TX,0x81b931b4)):
+   assert [self.word(q+i) for i in (4,16,20,24)]==[ptr,32,8,0]
+  self.forwarding=False;self.wakeups=0
+ def route_consumer(self,sym):
+  from unicorn.arm_const import UC_ARM_REG_LR
+  self.take_entry=sym('jr_take407')
+  self.drained=0
+  def redirect(pc,name,reg):
+   entry=sym(name)
+   def hook(u,address,*args):
+    if name=='jr_notify407':
+     assert self.forwarding and self.word(self.app+24)==1
+     assert self.word(0x81b95928)==self.word(0x81135f18)
+     self.wakeups+=1
+    u.reg_write(reg,self.ctx)
+    u.reg_write(UC_ARM_REG_LR,pc+5)
+    u.reg_write(UC_ARM_REG_PC,entry|1)
+   self.u.hook_add(UC_HOOK_CODE,hook,begin=pc,end=pc)
+  for pc in (0x80569b24,0x80569b36):redirect(pc,'jr_forward407',UC_ARM_REG_R3)
+  redirect(0x8056999c,'jr_notify407',UC_ARM_REG_R2)
+  def observe(u,pc,*args):
+   if not self.forwarding:return
+   assert self.word(self.ctx+592)==self.word(self.ctx+596)==1
+   assert not self.word(0x81b95928) and self.word(self.app+24)==1
+   assert self.live and self.word(self.ctx+24)==self.length and self.word(self.ctx+48)==self.current
+   self.records.append(bytes(u.mem_read(self.word(self.ctx+20),self.length)))
+   self.drained+=1
+  pc=self.reader&~1
+  self.u.hook_add(UC_HOOK_CODE,observe,begin=pc,end=pc)
+ def receive(self,data):
+  depth=self.word(self.ctx+600)
+  before=self.signal
+  super().receive(data)
+  if self.signal==before:
+   assert not self.word(RX+24)
+   return
+  assert self.signal==before+1 and self.word(RX+24)==1
+  # The original USB task reads its port from configuration, not the test stack.
+  assert self.word(0x81b8f020)>>16==self.port
+  free=self.frees
+  self.process_event(0x100)
+  assert not self.word(RX+24) and not self.word(self.app+24)
+  assert self.frees==free+1 and not self.live
+  assert self.word(self.ctx+600)==depth+1 and self.word(self.ctx+608)==self.length-12
+ def send_record(self,ptr,n):
+  assert not self.word(TX+24)
+  self.put(TMP,ptr);self.put(TMP+4,n)
+  assert self.ring(0x8029578a,TX,TMP)==1 and self.word(TX+24)==1
+ def route_producer(self,entry):
+  from unicorn.arm_const import UC_ARM_REG_LR
+  self.routed=0
+  def route(u,pc,*args):
+   u.reg_write(UC_ARM_REG_LR,0x8061fb67)
+   assert u.reg_read(UC_ARM_REG_R0)==RX
+   assert self.word(0x81b932b4+8)==self.word(0x81135f18)
+   self.routed+=1
+   u.reg_write(UC_ARM_REG_R2,self.ctx)
+   u.reg_write(UC_ARM_REG_PC,entry|1)
+  self.u.hook_add(UC_HOOK_CODE,route,begin=0x8061fb62,end=0x8061fb62)
+ def bind_receiver(self,entry,handle,binder):
+  self.binder=binder;self.u.mem_map(0x22001000,4096)
+  self.data_handle=handle
+  self.reader=entry;self.ctx=0x22001000
+  for i,x in enumerate([0x80538541,0x8029572b,self.word(0x81b8f020)>>16,7,0,0,0,0,0,0,0,0,0,0x8028a265,0x8056696d]):
+   self.put(self.ctx+4*i,x)
+  self.consumed=0
+ def read_arm(self,out,cap=532):
+  self.args(self.ctx,out,cap)
+  self.call(self.reader)
+  n=self.u.reg_read(UC_ARM_REG_R0)
+  return n if n<2**31 else n-2**32
+ def bind_live(self,n):
+  self.args(self.ctx,self.data_handle,0x20000800,n)
+  self.call(self.binder)
+  return self.u.reg_read(UC_ARM_REG_R0)
+ def retired(self):
+  assert all(not self.word(self.ctx+k) for k in range(20,52,4))
+  assert not self.live or self.word(TX+24)==1
+ def probe(self,out):
+  before=bytes(self.u.mem_read(out,532))
+  assert self.read_arm(out)==-1
+  for n in (0,31,545):assert self.bind_live(n)==0xffffffff
+  assert not self.bind_live(544) and self.bind_live(544)==0xffffffff
+  assert self.read_arm(out)==0
+  self.put(self.ctx+8,17);assert self.read_arm(out)==-1
+  self.put(self.ctx+8,self.port)
+  for i in [94,95]:
+   self.put(self.slot+i,0,1);assert self.read_arm(out)==-2
+   self.put(self.slot+i,1,1)
+  self.put(self.app+20,20);assert self.read_arm(out)==-3
+  self.put(self.app+20,16)
+  for offset in (48,52,56):
+   x=self.word(self.ctx+offset);self.put(self.ctx+offset,0)
+   assert self.read_arm(out)==-1
+   self.put(self.ctx+offset,x)
+  # Each destructive fault has an isolated VM fixture. No production reset.
+  fixture=bytes(self.u.mem_read(self.ctx,3848))
+  h=self.data_handle
+  for ptr,n,moved,stuck,rc in [(h,32,True,False,-4),(1,32,False,False,-4),
+      (0x20000800,32,False,False,-4),(h,545,False,False,-4),
+      (h,31,False,False,-1),(h,32,False,False,-1),(h,32,False,True,-5)]:
+   self.u.mem_write(self.ctx,fixture)
+   self.live=True;self.stuck=stuck
+   self.put(h,0x20000a83 if moved else 0x20000803)
+   self.put(TMP,ptr);self.put(TMP+4,n)
+   assert self.ring(0x8029578a,self.app,TMP)==1
+   free=self.frees
+   assert self.read_arm(out,531)==-1 and self.word(self.app+24)==1
+   assert self.read_arm(out)==rc and self.word(self.app+24)==0
+   assert self.read_arm(out)==-1
+   blocked=stuck or moved or ptr!=h
+   if blocked:
+    assert self.word(self.ctx+44)==(2 if stuck else 1)
+    assert self.bind_live(544)==0xffffffff
+   else:self.retired()
+   assert self.frees==free+int(not blocked)
+   assert self.word(self.ctx+16)==0 and bytes(self.u.mem_read(out,532))==before
+  self.stuck=False;self.live=False
+  self.u.mem_write(self.ctx,fixture[:20]+bytes(32)+fixture[52:])
+  self.probe_frees=self.frees
+  for queue,width,capacity in ((RX,8,32),(TX,8,32),(self.app,16,20)):
+   for _ in range(2):
+    for i in range(capacity):
+     self.put(TMP,i+1)
+     assert self.ring(0x8029578a,queue,TMP)==1
+    assert self.ring(0x8029578a,queue,TMP)==0
+    for i in range(capacity):
+     assert self.ring(0x8029572a,queue,TMP)==1 and self.word(TMP)==i+1
+    assert self.ring(0x8029572a,queue,TMP)==0
+ def enable_sender(self,sym):
+  self.events=[];self.send_entry=sym('jr_send407')
+  for page in (0x81138000,0x81101000):self.u.mem_map(page,4096)
+  assert self.word(0x807418d8)==0x80201481 and not self.word(0x811110a8)
+  self.args(0x807418d8);self.call(0x801af710)
+  assert self.u.reg_read(UC_ARM_REG_R0)==0x81179ad8
+  self.put(0x811110a8,0x81179ad8)
+  def observe(u,pc,*args):
+   if pc==0x802013f4:
+    assert self.word(TX+24)==1 and not self.word(0x81b932d4)
+    self.dst.clear()
+   if pc==0x8055d1f8:assert self.word(0x81135f18)==0x81179ad8
+   self.events.append(pc)
+  for pc in (0x802013f4,0x801af998,0x80201480,0x8055d1f8,0x8055d15c):
+   self.u.hook_add(UC_HOOK_CODE,observe,begin=pc,end=pc)
+  self.sent_acks=[];self.flush_entry=sym('jr_flush407')
+  self.args(self.ctx,7);self.call(sym('jr_enable_tx407'))
+  assert not self.u.reg_read(UC_ARM_REG_R0)
+ def flush(self,gen=7,retry=1):
+  self.flushing=True
+  try:
+   self.args(self.ctx,gen,retry);self.call(self.flush_entry)
+   return self.u.reg_read(UC_ARM_REG_R0)
+  finally:self.flushing=False
+ def take(self,out,cap,gen):
+  before=self.word(self.ctx+3840)
+  self.flushing=True
+  try:
+   self.args(self.ctx,out,cap,gen);self.call(self.take_entry)
+  finally:self.flushing=False
+  if self.word(self.ctx+3840)>before:
+   self.sent_acks.append(self.word(self.ctx+3840))
+  return self.u.reg_read(UC_ARM_REG_R0)
+ def deliver(self,out,expected):
+  assert self.word(self.ctx+600)==1 and self.word(self.ctx+608)==len(expected)
+  before=bytes(self.u.mem_read(out,532))
+  assert self.take(out,532,8)==0xffffffff
+  assert self.take(out,len(expected)-1,7)==0xffffffff
+  assert bytes(self.u.mem_read(out,532))==before
+  assert self.word(self.ctx+600)==1
+  n=self.take(out,532,7)
+  assert n==len(expected) and bytes(self.u.mem_read(out,n))==expected
+  assert not self.take(out,532,7)
+  self.consumed+=1
+  assert self.word(self.ctx+16)==self.consumed==self.drained
+  self.retired()
+
+
+===== FILE pending-ack/test/oem_irq.c =====
+#include "../radio/oem_irq.h"
+#include "../radio/front_bind.h"
+#include <assert.h>
+#include <string.h>
+static int carrier(void *ctx,const uint8_t *q,size_t n,uint8_t *r,size_t cap,size_t *used)
+{
+    uint8_t req[JR_HEADER+JR_CHUNK];
+    assert(n<=sizeof req);
+    memcpy(req,q,n);
+    return jr_dispatch(ctx,req,n,r,cap,used);
+}
+static unsigned checks,releases;
+static int confirm(void *ctx,uint32_t gen,uint32_t dev,unsigned ep)
+{
+    assert(!ctx && gen==7 && dev==1 && ep==131);
+    return ++checks==1 ? -1 : 0;
+}
+static int release(void *ctx,uint8_t iface)
+{
+    assert(!ctx && !iface && checks==2);
+    return ++releases==1 ? -1 : 0;
+}
+int exercise(jr_oem_receive fn,int kind,uint8_t *out)
+{
+    checks=releases=0;
+    const struct jarmin_usb_port_ops ops={.session={.release=release}};
+    struct jr_lease l={.slot=1,.claimed=1,.port={.generation=7,.ops=&ops},
+                       .observed_interrupt_in=131,.interrupt_packet=8};
+    struct jr_proxy proxy={.slot=1,.generation=7,.channel=&l,.exchange=carrier};
+    struct jr_oem_irq p={.generation=7,.device=1,.endpoint=131,.packet=8,
+                         .timeout_ms=20,.receive=fn};
+    assert(jr_attach_irq(&l,&p)<0);
+    p.kind=JR_REMAINING;assert(jr_attach_irq(&l,&p)<0);
+    p.kind=kind;assert(jr_attach_irq(&l,&p)<0);p.memory=JR_FIFO_ONLY;
+    p.device=11;assert(jr_attach_irq(&l,&p)<0);p.device=1;
+    p.generation=8;assert(jr_attach_irq(&l,&p)<0);p.generation=7;
+    assert(!jr_attach_irq(&l,&p));
+    size_t n;
+    assert(jr_interrupt_read(&proxy,out,8,19,&n)<0 && !n);
+    if (jr_interrupt_read(&proxy,out,8,20,&n)) {
+        assert(p.blocked && !n);
+        assert(jr_interrupt_read(&proxy,out,8,20,&n)<0 && !n);
+        assert(jr_proxy_ops.session.release(&proxy,0)<0 && !releases);
+        assert(jr_retire_front(&l)<0 && l.claimed && !l.port.generation && l.irq_ctx==&p);
+        assert(!releases && !checks && p.blocked);
+        p.confirm_idle=confirm;
+        assert(jr_retire_front(&l)<0 && !releases && checks==1 && p.blocked);
+        assert(jr_retire_front(&l)<0 && releases==1 && checks==2 && !p.blocked);
+        assert(!p.receive && l.claimed && l.irq_ctx==&p);
+        assert(!jr_retire_front(&l) && releases==2 && checks==2 && !l.irq_ctx);
+        return -1;
+    }
+    assert(!p.blocked);
+    return (int)n;
+}
+
+
+===== FILE pending-ack/test/oem_irq.py =====
+"""C proxy to stock SH receive wrapper and HCD submit, via an offline VM."""
+import ctypes as C,json,subprocess,sys,tempfile,zipfile
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root/'test/stock_model'))
+from run_bulk import Bulk,BUF
+from fifo_receive import transfer
+from cancel_worker import consume
+from run_host import MASK,STATE,sx,EXPECTED,BASE,DIS
+from stock_media import member,manifest,sha
+if not __debug__:raise RuntimeError("Assertions required")
+older=member('MAIN_APL_CPU0.mbi')
+with zipfile.ZipFile(sys.argv[2]) as z:newer=z.read("MAIN_APL_CPU0.mbi")
+assert sha(older)==manifest['MAIN_APL_CPU0.mbi']['50.00.07'] and sha(newer)==EXPECTED
+REQ=0x1c0973a8
+CANCEL=BUF+256
+class Reader(Bulk):
+ def step(self):
+  pc=self.pc-low;r=self.r
+  if pc==0x198e09c6:
+   assert r[4]==self.channel
+   self.cancel=True
+   self.queue_result=-1 if case=='timeout_queue' else 0
+  if pc==0x198e06e0:
+   assert self.cancel
+   self.pool=r[4]
+   if case=='timeout_pool':r[0]=MASK
+   else:self.w(r[5],4,CANCEL);r[0]=0
+   self.pc+=2;return
+  if pc==0x198e0730:
+   assert self.cancel and r[4]==self.pool and r[5]==CANCEL
+   self.released=True;r[0]=0;self.pc+=2;return
+  if pc==0x198e1d54 or self.pc==logger:
+   r[0]=0;self.pc=self.pr;return
+  if pc==0x198e06ba:
+   assert r[6]==20 and self.calls and self.calls[0][2]==REQ
+   self.queue=r[4]
+   if case.startswith('timeout'):r[0]=(-50)&MASK
+   else:
+    # Run stock completion notifier against a separate simulated worker stack.
+    post=Reader(self.rom)
+    post.diag_delta=low
+    post.regions.append((0x1c097148,0x1c097400))
+    post.mem.update(self.mem)
+    post.queue_result=0
+    post.mail_item=self.calls[0][2]
+    if payload is not None:transfer(post,low,REQ,payload,self.pipe_cfg)
+    else:post.invoke(self.rd(REQ+12,4),REQ)
+    assert post.calls==[(264,self.queue,REQ,0,7)],post.calls
+    self.notified=True
+    self.w(r[5],4,post.calls[0][2])
+    if payload is not None:
+     for off in (16,20):self.w(REQ+off,4,post.rd(REQ+off,4))
+     for i in range(self.capacity):self.w(BUF+i,1,post.rd(BUF+i,1))
+    else:
+     self.w(REQ+20,4,{'status4':4,'detach':100}.get(case,0))
+     self.w(REQ+16,4,9 if case=='oversize' else 3)
+    r[0]=0
+   self.pc+=2;return
+  return super().step()
+def invoke(dev,buf,length,configured=None,pipe=6):
+ assert pipe in (6,7)
+ v=Reader(rom);v.regions.append((0x1c097148,0x1c097400));v.fifo_active=False
+ v.released=False;v.pool=None;v.notified=False;v.queue=None;v.cancel=False;v.queue_result=-1 if case=='submit' else 0
+ if configured is not None and hasattr(configured,'admit_post'):
+  v.admit_post=configured.admit_post
+ v.channel=pipe;v.w(STATE+2*pipe,2,int(case=='busy'))
+ row=0x1c097148+52*dev
+ if configured is None:
+  v.w(row+12,2,pipe)
+  v.w(row+16,4,BUF+100);v.w(BUF+100,4,BUF+120)
+  v.pipe_cfg=0x8083
+ else:
+  assert configured.rom is rom
+  for base,n in ((row,52),(BUF+1152,80)):
+   for i in range(n):v.w(base+i,1,configured.rd(base+i,1))
+  table=v.rd(row+16,4)
+  channel=v.rd(table,4)
+  assert v.rd(row+12,2)==v.rd(channel,2)==pipe
+  assert v.rd(row+14,2)==length[0]
+  v.pipe_cfg=v.rd(channel+2,2)
+ if configured is not None and pipe==7:
+  assert v.rd(row,2)==1 and v.rd(v.rd(row+16,4)+4,4)==20
+  if case=='closed':v.w(row,2,0)
+ else:
+  v.w(row,2,int(case!='closed'))
+  v.w(v.rd(row+16,4)+4,4,20)
+ assert dev==1 and length[0] in (4,8)
+ v.capacity=length[0]
+ v.w(BUF+64,4,length[0])
+ o=v.invoke(0x199ef034+high,dev,BUF,BUF+64)
+ assert not o['mmio']
+ if v.calls:
+  assert v.calls[:1]==[(264,4100,REQ,0,7)],v.calls
+  assert v.rd(REQ+6,2)==dev and v.rd(REQ+8,4)==BUF and v.rd(REQ+24,2)==pipe
+  assert v.rd(REQ+12,4)==0x199ef39c+high
+ assert bool(v.calls)==(case not in ('closed','busy'))
+ assert v.notified==(not case.startswith('timeout') and case not in ('closed','busy','submit'))
+ assert v.cancel==(case.startswith('timeout') or case=='detach')
+ assert v.released==(case=='timeout_queue')
+ if v.cancel and case!='timeout_pool':
+  assert v.calls[1:]==[(264,4100,CANCEL,0,9)] and v.rd(CANCEL+16,2)==pipe
+ else:assert len(v.calls)<=1
+ worker=[consume(v,low,REQ,CANCEL,b) for b in (False,True)] if case=="timeout" else []
+ length[0]=v.rd(BUF+64,4)
+ for i in range(v.capacity):buf[i]=v.rd(BUF+i,1)
+ status=sx(v.r[0],32)
+ records.append(dict(pipe=pipe,cancel_worker=worker,fifo_bytes=None if payload is None else len(payload),version=label,case=case,status=status,word=length[0],submit=v.calls,wait_queue=v.queue,stock_notify=v.notified,cancel_requested=v.cancel,pool=v.pool,released_message=v.released,steps=v.steps))
+ return status
+cb=C.CFUNCTYPE(C.c_int32,C.c_uint32,C.POINTER(C.c_uint8),C.POINTER(C.c_uint32))
+records=[]
+if __name__=='__main__':
+ with tempfile.TemporaryDirectory() as tmp:
+  lib=Path(tmp)/'irq.so'
+  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-shared','-fPIC','-Iusb','test/oem_irq.c','radio/front_bind.c','radio/pnd_profile.c','usb/usb_probe.c','radio/oem_irq.c','radio/radio_io_dispatch.c','usb/radio_io.c','usb/r8_role.c','usb/ep0_descriptor.c','-o',str(lib)],cwd=root,check=True)
+  run=C.CDLL(str(lib)).exercise
+  run.argtypes=[cb,C.c_int,C.POINTER(C.c_uint8)]
+  for label,rom,low,high,logger in [('50.00.07',older,12,-1204,0x19926ab0),('50.01.01',newer,0,0,0x19926c18)]:
+   for case in [str(i) for i in range(9)]+['status4','timeout','timeout_pool','timeout_queue','detach','oversize','submit','busy','closed']:
+    payload=bytes(range(1,int(case)+1)) if case.isdigit() else None
+    errors=[]
+    @cb
+    def bridge(*args):
+     try:return invoke(*args)
+     except Exception as exc:errors.append(exc);return -1
+    out=(C.c_uint8*8)()
+    before=len(records)
+    n=run(bridge,1,out)
+    if errors:raise errors[0]
+    assert len(records)==before+1
+    assert n==(len(payload) if payload is not None else -1),records[-1]
+    assert bytes(out)==(payload or b'').ljust(8,b'\0')
+    records[-1]['delivered']=max(n,0)
+ Path('irq-results.json').write_text(json.dumps(records,indent=2))
+ print('PASS',len(records),'C to stock receive VM cases, modeled OS and data')
+
+
+===== FILE pending-ack/test/oem_return.c =====
+#include "../radio/early_usb.h"
+#include <assert.h>
+
+static int no_response(void *ctx, const uint8_t *q, size_t len, uint8_t *r,
+                       size_t cap, size_t *used)
+{
+    (void)ctx; (void)q; (void)len; (void)r; (void)cap; (void)used;
+    return -1;
+}
+static int unexpected_read(void *ctx,uint32_t key,const uint8_t *q,uint8_t *data,
+                           size_t cap,size_t *used)
+{
+    (void)ctx; (void)key; (void)q; (void)data; (void)cap; (void)used;
+    assert(0);
+    return -1;
+}
+static int send_event(void *ctx,const uint8_t *p,size_t n)
+{
+    (void)ctx; (void)p; (void)n;
+    return 0;
+}
+static int drained;
+static int drain(void *ctx,uint32_t key)
+{
+    (void)ctx;
+    assert(key==17);
+    ++drained;
+    return drained<2 ? -1 : 0;
+}
+int exercise_return(jr_oem_step resume)
+{
+    struct jr_manual_usb mode={0};
+    struct jr_front_ops ops={no_response,unexpected_read,send_event,drain,resume};
+    drained=0;
+    jr_usb_button_pressed(&mode);
+    assert(jr_front_service(&mode,17,UINT32_MAX-4,10,&ops,NULL)==JR_FRONT_WAIT);
+    assert(jr_front_service(&mode,17,4,10,&ops,NULL)==JR_FRONT_WAIT && !drained);
+    assert(jr_front_service(&mode,17,5,10,&ops,NULL)==JR_FRONT_WAIT && drained==1);
+    int rc=jr_front_service(&mode,17,6,10,&ops,NULL);
+    if (rc==JR_FRONT_WAIT) rc=jr_front_service(&mode,17,7,10,&ops,NULL);
+    assert(drained==2);
+    return rc;
+}
+
+
+===== FILE pending-ack/test/packet.c =====
+#include "packet_link.h"
+#include <assert.h>
+#include <string.h>
+typedef int (*cross_fn)(const uint8_t *,size_t,uint8_t *);
+struct queue {uint8_t data[3][255];size_t n[3];unsigned wr,rd;};
+static struct queue req,rep;
+static struct jr_link server;
+static struct jr_lease lease;
+static int fault;
+static unsigned writes;
+static cross_fn cross,back;
+static int send_frame(void *ctx,const uint8_t *p,size_t n){
+    struct queue *q=ctx;
+    assert(q->wr<3 && n<=255);
+    unsigned i=q->wr++;
+    q->n[i]=n;
+    if(cross && q==&req)return cross(p,n,q->data[i]);
+    if(back && q==&rep)return back(p,n,q->data[i]);
+    memcpy(q->data[i],p,n);
+    return 0;
+}
+static int receive_frame(void *ctx,uint8_t *p,size_t cap,size_t *n){
+    struct queue *q=ctx==&req?&rep:&req;
+    if(q==&rep && !q->wr && jr_packet_serve(&server,&lease))return -1;
+    unsigned i=q->rd++;
+    if(i>=q->wr||q->n[i]>cap)return -1;
+    *n=q->n[i];memcpy(p,q->data[i],*n);
+    if(q==&req && i==1 && fault){
+        if(fault==1)p[9]=0;
+        if(fault==2)p[7]^=1;
+        if(fault==3)p[3]^=1;
+        if(fault==4)(*n)--;
+    }
+    return 0;
+}
+static int write_bytes(void *ctx,uint8_t ep,void *b,size_t n,size_t *used){
+    (void)ctx;assert(ep==2);
+    for(size_t i=0;i<n;i++)assert(((uint8_t*)b)[i]==(uint8_t)i);
+    *used=n;writes++;return 0;
+}
+static int read_bytes(void *ctx,uint8_t ep,void *b,size_t n,int ms,size_t *used){
+    (void)ctx;assert(ep==129&&ms==20);
+    for(size_t i=0;i<n;i++)((uint8_t*)b)[i]=(uint8_t)(255-i);
+    *used=n;return 0;
+}
+int exercise_link(cross_fn fn,cross_fn reply,int error,size_t n){
+    cross=fn;back=reply;fault=error;writes=0;
+    const struct jarmin_usb_port_ops ops={.session={.bulk=write_bytes},.bulk_read=read_bytes};
+    lease=(struct jr_lease){.slot=1,.claimed=1,.port={.generation=7,.ops=&ops},.ep_in=129,.ep_out=2};
+    struct jr_link client={.generation=7,.context=&req,.send=send_frame,.receive=receive_frame};
+    server=client;server.context=&rep;
+    struct jr_proxy proxy={.slot=1,.generation=7,.channel=&client,.exchange=jr_packet_exchange};
+    uint8_t data[512];size_t done=0;
+    assert(n<=512);
+    for(size_t i=0;i<n;i++)data[i]=(uint8_t)i;
+    req.rd=req.wr=rep.rd=rep.wr=0;
+    int rc=jr_proxy_ops.session.bulk(&proxy,2,data,n,&done);
+    if(error){
+        assert(rc && !writes && !done && server.fenced && client.fenced && proxy.fenced);
+        return 0;
+    }
+    assert(!rc && done==n && writes==1);
+    req.rd=req.wr=rep.rd=rep.wr=0;
+    assert(!jr_proxy_ops.bulk_read(&proxy,129,data,n,20,&done) && done==n);
+    for(size_t i=0;i<n;i++)assert(data[i]==(uint8_t)(255-i));
+    return 0;
+}
+
+
+===== FILE pending-ack/test/pipe-results.txt =====
+PASS: faceplate only, reconnect, duplicate event, timeout, cleanup and no dashboard fallback
+PASS mock IRQ read, timeout, errors, short capacity, oversized count, truncated reply, stale generation
+PASS 05ac:12a8 manual, generation, interface, endpoints, mock OUT/IN, release, detach
+PASS simulated DMA ownership, alignment, prepare, read, reclaim, drain
+PASS channel binding, duplicate and 15 invalid inputs
+50.00.07 90 channel tests
+50.01.01 90 channel tests
+PASS identical outputs for tested configurations
+PASS 60 C profile comparisons
+PASS 36 C to stock receive VM cases, modeled OS and data
+
+
+===== FILE pending-ack/test/pipe_bind.c =====
+#include "../radio/pipe_bind.h"
+#include <assert.h>
+#include <stdio.h>
+static int32_t unused(uint32_t d,uint8_t *p,uint32_t *n){
+    (void)d;(void)p;(void)n;assert(0);return -1;
+}
+int main(void){
+    uint8_t cfg[]={9,2,39,0,1,1,0,128,50,9,4,0,0,3,255,0,0,0,
+        7,5,4,2,64,0,0,7,5,134,2,64,0,0,7,5,133,3,4,0,10};
+    const struct jr_pipe_set ok={7,1,{{0,0x4014,64},{0,0x8085,4},{0,0x4086,64}}};
+    for(unsigned i=0;i<=15;i++){
+        struct jr_lease l={.slot=1,.ep_in=134,.ep_out=4,.observed_interrupt_in=133,
+            .interrupt_packet=4,.port={.generation=7,.configuration=cfg,.length=sizeof cfg}};
+        struct jr_oem_irq irq={.generation=7,.device=1,.memory=JR_FIFO_ONLY,
+            .kind=JR_ACTUAL,.timeout_ms=20,.receive=unused};
+        struct jr_pipe_set s=ok;
+        if(i<3)s.channel[i].status=1;
+        else if(i<6)s.channel[i-3].config^=1;
+        else if(i<9)s.channel[i-6].packet++;
+        else if(i==9)s.generation--;
+        else if(i==10)s.device++;
+        else if(i==11)l.port.length--;
+        else if(i==12)l.ep_in++;
+        else if(i==13)irq.receive=NULL;
+        else if(i==14)l.claimed=1;
+        int rc=jr_bind_channels(&l,&irq,&s);
+        if(i<15){
+            assert(rc<0 && !l.interrupt_read && !l.irq_ctx && !irq.endpoint && !irq.packet);
+        }else{
+            assert(!rc && l.irq_ctx==&irq && irq.endpoint==133 && irq.packet==4);
+            assert(jr_bind_channels(&l,&irq,&s)<0);
+        }
+    }
+    puts("PASS channel binding, duplicate and 15 invalid inputs");
+}
+
+
+===== FILE pending-ack/test/pipe_events.py =====
+import ring
+from task_events import Task
+from run_bulk import Bulk,BUF,PTR
+from run_consumer import MMIO,ACTIVE,STATE,REQ
+from run_completion import CALLBACK
+READY,RETRY,EMPTY=0x198e2db8,0x198e2eaa,0x198e2f6e
+def init(v,d,p,mps,n):
+ v.allow_lower=True;v.diag_delta=d
+ v.w(MMIO+108,2,0x1000|mps)
+ v.w(MMIO+104,2,0x4081 if p==2 else 0x4012)
+ v.w(0x38099d34+12*p,2,p)
+ v.w(0x38099d34+12*p+10,2,0)
+ v.w(ACTIVE+4*p,4,0)
+ v.w(STATE+2*p,2,0)
+ v.w(REQ+16,4,n);v.w(REQ+24,2,p)
+ v.w(REQ+8,4,BUF+1)
+ v.w(0x38099d30,4,BUF+2048)
+ v.w(BUF+2054,2,3)
+ v.w(MMIO+110+2*p,2,1)
+
+ENABLE={READY:54,RETRY:56,EMPTY:58}
+NAME={READY:'BRDY',RETRY:'NRDY',EMPTY:'BEMP'}
+def event(v,d,p,entry,mask=None):
+ idx=(ENABLE[entry]-54)//2
+ source=1<<(8+idx)
+ previous=v.rd(MMIO+ENABLE[entry],2)
+ if mask is None:mask=previous
+ v.w(MMIO+ENABLE[entry],2,mask)
+ v.w(MMIO+48,2,0x700)
+ v.w(MMIO+64,2,source)
+ v.w(MMIO+70+2*idx,2,1<<p)
+ code=v.capture()
+ assert code=={READY:3,EMPTY:4,RETRY:5}[entry]
+ assert v.clears==[(64,65535^source),(70+2*idx,65535^(1<<p))]
+ assert v.rd(MMIO+64,2)==v.rd(MMIO+70+2*idx,2)==0
+ v.w(MMIO+ENABLE[entry],2,previous)
+ trace=v.worker(True)
+ assert len(trace)==2 and trace[0][0]==0x198e0eb8 and trace[1]==(entry,1<<p,mask),trace
+def run(rom,d,p,cfg,mps,n,data,retries=0,stall=False):
+ assert p in (1,2) and 0<=len(data)<=n<=512 and mps in (64,512)
+ assert p==2 or len(data)==n
+ v=Task(rom);init(v,d,p,mps,n)
+ v.w(MMIO+104,2,cfg)
+ v.w(MMIO+34,2,0x2000)
+ ptr=BUF+1
+ for i,x in enumerate(data if p==1 else bytes([0xcc])*n):v.w(ptr+i,1,x)
+ v.w(ptr+n,1,0xad)
+ v.submit(p)
+ assert not v.callbacks
+ events=[]
+ def fire(e):
+  assert v.rd(MMIO+ENABLE[e],2)&(1<<p),(p,e,events)
+  event(v,d,p,e)
+  events.append(NAME[e])
+ # Disabled event must neither complete nor advance the data pointer.
+ pos=v.rd(PTR+4*p,4)
+ for e in ENABLE:event(v,d,p,e,0)
+ assert not v.callbacks and pos==v.rd(PTR+4*p,4)
+ if stall:v.w(MMIO+110+2*p,2,2)
+ for i in range(retries):
+  fire(RETRY)
+  if v.callbacks:break
+  assert v.rd(0x38099bc8+2*p,2)==i+1 and v.rd(STATE+2*p,2)==1
+ if not v.callbacks:
+  if p==1:
+   for _ in range(8):
+    if len(v.fifo_out)==n:break
