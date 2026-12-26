@@ -1,0 +1,2000 @@
+    fire(READY)
+   assert v.fifo_out==data
+   fire(EMPTY)
+  else:
+   for i in range(0,len(data)+1,mps):
+    if i==n:break
+    part=data[i:i+mps]
+    v.fifo_in=bytearray(part)
+    v.w(MMIO+34,2,0x2000|len(part))
+    fire(READY)
+    assert not v.fifo_in
+    if v.callbacks:break
+ assert len(v.callbacks)==1 and v.callbacks[0]['request']==REQ
+ status=v.callbacks[0]['status']
+ assert status==(4 if stall else 3 if retries>=3 else 2 if p==2 else 0),status
+ assert v.rd(STATE+2*p,2)==0 and v.rd(ptr+n,1)==0xad
+ for e in ENABLE:
+  assert not v.rd(MMIO+ENABLE[e],2)&(1<<p)
+  event(v,d,p,e)
+ assert len(v.callbacks)==1
+ actual=v.rd(REQ+16,4)
+ if status in (3,4):result=None
+ else:
+  assert actual==len(data)
+  result=bytes(v.fifo_out) if p==1 else bytes(v.rd(ptr+i,1) for i in range(actual))
+  assert result==data
+ return result,dict(pool=v.pool,queue=4100,submit=7,notification=8,pipe=p,packet=mps,requested=n,actual=actual,status=status,events=events)
+if __name__=='__main__':
+ from pathlib import Path
+ import json
+ report={}
+ for label,rom,d in [('50.01.01',ring.new,0),('50.00.07',ring.old,12)]:
+  rows=[]
+  for m in (64,512):
+   for p in (1,2):
+    for size in (0,1,63,64,65,511,512):
+     if not size and p==1:continue
+     data=bytes(i%256 for i in range(size))
+     rows.append(run(rom,d,p,0x4012 if p==1 else 0x4081,m,512 if p==2 else size,data)[1])
+   for retries,stall in [(1,False),(2,False),(3,False),(1,True)]:
+    rows.append(run(rom,d,2,0x4081,m,512,b'abc',retries,stall)[1])
+  report[label]=rows
+  print(label,len(rows),'pipe completion scenarios')
+ assert report['50.01.01']==report['50.00.07']
+ Path('pipe-events.json').write_text(json.dumps(report,indent=2))
+
+
+===== FILE pending-ack/test/pipe_vm.py =====
+from run_bulk import Bulk,BUF
+from run_host import BASE,DIS
+channels=[('out',0x199ee7dc,0x1c096c40,1),('interrupt',0x199ef092,0x1c097148,6),('in',0x199eec12,0x1c096ec4,2)]
+class Pipes(Bulk):
+ def step(self):
+  pc=self.pc-self.pipe_delta
+  if pc in (0x198deda0,0x198e1cba):
+   self.r[0]=0;self.pc=self.pr;return
+  if pc==0x198e1e40:self.visited.append(self.rd(self.r[6]+2,1))
+  if pc==0x198e1f1e:
+   assert self.r[12]==12
+   self.r[11]=(self.r[11]<<12)&0xffffffff;self.pc+=2;self.steps+=1;return
+  if pc in (0x198e1eba,0x198e1ef8):
+   ins=next(DIS.disasm(self.rom[self.pc-BASE:self.pc-BASE+4],self.pc))
+   assert ins.mnemonic=='bset' and ins.op_str.endswith(',r7')
+   self.r[7]|=1<<int(ins.op_str.split(',')[0][1:])
+   self.pc+=2;self.steps+=1;return
+  super().step()
+
+def derive(cpu,device,data,low,high):
+ assert device==1 and len(data)<512
+ cpu.pipe_delta=low
+ cpu.fifo_active=False
+ cpu.visited=[]
+ rows=[]
+ for index,(name,entry,base,pipe) in enumerate(channels):
+  cpu.regions.append((base,base+104))
+  row=base+52*device
+  table=BUF+1024+index*128
+  for i,x in enumerate(data):cpu.w(BUF+512+i,1,x)
+  cpu.w(row+16,4,table)
+  cpu.w(table,4,table+64)
+  cpu.w(table+64,2,pipe)
+  start=len(cpu.visited)
+  result=cpu.invoke(entry+high,device,BUF+512,int(name=='out'))
+  assert not result['mmio']
+  cfg=cpu.rd(table+66,2)
+  packet=cpu.rd(table+70,2)&2047
+  rows.append((cpu.r[0],cfg,packet))
+  assert cpu.visited[start:] and cpu.rd(table+64,2)==pipe
+ return rows
+
+
+===== FILE pending-ack/test/pnd407.py =====
+"""4.07 USB device VM. Modeled endpoint registers and application payloads."""
+from stock407 import b
+from unicorn import *
+from unicorn.arm_const import *
+import struct
+USB=0x480ab000
+CFG=0x8111106c
+STOP=0x20000100
+class Device:
+ def __init__(self,mode=0):
+  u=self.u=Uc(UC_ARCH_ARM,UC_MODE_THUMB)
+  u.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A8)
+  u.mem_map(0x80100000,(len(b)+4095)&~4095,UC_PROT_READ|UC_PROT_EXEC)
+  u.mem_write(0x80100000,bytes(b))
+  for addr,size in [(USB,4096),(0x81111000,4096),(0x81178000,8192),(0x20000000,16384)]:u.mem_map(addr,size)
+  self.put(0x811110a5,mode,1)
+  self.put(0x81111080,64)
+  self.call(0x8055d808)
+  u.hook_add(UC_HOOK_MEM_READ,self.read,begin=USB,end=USB+4095)
+  u.hook_add(UC_HOOK_MEM_WRITE,self.write,begin=USB,end=USB+4095)
+  self.src=bytearray();self.dst=bytearray()
+ def put(self,a,n,w=4):self.u.mem_write(a,n.to_bytes(w,'little'))
+ def call(self,pc):
+  u=self.u
+  u.reg_write(UC_ARM_REG_SP,0x20003000);u.reg_write(UC_ARM_REG_LR,STOP|1)
+  u.emu_start(pc|1,STOP,count=50000)
+  assert u.reg_read(UC_ARM_REG_PC)==STOP and u.reg_read(UC_ARM_REG_SP)==0x20003000
+ def read(self,u,kind,a,w,v,user):
+  if a in (USB+32,USB+36):
+   assert a==self.rx and len(self.src)>=w
+   u.mem_write(a,bytes(self.src[:w]));del self.src[:w]
+ def write(self,u,kind,a,w,v,user):
+  if a in (USB+32,USB+40,USB+44):
+   assert a==self.tx
+   self.dst.extend(v.to_bytes(w,'little'))
+ def descriptor(self,kind,n):
+  self.src=bytearray(struct.pack('<4H',0x680,kind<<8,0,n));self.dst.clear()
+  self.rx=self.tx=USB+32
+  self.put(USB+0x108,8,2)
+  self.call(0x8055d348)
+  assert not self.src and len(self.dst)<=n
+  return bytes(self.dst)
+ def word(self,p):return int.from_bytes(self.u.mem_read(p,4),'little')
+ def configure(self,mps,port=0,registration=None):
+  assert mps==512
+  self.rx=USB+36;self.tx=USB+44
+  u=self.u;u.mem_map(0x81b8f000,0x5000)
+  if registration is None:self.put(0x81b8f020,1,1)
+  self.put(0x20003000,0x20000400)
+  if registration is not None:
+   if not registration(self):raise RuntimeError("registration failed: quarantine USB state")
+  else:
+   for reg,x in zip((UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3),(1,0,0,port)):u.reg_write(reg,x)
+   self.call(0x80688d98)
+   assert u.reg_read(UC_ARM_REG_R0)==0
+  assert [self.word(CFG+i) for i in (4,8,12,16)]==[0x804d13b1,0x81b93040,0x804d140d,0x81b93054]
+  self.recv=self.word(CFG+8);self.send=self.word(CFG+16)
+  assert self.word(self.recv+4)==self.word(self.send+4)==4096
+  self.put(CFG+24,mps);self.put(CFG+32,mps)
+  self.completed=[];self.pending=None
+  u.hook_add(UC_HOOK_CODE,self.observe,begin=0x804d13ca,end=0x804d13ca)
+ def observe(self,u,pc,size,user):
+  # Record the assembled bytes before stock application filtering.
+  self.completed.append(bytes(u.mem_read(self.word(self.recv+8),self.word(self.recv))))
+ def stage(self,data):
+  # Supply a ready TX record in place of the application producer.
+  assert not self.word(self.send) and 0<len(data)<=4096
+  p=self.word(self.send+8)
+  self.u.mem_write(p,data);self.put(self.send,len(data))
+  self.put(self.send+12,p);self.put(self.send+16,0,1)
+ def receive(self,data):
+  assert len(data)<=512 and not self.src
+  self.src.extend(data);self.put(USB+24,len(data),2)
+  self.call(0x8055d210)
+  assert not self.src
+ def transmit(self):
+  self.dst.clear();self.call(0x8055d15c)
+  return bytes(self.dst)
+
+
+===== FILE pending-ack/test/pnd_link407.py =====
+"""Original SH host and ARM device endpoints connected by byte copies only."""
+from pnd407 import Device
+from pipe_events import ring,run
+from pipe_vm import Pipes,derive
+from run_bulk import BUF
+from pathlib import Path
+from hashlib import sha256
+import json
+
+def identity(rom,d,dev,cfg):
+ v=Pipes(rom);v.pipe_delta=d;v.visited=[]
+ v.regions.append((0x38099300,0x38099b00))
+ for i,x in enumerate(cfg):v.w(BUF+i,1,x)
+ v.invoke(0x198dd698+d,BUF+2048,BUF+2050,BUF)
+ if v.r[0]!=2:return False
+ for i,x in enumerate(dev):v.w(BUF+i,1,x)
+ v.r[14]=BUF+10;v.r[15]=0x20001fc0;v.w(v.r[15]+16,4,BUF+8)
+ v.pc=0x198dd2ea+d
+ for _ in range(30):
+  if v.pc==0x198dd30c+d:return True
+  if v.pc==0x198dd5ac+d:return False
+  v.step()
+ raise AssertionError(hex(v.pc))
+
+def test(rom,d,h):
+ dev=Device()
+ dd=dev.descriptor(1,18);cfg=dev.descriptor(2,64)
+ assert dd[8:12]==bytes.fromhex('1e090300') and len(cfg)==39
+ assert dev.descriptor(2,9)==cfg[:9]
+ assert identity(rom,d,dd,cfg)
+ disk=Device(1)
+ assert not identity(rom,d,disk.descriptor(1,18),disk.descriptor(2,64))
+ assert not identity(rom,d,dd[:8]+bytes.fromhex('ac05a812')+dd[12:],cfg)
+ rows=derive(Pipes(rom),1,cfg,d,h)
+ assert rows==[(0,0x4011,512),(0,0x8082,64),(0,0x4083,512)],rows
+ dev.configure(512)
+ out=[]
+ for n in (1,63,64,511,512,513,1024,4095,4096,4097):
+  # 0x4a is intentionally outside OEM accepted application types (0,20).
+  data=bytes([0x4a])+bytes((i*13+25)%256 for i in range(n-1))
+  dev.completed.clear()
+  for i in range(0,n,512):
+   block=data[i:i+512]
+   actual,_=run(rom,d,1,rows[0][1],512,len(block),block)
+   dev.receive(actual)
+  if n%512==0:dev.receive(b'') # fixture generates OUT terminator
+  assert dev.word(dev.recv)==0
+  if n>4096:
+   assert not dev.completed
+   out.append(dict(size=n,overflow_discarded=True))
+   continue
+  assert dev.completed==[data]
+  reply=bytes(x^0xa5 for x in data)
+  dev.stage(reply);received=bytearray()
+  for _ in range(9):
+   part=dev.transmit()
+   actual,_=run(rom,d,2,rows[2][1],512,512,part)
+   received.extend(actual)
+   if len(part)<512:break
+  assert len(part)<512 and received==reply
+  out.append(dict(size=n,to_arm=sha256(data).hexdigest(),to_radio=sha256(received).hexdigest()))
+  print('PASS USB endpoint model',n)
+ return dict(device=dd.hex(),configuration=cfg.hex(),pipes=rows,tests=out,physical=False,application_delivery=False)
+
+if __name__=='__main__':
+ results={k:test(rom,d,h) for k,rom,d,h in [('50.01.01',ring.new,0,0),('50.00.07',ring.old,12,-1204)]}
+ assert results['50.01.01']==results['50.00.07']
+ Path('pnd407-results.json').write_text(json.dumps(results,indent=2))
+ print('PASS matching results on both CPU0 releases')
+
+
+===== FILE pending-ack/test/pnd_queue407.py =====
+"""Model OS boundaries around the stock Garmin 4.07 type 20 message handler."""
+import ctypes as C,struct,subprocess,tempfile,json
+from pathlib import Path
+from elftools.elf.elffile import ELFFile
+from unicorn.arm_const import UC_ARM_REG_R3
+from pnd407 import STOP
+from pnd407 import Device,UC_HOOK_CODE,UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_LR,UC_ARM_REG_PC
+from pipe_events import run,ring
+from shared407 import Host
+import oem_irq as stock
+import claim407,admit407
+Session=C.c_uint32*8
+Peek=C.CFUNCTYPE(C.c_int,C.c_void_p,C.c_uint32,C.c_uint,C.POINTER(C.c_uint32))
+class Owner(C.Structure):
+ _fields_=[('values',C.c_uint32*6),('read',Peek),('context',C.c_void_p)]
+ def __getitem__(self,i):return self.values[i]
+ def __setitem__(self,i,x):self.values[i]=x
+Rx=C.CFUNCTYPE(C.c_int32,C.c_uint32,C.c_void_p,C.POINTER(C.c_uint32))
+BLOCK=0x20000800
+DATA,NOTICE=0x22000c08,0x22000c18
+from native_queue407 import Native,TX
+from register407 import register
+class Queue(Native):
+ def install(self):
+  if not getattr(self,"recovery_mapped",False):self.u.mem_map(0x81120000,4096)
+  self.init_rings()
+  self.put(DATA-8,2);self.put(DATA,BLOCK|3)
+  self.current=DATA;self.buffers=[];self.u.mem_map(0x22002000,4096)
+  self.stuck=False;self.live=False;self.rx_drops=0;self.tx_alloc=[]
+  self.frees=0;self.maps=0;self.requests=[]
+  self.notices=[];self.records=[];self.signal=0;self.fail=False
+  for pc in [0x805669b0,0x8028a0fc,0x8028a470,0x805698fc,0x801afda8,0x8028a1bc,0x8056696c]:
+   self.u.hook_add(UC_HOOK_CODE,self.service,begin=pc,end=pc)
+ def start_session(self,transfer,request):
+  from unicorn import UC_HOOK_MEM_WRITE
+  self.transitions=[];self.pending_irq=False
+  def ready(u,access,addr,size,value,user):
+   assert size==1
+   self.transitions.append([hex(u.reg_read(UC_ARM_REG_PC)),value])
+  self.u.hook_add(UC_HOOK_MEM_WRITE,ready,begin=0x81120802,end=0x81120802)
+  for pc in (0x801ae808,0x801ae7ec,0x80249e34,0x801b115c,0x8028a264):
+   self.u.hook_add(UC_HOOK_CODE,self.service,begin=pc,end=pc)
+  assert self.u.mem_read(0x81120802,1)==bytes(1)
+  self.receive(transfer(request))
+  assert self.transitions==[['0x80208132',0],['0x80671dc4',1]],self.transitions
+  assert self.pending_irq
+  from pnd407 import USB,CFG
+  self.put(CFG+28,64)
+  self.tx=USB+40
+  self.dst.clear();self.call(0x8055d9d0)
+  response=bytes(self.dst);self.tx=USB+44
+  assert response==struct.pack('<IIII',0,6,4,0),response.hex()
+  return response
+ def service(self,u,pc,*args):
+  a,b,c=[u.reg_read(r) for r in (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2)]
+  result=1
+  if pc==0x8028a0fc:
+   assert b==3 and (a in (10,16) or 32<=a<=544)
+   if a==16:assert c==0x81120808
+   tx=a>=32 and getattr(self,"flushing",False)
+   if a>=32 and not tx:self.length=a
+   h,p=(NOTICE,BLOCK+640) if a==10 else (DATA,BLOCK)
+   if tx:self.tx_alloc.append(a)
+   else:self.requests.append(a)
+   if h==DATA:
+    assert not self.live
+    if a>=32 and not tx and not self.fail:
+     i=len(self.buffers)%3
+     h,p=0x22000d08+16*i,0x22002000+640*i
+     self.buffers.append(h)
+    self.current=h
+   if self.fail and a>=32:
+    self.put(c,0);result=0
+   else:
+    if h!=NOTICE:self.live=True
+    self.put(h-8,2);self.put(h,p|3);self.put(c,h)
+  elif pc in (0x801ae808,0x801ae7ec,0x80249e34):result=0
+  elif pc==0x801b115c:
+   if b==1024 and a==0x81179ad8:return
+   assert b==512
+   self.pending_irq=True
+  elif pc==0x8028a264:
+   assert a in (self.current,NOTICE), (hex(pc),hex(a),hex(b))
+   self.maps+=1
+   return
+  elif pc==0x805669b0:
+   assert self.forwarding and a==self.port
+   result=0
+  elif pc==0x805698fc and self.forwarding:return
+  elif pc==0x805698fc:
+   assert b==NOTICE and c==10,(hex(b),c)
+   b=self.word(b)&~3
+   assert b==BLOCK+640
+   assert self.word(b+4)==2 and self.word(b)&65535==6
+   self.notices.append(int.from_bytes(u.mem_read(b+8,2),'little'))
+  elif pc==0x8056696c and b==self.ctx+48:
+   assert self.live and a==self.ctx+20 and self.word(a)==(self.word(self.current)&~3) and self.word(b)==self.current
+   assert self.word(self.ctx+44)==2
+   if self.stuck:self.put(a,0)
+   else:return
+  elif pc==0x8056696c and b!=0x81120808:
+   assert self.word(a)==BLOCK+8 and self.word(b)==DATA,(hex(self.word(a)),hex(self.word(b)))
+   return
+  elif pc==0x8056696c:
+   assert self.word(a)==BLOCK and b==0x81120808 and self.word(b)==DATA,(hex(self.word(a)),hex(self.word(b)))
+   return
+  elif pc==0x8028a1bc:
+   assert self.live and self.word(a)==self.current
+   if a==self.ctx+48:self.rx_drops+=1
+   self.live=False;self.frees+=1
+   self.put(self.current,0)
+  elif pc==0x8028a470:
+   assert a in (self.current,NOTICE), (hex(pc),hex(a),hex(b))
+   return
+  elif pc==0x801afda8:
+   if b==1024 and a==0x81179ad8:return
+   assert b==256 and a==self.word(0x81120804) and not self.word(a+4)
+   self.signal+=1
+   return # Execute the stock ARM event sender.
+  else:raise AssertionError(hex(pc))
+  u.reg_write(UC_ARM_REG_R0,result);u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+def exercise(lib,rom,d,h,m,recover=True):
+ v=Queue();cfg=v.descriptor(2,64)
+ host=Host(rom,d,h)
+ stock.rom=rom;stock.low=d;stock.high=h;stock.logger=host.log;stock.label='50.00.07' if d else '50.01.01'
+ errors=[]
+ @Peek
+ def peek(ctx,a,w,dst):
+  try:dst[0]=host.rd(a,w);return 0
+  except Exception as e:errors.append(str(e));return -1
+ def lease(*values):return Owner((C.c_uint32*6)(*values),peek,None)
+ active,other_client,stats=claim407.setup(lib,Owner,rom,peek,m)
+ def invalid_owners():
+  yield None
+  for index,value in [(0,8),(1,8),(2,2),(3,0),(4,2),(4,4),(4,0xffffffff),(5,0)]:
+   other=lease(*owner);other[index]=value
+   yield other
+ rows=host.open_pnd(2,v.descriptor(1,18),cfg)
+ assert rows==[[4,0x4311,0x1c28,0x2200],[6,0x8382,4,0x2040],[3,0x4383,0x1c28,0x2200]]
+ cfg_phone=bytearray.fromhex('0902270001010080320904000003ff00000007050202000200070581020002000705830308000a')
+ cfg_phone[36]=m
+ if m==4:stats['baseline']=claim407.reproduce(rom,d,h)
+ assert active.start(123)==0 and other_client.start(124)==1
+ owner=active.c.owner
+ gate=admit407.Gate(lib,active.c.window)
+ host.admit_post=gate
+ def inspect(stage):
+  return lib.jr_pnd_manager(C.byref(owner),m,stage)
+ assert inspect(0)==0 and inspect(1)<0,errors
+ phone=host.phone_in(cfg_phone);phone_out=host.phone_out(cfg_phone)
+ irq=host.phone_irq(cfg_phone)
+ assert inspect(1)==0 and inspect(0)<0,errors
+ assert phone==[2,0x4781,0x3c08,0x1200]
+ assert host.snapshot(2)==rows
+ stats['contention']=admit407.contention(lib,host,active)
+ v.configure(rows[0][3]&2047,registration=lambda vm:register(vm,() if m==4 else (0,1,3),clients=() if m==4 else (0,2),fail=(2 if m==4 else 3) if recover else 0,recover=recover));v.install()
+ def protected_packet(row,data,incoming):
+  ticket=active.issue(row[3]>>12,row[0])
+  gate.arm(123,ticket)
+  result=host.packet(row,data,incoming)
+  active.done(ticket,True)
+  return result
+ def send(x):return protected_packet(rows[0],x,False)
+ frame=C.create_string_buffer(548);out=C.create_string_buffer(532)
+ last=C.c_uint32()
+ with open('pnd407-arm.LAB.elf','rb') as f:
+  elf=ELFFile(f);code=elf.get_section_by_name('.text')
+  assert code['sh_addr']==0x26000000 and len(code.data())<=8192
+  assert bytes(v.u.mem_read(0x26000000,len(code.data())))==code.data()
+  entry=elf.header.e_entry
+  v.bind_receiver(elf.get_section_by_name('.symtab').get_symbol_by_name('jr_receive407')[0]['st_value'],DATA,elf.get_section_by_name('.symtab').get_symbol_by_name('jr_bind407')[0]['st_value'])
+  v.route_consumer(lambda name:elf.get_section_by_name('.symtab').get_symbol_by_name(name)[0]['st_value'])
+  v.probe(0x20001e00)
+  v.route_producer(elf.get_section_by_name('.symtab').get_symbol_by_name('jr_enqueue407')[0]['st_value'])
+  v.enable_sender(lambda name:elf.get_section_by_name('.symtab').get_symbol_by_name(name)[0]['st_value'])
+ src,dst,counter=0x20001000,0x20001400,0x20001800
+ v.put(counter,0)
+ def consume(q,gen=7):
+  before=bytes(v.u.mem_read(dst,532))
+  v.u.mem_write(src,q)
+  for reg,x in zip((UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3),(dst,532,src,len(q))):v.u.reg_write(reg,x)
+  v.put(0x20003000,gen);v.put(0x20003004,counter)
+  v.call(entry)
+  rc=C.c_int32(v.u.reg_read(UC_ARM_REG_R0)).value
+  assert rc==lib.jr_pnd_accept(out,len(out),q,len(q),gen,C.byref(last))
+  assert v.word(counter)==last.value
+  if rc<0:assert bytes(v.u.mem_read(dst,532))==before
+  else:assert bytes(v.u.mem_read(dst,rc))==out.raw[:rc]
+  return rc
+ receipts=[]
+ def acknowledge(seq):
+  assert not v.word(TX+24) and v.word(v.ctx+3840)==seq and v.word(v.ctx+3844)==1
+  wire=protected_packet(rows[2],bytes(v.dst),True)
+  assert len(wire)==36 and int.from_bytes(wire[12:16],'big')==seq
+  if seq==3:
+   # Drop one receipt in transit to exercise the cumulative retry window.
+   return
+  def accept(w):return lib.jr_pnd_credit(session,bytes(w),len(w))
+  prev=list(session)
+  for offset in (0,4,8,12,16,20,21,22,24,28,32):
+   bad=bytearray(wire);bad[offset]^=1
+   assert accept(bad)<0 and list(session)==prev
+  assert accept(wire[:-1])<0 and list(session)==prev
+  if receipts:assert accept(receipts[0])==0
+  unmodified=out.raw
+  assert lib.jr_pnd_take_write(session,7,out,len(out),bytes(wire),len(wire))==0
+  assert out.raw==unmodified and list(session)[:7]==prev[:7]
+  assert accept(wire)==0 and session[7]==seq
+  if receipts:assert accept(receipts[0])<0
+  receipts.append(bytes(wire))
+ report=[]
+ for seq,n in enumerate((0,1,475,476,477,512),1):
+  payload=bytes((x*37+seq)&255 for x in range(n))
+  if n:payload=protected_packet(phone,payload,True)
+  msg=b'JIO1'+bytes([3,1,129,0])+struct.pack('>III',7,0,n)+payload
+  if seq==1:
+   size=lib.jr_pnd_reply(frame,len(frame),msg,len(msg),7,seq)
+   assert size==n+36
+   v.receive(frame.raw[:size]);assert not v.records and not v.signal
+   layout=sum(rows,[])+phone+phone_out+irq
+   session=Session()
+   def begin(state,values,lease=owner):
+    return lib.jr_pnd_begin(state,7,lease,(C.c_uint16*24)(*values),24,frame,len(frame))
+   for i in range(24):
+    altered=layout.copy();altered[i]^=1
+    assert begin(Session(),altered)<0
+   for bad in invalid_owners():assert begin(Session(),layout,bad)<0
+   assert begin(session,layout)==12
+   reply=v.start_session(send,frame.raw[:12])
+   ack=protected_packet(rows[1],reply,True)
+   for gen,bad in ((8,ack),(7,ack[:15]),(7,bytes(16))):
+    copy=Session(*session)
+    assert lib.jr_pnd_confirm(copy,gen,bad,len(bad))<0
+    assert lib.jr_pnd_confirm(copy,7,ack,16)<0
+   assert not lib.jr_pnd_confirm(session,7,ack,len(ack))
+  size=lib.jr_pnd_forward(session,7,frame,len(frame),msg,len(msg))
+  assert size==n+36 and session[1]==seq
+  assert lib.jr_pnd_forward_done(Session(*session),7,seq,size,0)<0
+  assert lib.jr_pnd_forward_done(Session(*session),7,seq,size-1,1)<0
+  assert lib.jr_pnd_written(Session(*session),7,seq,size,1)<0
+  delivered=0
+  for i in range(0,size,512):
+   block=frame.raw[i:min(i+512,size)]
+   data=send(block)
+   v.receive(data);delivered+=len(data)
+  if size==512:v.receive(b'')
+  assert len(v.records)==v.signal==seq,(seq,len(v.records),v.signal,v.completed[-1][:20],hex(v.word(0x81b8f020)))
+  assert not lib.jr_pnd_forward_done(session,7,seq,delivered,1)
+  q=v.records[-1]
+  assert consume(q,8)<0 and consume(q[:-1])<0 and last.value==seq-1
+  v.deliver(0x20001e00,msg)
+  if seq==3:acknowledge(seq)
+  if seq==6:
+   assert lib.jr_pnd_forward(session,7,frame,len(frame),msg,len(msg))==0
+   acknowledge(seq)
+  assert consume(q)==len(msg) and out.raw[:len(msg)]==msg
+  assert consume(q)<0 and last.value==seq
+  report.append([n,size,len(q)])
+  # Use the compiled ARM producer, then the ROM's own TX queue reader.
+  count=max(1,n)
+  original=bytes((seq*19+37*j)&255 for j in range(count))
+  v.u.mem_write(src,original)
+  v.args(v.ctx,src,count,seq)
+  v.flushing=True
+  try:v.call(v.send_entry)
+  finally:v.flushing=False
+  assert v.u.reg_read(UC_ARM_REG_R0)==1
+  wire=bytearray()
+  for index in range(2):
+   if index:
+    # Modeled completion of the first USB packet, handled by the stock IRQ dispatcher.
+    v.dst.clear();v.put(0x20001920,8<<16)
+    v.args(0x20001920);v.call(0x8055d65c)
+   packet=bytes(v.dst)
+   wire.extend(protected_packet(rows[2],packet,True))
+   if len(packet)<512:break
+  assert len(packet)<512 and not v.word(TX+24) and len(wire)==36+count
+  assert v.notices==[0x4a52]*(seq+seq//3)
+  w=bytes(wire)
+  def take(s,raw):
+   return lib.jr_pnd_take_write(s,7,out,len(out),raw,len(raw))
+  before=out.raw
+  for offset in (0,4,8,12,16,20,21,22,24,32):
+   bad=bytearray(w);bad[offset]^=1
+   copy=Session(*session)
+   assert take(copy,bytes(bad))<0 and take(copy,w)<0 and out.raw==before
+  assert take(session,w)==count and out.raw[:count]==original
+  for args in [(7,seq,count-1,1),(8,seq,count,1),(7,seq,count,0),(7,seq+1,count,1)]:
+   copy=Session(*session)
+   assert lib.jr_pnd_written(copy,*args)<0
+   assert lib.jr_pnd_written(copy,7,seq,count,1)<0
+  assert take(Session(*session),w)<0
+  assert lib.jr_pnd_forward(Session(*session),7,frame,len(frame),msg,len(msg))<0
+  assert lib.jr_pnd_forward_done(Session(*session),7,seq,count,1)<0
+  sent=protected_packet(phone_out,out.raw[:count],False)
+  assert sent==original and lib.jr_pnd_written(session,7,seq,len(sent),1)==0
+  assert take(Session(*session),w)<0
+  report[-1].extend([count,len(w)])
+ irq_report=[]
+ interrupt=C.create_string_buffer(44)
+ def read(s,fn,g=7,width=m,cap=44):
+  return lib.test_irq(s,owner,fn,g,width,interrupt,cap)
+ calls=[]
+ @Rx
+ def receive(dev,buf,length):
+  calls.append((dev,length[0]))
+  if dev!=1 or length[0]!=m:return -1
+  try:
+   return stock.invoke(dev,C.cast(buf,C.POINTER(C.c_uint8)),length,host,7)
+  except Exception:
+   return -1
+ stalled=Session(*session);stalled[7]=0
+ assert read(stalled,receive)==0 and not calls
+ for bad in list(invalid_owners())+[lease(7,7,1,1,0,124)]:
+  assert lib.test_irq(Session(*session),bad,receive,7,m,interrupt,44)<0
+ for args in [(8,m,44),(7,12-m,44),(7,m,35+m)]:
+  assert read(Session(*session),receive,*args)<0
+ assert not calls
+ assert inspect(1)==0,[(i,host.rd(0x38099bdc+2*i,2),hex(host.rd(0x38099d04+4*i,4))) for i in range(1,10)]
+ for addr,w,x in [(0x3809954e,2,9),(0x38099550,2,9),(0x38099560,2,9),
+                  (0x38099bea,2,1),(0x38099bec,2,1),(0x38099bee,2,1),
+                  (0x1c09717c,2,0),(0x1c097188,2,8),(0x1c09718a,2,12-m),
+                  (0x1c097148+52*10,2,1)]:
+  old=host.rd(addr,w);host.w(addr,w,x)
+  assert read(Session(*session),receive)<0 and not calls
+  host.w(addr,w,old)
+ assert not errors
+ for mode in ('error','oversize','detach','revoked','hub'):
+  copy=Session(*session)
+  @Rx
+  def fail(dev,buf,length):
+   if mode=='error':return -1
+   if mode=='hub':host.w(0x3809954e,2,9)
+   if mode=='revoked':owner[5]+=1
+   if mode=='detach':lib.jr_pnd_stop(copy)
+   if mode=='oversize':length[0]=m+1
+   return 0
+  assert read(copy,fail)<0 and read(copy,receive)<0 and not calls
+  host.w(0x3809954e,2,0)
+  owner[5]=123
+  assert interrupt.raw==bytes(44)
+ for case,status in [('busy',65535),('timeout',-3),('detach',100),('closed',65535)]:
+  fault=type(active.c).from_buffer_copy(active.c)
+  t=C.c_uint32()
+  assert not lib.jr_claim_submit(C.byref(fault),7,123,1,7,11,stock.REQ,C.byref(t))
+  fg=admit407.Gate(lib,fault.window);fg.arm(123,t.value)
+  host.admit_post=fg
+  stock.case=case;stock.payload=None
+  copy=Session(*session);before=len(stock.records)
+  assert read(copy,receive)<0 and read(copy,receive)<0
+  assert len(stock.records)==before+1 and stock.records[-1]['status']==status
+  assert fg.used==int(case in ('timeout','detach')) and not fg.denied
+  assert lib.jr_claim_complete(C.byref(fault),7,123,t.value,0)<0
+  assert not fault.owner[3] and not fault.window[3]
+  host.admit_post=gate
+  assert interrupt.raw==bytes(44)
+ calls.clear()
+ for seq,n in enumerate((1,m,m-1),7):
+  payload=bytes(range(n))
+  stock.payload=payload;stock.case=str(n)
+  ticket=active.issue(1,7,stock.REQ)
+  gate.arm(123,ticket)
+  size=read(session,receive)
+  active.done(ticket,size==36+n)
+  assert size==36+n and session[1]==seq
+  assert read(Session(*session),receive)<0
+  assert len(calls)==seq-6
+  data=send(interrupt.raw[:size]);v.receive(data)
+  assert len(v.records)==v.signal==seq
+  assert not lib.jr_pnd_forward_done(session,7,seq,len(data),1)
+  q=v.records[-1]
+  expected=b'JIO1'+bytes([10,1,0,0])+struct.pack('>III',7,0,n)+payload
+  v.deliver(0x20001e00,expected)
+  assert consume(q,8)<0 and consume(q)==len(expected)
+  assert out.raw[:len(expected)]==expected and consume(q)<0
+  irq_report.append([n,size,len(q)])
+  assert host.snapshot(1)==[phone_out,irq,phone] and host.snapshot(2)==rows
+ acknowledge(9)
+ lib.jr_pnd_stop(session)
+ assert lib.jr_pnd_forward(session,7,frame,len(frame),msg,len(msg))<0
+ v.fail=True;v.receive(frame.raw[:512]);v.receive(frame.raw[512:])
+ assert len(v.records)==v.signal==v.wakeups==9
+ assert host.snapshot(2)==rows
+ def flags():return [host.rd(a+52,2) for a in (0x1c096c40,0x1c096ec4,0x1c097148)]
+ opened=flags()
+ assert other_client.start(124)==1
+ assert gate.used==stats["transfers"]
+ stats["admitted"]=gate.used
+ stats["irq_posts"]=gate.notices
+ assert active.release(0)<0
+ close=host.close_phone()
+ closed=flags()
+ assert closed==[0,0,0] and inspect(0)==0 and inspect(1)<0
+ assert host.snapshot(2)==rows
+ assert active.release()==0 and active.release()<0 and active.start(123)<0
+ assert other_client.start(124)==0 and active.start(125)==1
+ owner=other_client.c.owner
+ host.admit_post=admit407.Gate(lib,other_client.c.window)
+ assert host.phone_in(cfg_phone)==phone and host.phone_out(cfg_phone)==phone_out
+ assert host.phone_irq(cfg_phone)==irq and inspect(1)==0 and flags()==opened
+ assert host.snapshot(2)==rows and not errors
+ ticket=other_client.issue(1,7)
+ other_client.done(ticket,False)
+ assert not owner[3] and other_client.release(0)<0
+ assert active.start(125)==1
+ assert host.close_phone()==close
+ assert other_client.release()==0 and not errors
+ active.verify()
+ assert v.maps>=len(v.requests)-1 and v.requests[-1]>=32
+ assert not v.word(v.word(0x81135f18)+36)
+ assert v.rx_drops-v.probe_frees==9 and not v.live and v.probe_frees==3
+ assert v.frees==len(v.notices)+1+v.rx_drops and len(v.tx_alloc)==9
+ assert v.routed==len(v.buffers)==9 and len(set(v.buffers))==3
+ assert v.events.count(0x802013f4)==v.events.count(0x8055d1f8)==9
+ assert v.events.count(0x801af998)==18 and v.events.count(0x80201480)==1
+ assert v.events.count(0x8055d15c)==12
+ return dict(tx_events=[hex(x) for x in v.events],queued_acks=v.sent_acks,acks=[int.from_bytes(w[12:16],'big') for w in receipts],event_drains=v.drained,auto_bind=v.routed,handles=v.buffers,rx_retired=v.rx_drops-v.probe_frees,probe_frees=v.probe_frees,tx_alloc=v.tx_alloc,release_calls=v.frees,queue_maps=v.maps,requests=v.requests,registration=v.registration,arm_popped=v.consumed,native_dispatch=v.wakeups,claim=stats,manager_checks=dict(rejected=10,hub_during_read=True,stock_open=opened,stock_closed=closed,close_requests=close,reopened=True),irq=irq,interrupts=irq_report,pnd=rows,phone_in=phone,phone_out=phone_out,tx_notices=v.notices,transition=v.transitions,reply=reply.hex(),packets=report,physical=False)
+if __name__=="__main__":
+ with tempfile.TemporaryDirectory() as tmp:
+  name=tmp+'/pnd.so'
+  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Iusb','-shared','-fPIC','radio/pnd407.c','radio/pnd_session.c','radio/pnd_manager.c','radio/pnd_claim.c','radio/pnd_admit.c','radio/oem_irq.c','test/shared_irq.c','-o',name],check=True)
+  lib=C.CDLL(name)
+  common=[C.c_void_p,C.c_size_t,C.c_char_p,C.c_size_t,C.c_uint32]
+  lib.jr_pnd_manager.argtypes=[C.c_void_p,C.c_uint,C.c_int]
+  lib.jr_pnd_begin.argtypes=[C.c_void_p,C.c_uint32,C.POINTER(Owner),C.c_void_p,C.c_size_t,C.c_void_p,C.c_size_t]
+  lib.jr_pnd_credit.argtypes=[C.c_void_p,C.c_char_p,C.c_size_t]
+  lib.jr_pnd_confirm.argtypes=[C.c_void_p,C.c_uint32,C.c_char_p,C.c_size_t]
+  lib.jr_pnd_forward.argtypes=[C.c_void_p,C.c_uint32]+common[:4]
+  lib.jr_pnd_take_write.argtypes=lib.jr_pnd_forward.argtypes
+  lib.jr_pnd_written.argtypes=[C.c_void_p,C.c_uint32,C.c_uint32,C.c_size_t,C.c_int]
+  lib.jr_pnd_forward_done.argtypes=lib.jr_pnd_written.argtypes
+  lib.jr_pnd_stop.argtypes=[C.c_void_p];lib.jr_pnd_stop.restype=None
+  lib.jr_pnd_reply.argtypes=common+[C.c_uint32]
+  lib.jr_pnd_accept.argtypes=common+[C.POINTER(C.c_uint32)]
+  lib.test_irq.argtypes=[C.c_void_p,C.POINTER(Owner),Rx,C.c_uint32,C.c_uint32,C.c_void_p,C.c_size_t]
+  isolation=admit407.isolation(lib)
+  Path('isolation407.json').write_text(json.dumps(isolation,indent=2))
+  results={k:[exercise(lib,r,d,h,m) for m in (4,8)] for k,r,d,h in [('50.01.01',ring.new,0,0),('50.00.07',ring.old,12,-1204)]}
+  baseline={k:r[0]['claim'].pop('baseline') for k,r in results.items()}
+  assert results['50.01.01']==results['50.00.07']
+  for k,r in results.items():r[0]['claim']['baseline']=baseline[k]
+  assert len(stock.records)==28
+  clean={k:[exercise(lib,r,d,h,m,False) for m in (4,8)] for k,r,d,h in [('50.01.01',ring.new,0,0),('50.00.07',ring.old,12,-1204)]}
+  for k in results:
+   for first,second in zip(clean[k],results[k]):
+    assert first['registration']['boot']['first_rc']==0 and not first['registration']['recovery']
+    assert second['registration']['recovery']['reopened']
+    assert {a:b for a,b in first.items() if a!='registration'}=={a:b for a,b in second.items() if a!='registration'}
+  assert len(stock.records)==56
+  Path('clean-start407.json').write_text(json.dumps(clean,indent=2))
+  Path('irq7-stock.json').write_text(json.dumps(stock.records,indent=2))
+  Path('shared-queue.json').write_text(json.dumps(results,indent=2))
+  print('PASS two releases, normal and recovered startup, 24 IRQ and 48 paired transactions')
+
+
+===== FILE pending-ack/test/pnd_scif.py =====
+"""Independent CPU0 PND path, synthetic OS and SCIF5 peripheral."""
+from ring import Bulk,BUF
+from profile_cpu import rom,resolve,release
+from run_host import BASE,DIS,STOP,MASK,sx
+import json
+from pathlib import Path
+STATE=0x1c0564e8
+PC={a:resolve(a) for a in (
+ 0x19938970,
+ 0x1993897a,
+ 0x199389d8,
+ 0x19938ec8,
+ 0x1993903c,
+ 0x19939164,
+ 0x199391ae,
+ 0x199391b6,
+ 0x199391b8,
+ 0x199391cc,
+ 0x199391d0,
+ 0x199391de,
+ 0x199391e8,
+ 0x199391f0,
+ 0x1993f2ea,
+ 0x1993f3b6,
+ 0x19980998,
+ 0x19981464,
+ 0x1998178c,
+ 0x19981a54,
+ 0x19981a80,
+ 0x19981a98,
+ 0x19981ae4,
+ 0x19981b00)}
+class Pnd(Bulk):
+ def __init__(self):
+  super().__init__(rom)
+  self.regions.extend([(STATE,STATE+64),(0xffd805c4,0xffd80660),(0xfffea800,0xfffea828)])
+  self.output=bytearray();self.blocks=[]
+ def w(self,a,n,v):
+  if a==0xfffea80c:
+   assert n==1
+   self.output.append(v&255)
+  super().w(a,n,v)
+ def step(self):
+  p=self.pc;r=self.r
+  if p==PC[0x199391b8]:
+   r[5]=sx(self.rd(r[1],1),8)&MASK;r[1]+=1;self.pc+=2;return
+  if p==PC[0x199391cc]:
+   r[2]=(-r[2])&MASK;self.pc+=2;return
+  if p in (PC[0x199391ae],PC[0x199391b6],PC[0x199391d0],PC[0x199391de],PC[0x199391e8],PC[0x199391f0]):
+   self.w(r[0]+r[6],1,r[(self.rd(p,2)>>4)&15]);self.pc+=2;return
+  if p==PC[0x1993897a]:
+   r[0]=19;self.pc+=2;return
+  if p in (PC[0x199389d8],PC[0x1998178c],PC[0x19981464],PC[0x1993f2ea],PC[0x1993f3b6]):
+   if p==PC[0x19981464]:
+    assert r[4]==5 and r[6]==PC[0x19980998] and r[7]==0
+    self.config=[self.rd(r[5]+4*i,4) for i in range(7)]
+    assert self.config==[6,1,0,0,0,2,7]
+    r[0]=6 # modeled open result
+   elif p==PC[0x1998178c]:
+    assert r[4:6]==[6,1] and self.rd(STATE,4)==6
+    self.pc=STOP;return
+   else:r[0]=1
+   self.pc=self.pr;return
+  if p==PC[0x19981a54]:
+   assert r[4]==6 and r[7]==PC[0x1993903c] and 1<=r[6]<=16
+   self.blocks.append(r[6])
+   self.w(0xfffea810,2,32);self.w(0xfffea81c,2,self.fill<<8)
+  if p in (PC[0x19981a80],PC[0x19981a98],PC[0x19981ae4],PC[0x19981b00]):
+   if p==PC[0x19981a80]:r[2]*=r[0]
+   elif p==PC[0x19981a98]:r[4]*=r[0]
+   elif p==PC[0x19981ae4]:r[5]>>=8
+   else:r[2]=sx(self.rd(r[0]+r[12],1),8)&MASK
+   self.pc+=2;return
+  return super().step()
+def check(data,fill,framed=False):
+ v=Pnd()
+ v.pc=PC[0x19938970];v.r[14]=STATE;v.r[15]=0x20001f00;v.pr=STOP
+ for _ in range(100):
+  if v.pc==STOP:break
+  v.step()
+ assert v.pc==STOP and v.rd(STATE,4)==6
+ v.fill=fill
+ for i,b in enumerate(data):v.w(BUF+i,1,b)
+ src=BUF
+ if framed:
+  v.invoke(PC[0x19939164],BUF,len(data),BUF+1024,BUF+2048)
+  assert v.r[0]==0
+  data=b'\x10'+(data+bytes([(-sum(data))&255])).replace(b'\x10',b'\x10\x10')+b'\x10\x03'
+  assert v.rd(BUF+2048,4)==len(data)
+  src=BUF+1024
+ v.invoke(PC[0x19938ec8],src,len(data))
+ assert v.r[0]==0 and bytes(v.output)==data
+ if framed:return bytes(v.output)
+ return dict(release=release,size=len(data),occupied=fill,requests=v.blocks,config=v.config)
+if __name__=='__main__':
+ rows=[check(bytes(i&255 for i in range(n)),f) for n in (1,15,16,17,257) for f in (0,7)]
+ Path('scif-results.json').write_text(json.dumps(rows,indent=2))
+ print('PASS CPU0 PND registration and 10 SCIF5 sends, virtual FIFO')
+
+
+===== FILE pending-ack/test/probe_task.py =====
+from pipe_events import *
+for rom,d in ((ring.new,0),(ring.old,12)):
+ for code in (3,4,5,0,12,65535):
+  v=Task(rom);init(v,d,2,64,64)
+  tr=v.deliver(code,[1,2,4],[8,16,32])
+  assert tr[0][0]==0x198e0eb8 and tr[0][1]==BUF+3018
+  assert tr[1:]=={3:[(READY,8,1)],4:[(EMPTY,32,4)],5:[(RETRY,16,2)]}.get(code,[])
+  assert not v.callbacks
+ for p in (1,2):
+  v=Task(rom);init(v,d,p,64,64)
+  v.w(REQ+4,2,0xffff);v.w(REQ+6,2,1)
+  v.invoke(0x198e0834+d,REQ)
+  assert v.calls==[(264,4100,REQ,0,7)]
+  v.mail_item=REQ
+  v.w(MMIO+8,2,0)
+  v.w(MMIO+0xd2,2,0xc0)
+  v.w(MMIO+94,2,0x1000)
+  assert not v.worker(False) and v.callbacks==[dict(request=REQ,status=10)]
+  assert v.rd(STATE+2*p,2)==0 and not v.fifo_out and not v.fifo_reads
+ print('PASS six event selectors and two disconnected-port cases',d)
+
+
+===== FILE pending-ack/test/producer407.py =====
+"""Exercise stock producer error cleanup with the VM-only enqueue adapter."""
+from pnd_queue407 import Queue,DATA,register,ELFFile,Device
+from native_queue407 import RX,TMP
+import struct
+message=b'JIO1'+bytes([3,1,129,0])+struct.pack('>III',7,0,0)
+def frame(channel):
+ return struct.pack('<III',20,channel,24)+struct.pack('>I',1)+message
+v=Queue();v.descriptor(2,64);v.configure(512,registration=register);v.install()
+with open('pnd407-arm.LAB.elf','rb') as f:
+ table=ELFFile(f).get_section_by_name('.symtab')
+ def entry(name):return table.get_symbol_by_name(name)[0]['st_value']
+ v.bind_receiver(entry('jr_receive407'),DATA,entry('jr_bind407'))
+ v.route_producer(entry('jr_enqueue407'))
+v.start_session(bytes,struct.pack('<III',0,5,0))
+def push(i):
+ v.put(TMP,i);v.put(TMP+4,32)
+ assert v.ring(0x8029578a,RX,TMP)==1
+def pop():
+ assert v.ring(0x8029572a,RX,TMP)==1
+ return v.word(TMP),v.word(TMP+4)
+def binding():return tuple(v.word(v.ctx+n) for n in (20,24,48))
+for i in range(32):push(i+1)
+base=v.frees
+Device.receive(v,frame(0x4a52))
+assert v.frees==base+1 and not v.live and not v.signal and binding()==(0,0,0)
+assert [pop() for i in range(32)]==[(i+1,32) for i in range(32)]
+# A separate, already held lease must survive rejection of another record.
+assert not v.bind_live(32)
+held=binding()
+Device.receive(v,frame(0x4a52))
+assert binding()==held and not v.live and not v.signal and v.frees==base+2
+assert not v.word(RX+24)
+# Use a fresh context to isolate the foreign-channel check.
+v.u.mem_map(0x22003000,4096)
+v.ctx+=8192
+v.u.mem_write(v.ctx,bytes(v.u.mem_read(v.ctx-8192,3848)))
+for x in (20,24,48):v.put(v.ctx+x,0)
+Device.receive(v,frame(0x1234))
+assert binding()==(0,0,0) and v.live and v.signal==1
+assert pop()==(v.current,32) and v.frees==base+2 and v.routed==3
+print('PASS full queue rollback, busy binding preservation, foreign channel passthrough')
+
+
+===== FILE pending-ack/test/profile_cpu.py =====
+"""Select one CPU0 release consistently across the virtual link."""
+import os
+from ring import old,new
+from run_host import BASE
+release=os.getenv('JR_CPU0','50.01.01')
+if release not in ('50.00.07','50.01.01'):raise ValueError(release)
+current=release=='50.01.01'
+rom=new if current else old
+def resolve(address):
+ delta=0x168 if 0x19930000<=address<0x19950000 else 0x494
+ i=address-BASE
+ window=old[i:i+32]
+ assert len(window)==32 and new[i+delta:i+delta+32]==window,hex(address)
+ return address+delta if current else address
+
+
+===== FILE pending-ack/test/r8.c =====
+#include "r8_role.h"
+#include "radio_io.h"
+#include <string.h>
+#include <assert.h>
+static uint16_t cfg,status;
+static int busy,armed,alive=1;
+static struct rhb_bridge_v1 bridge;
+static int acquire(void *p,unsigned s,uint32_t g){(void)p; return s!=1 || g!=7;}
+static int present(void *p,unsigned s,uint32_t g){return !acquire(p,s,g)&&alive;}
+static int read16(void *p,unsigned off,uint16_t *v){(void)p; *v=off?status:cfg;return 0;}
+static int write16(void *p,unsigned off,uint16_t v){
+    (void)p;assert(off==0);if ((cfg^v)&64) assert(!(cfg&48));
+    if (v&16) assert(armed && (status&128));
+    cfg=v;return 0;
+}
+static int arm(void *p){(void)p;armed=1;return 0;}
+static int finish(void *p){(void)p;assert(!(cfg&16));if(busy)return -1;cfg=0x461;return 0;}
+static const struct rhb_bridge_v1 *get(void *p){(void)p;return &bridge;}
+static unsigned request, actual;
+static int submit(void *ctx,const uint8_t setup[8],uint8_t *data){
+    (void)ctx;
+    request=setup[1];
+    if(data){assert(request==0x53 && setup[0]==0xc0 && setup[6]==4);
+        for(unsigned i=0;i<4;i++)data[i]=0;
+    }else assert(request==0x51 && setup[0]==0x40 && !setup[6]);
+    return 0;
+}
+static int complete(void *ctx,unsigned *n){(void)ctx;*n=actual;return 1;}
+static int quiet(void *ctx){(void)ctx;return 1;}
+static int lost_reply;
+static int carrier(void *ctx,const uint8_t *q,size_t len,uint8_t *r,size_t cap,size_t *used)
+{
+    uint8_t request_bytes[JR_HEADER + JR_CHUNK];
+    assert(len<=sizeof(request_bytes));
+    memcpy(request_bytes,q,len);
+    int rc=jr_dispatch(ctx,request_bytes,len,r,cap,used);
+    return lost_reply ? -1 : rc;
+}
+static int install_ep0(void *ctx,const struct jr_descriptor_set *set,
+                       int (*handler)(const struct jr_descriptor_set *,const uint8_t *,
+                                      unsigned,struct jr_descriptor_reply *))
+{
+    assert(set && handler==jr_ep0_descriptor);
+    return arm(ctx);
+}
+static unsigned sent;
+static int receive_bytes(void *ctx,uint8_t *data,size_t n,int timeout,size_t *actual)
+{
+    (void)ctx;
+    assert(n==8 && timeout==25);
+    memcpy(data,"hello",5);
+    *actual=5;
+    return 0;
+}
+static int send_bytes(void *ctx,const uint8_t *data,size_t n,size_t *actual)
+{
+    (void)ctx;
+    *actual=n>199 ? 199 : n;
+    for (size_t i=0;i<*actual;++i) assert(data[i]==(uint8_t)(sent+i));
+    sent+=(unsigned)*actual;
+    return 0;
+}
+int main(void){
+    const struct jr_r8_board b={acquire,present,read16,write16,arm,finish,get};
+    struct jr_r8 r={.ops=&b};const struct rhb_bridge_v1 *out;
+    cfg=0x461;
+    assert(jr_r8_roles.begin(&r,0,7)<0 && cfg==0x461);
+    assert(!jr_r8_roles.begin(&r,1,7) && cfg==0x401);
+    assert(!jr_r8_roles.poll(&r,1,7,&out));
+    status=128;assert(!jr_r8_roles.poll(&r,1,7,&out) && cfg==0x411);
+    status=0xa0;assert(!jr_r8_roles.poll(&r,1,7,&out));
+    status=0xb0;assert(jr_r8_roles.poll(&r,1,7,&out)==1 && out==&bridge);
+    alive=0;assert(jr_r8_roles.poll(&r,1,7,&out)<0 && !out);
+    busy=1;assert(jr_r8_roles.restore(&r,1,7)<0 && r.owned);
+    busy=0;assert(!jr_r8_roles.restore(&r,1,7) && !r.owned && cfg==0x461);
+    const struct jr_host_control host={submit,complete,quiet};
+    r.host=&host;alive=1;actual=3;
+    assert(!jr_r8_roles.begin(&r,1,7) && request==0x53);
+    assert(jr_r8_roles.poll(&r,1,7,&out)<0 && cfg==0x461);
+    assert(!jr_r8_roles.restore(&r,1,7));
+    actual=4;
+    assert(!jr_r8_roles.begin(&r,1,7) && request==0x53);
+    assert(!jr_r8_roles.poll(&r,1,7,&out) && request==0x51 && cfg==0x461);
+    actual=0;
+    assert(!jr_r8_roles.poll(&r,1,7,&out) && cfg==0x461);
+    assert(!jr_r8_roles.poll(&r,1,7,&out) && cfg==0x401);
+    assert(!jr_r8_roles.restore(&r,1,7));
+    struct jr_r8_board local=b;
+    local.bridge=0;
+    r.ops=&local;
+    actual=4;
+    assert(jr_r8_begin_local(&r,1,8)<0);
+    assert(!jr_r8_begin_local(&r,1,7));
+    assert(!jr_r8_poll_local(&r,1,7));
+    actual=0;
+    assert(!jr_r8_poll_local(&r,1,7));
+    assert(!jr_r8_poll_local(&r,1,7));
+    assert(!jr_r8_poll_local(&r,1,7));
+    assert(jr_r8_poll_local(&r,1,7)==1);
+    assert(jr_r8_restore_local(&r,0,7)<0 && r.owned);
+    assert(!jr_r8_restore_local(&r,1,7));
+    const struct jr_descriptor_set descriptors={0};
+    r.arm_ep0=install_ep0;
+    r.descriptors=&descriptors;
+    struct jr_lease lease={.port={.generation=7},.slot=1,.role=&r};
+    struct jr_proxy proxy={.generation=7,.slot=1,.exchange=carrier,.channel=&lease};
+    struct jr_remote_role remote={.ports={NULL,&proxy},.bridges={NULL,&bridge}};
+    const struct jr_device_stream stream={NULL,receive_bytes,send_bytes};
+    lease.stream=&stream;
+    uint8_t data[700];
+    assert(jr_stream_read(NULL,&proxy,data,8,25)<0);
+    actual=4;
+    for (int path=JR_UNKNOWN; path<=JR_OTHER_PORT; ++path) {
+        lease.route=path;
+        lease.route_generation=7;
+        assert(jr_remote_roles.begin(&remote,1,7)<0 && !r.owned);
+    }
+    lease.route=JR_PORT0_INDEPENDENT;
+    lease.route_generation=6;
+    assert(jr_remote_roles.begin(&remote,1,7)<0 && !r.owned);
+    lease.route_generation=7;
+    lease.stream=NULL;
+    assert(jr_remote_roles.begin(&remote,1,7)<0 && !r.owned);
+    lease.stream=&stream;
+    assert(!jr_remote_roles.begin(&remote,1,7));
+    assert(!jr_remote_roles.poll(&remote,1,7,&out));
+    actual=0;
+    for (int i=0;i<3;++i) assert(!jr_remote_roles.poll(&remote,1,7,&out));
+    assert(jr_remote_roles.poll(&remote,1,7,&out)==1 && out==&bridge);
+    assert(jr_stream_read(NULL,&proxy,data,8,25)==5 && !memcmp(data,"hello",5));
+    for (unsigned i=0;i<sizeof(data);++i) data[i]=(uint8_t)i;
+    assert(jr_stream_write(NULL,&proxy,data,sizeof(data)) && sent==sizeof(data));
+    alive=0;
+    assert(jr_stream_read(NULL,&proxy,data,8,25)<0);
+    alive=1;
+    lease.route=JR_UNKNOWN;
+    assert(!jr_remote_roles.restore(&remote,1,7) && !r.owned);
+    lease.route=JR_PORT0_INDEPENDENT;
+    lost_reply=1;
+    assert(jr_remote_roles.begin(&remote,1,7)<0 && r.owned && proxy.fenced);
+    assert(jr_remote_roles.poll(&remote,1,7,&out)<0 && !out);
+    /* Radio carrier teardown retires the lease locally after an uncertain reply. */
+    assert(!jr_r8_restore_local(&r,1,7) && !r.owned);
+}
+
+
+===== FILE pending-ack/test/radio_io_test.c =====
+#include "../usb/radio_io.h"
+#include <assert.h>
+#include <string.h>
+
+struct fixture {
+    struct jr_lease lease;
+    unsigned claims, releases, writes, reads;
+    int lose_reply;
+};
+static int claim(void *ctx,uint8_t iface,uint8_t alt)
+{
+    assert(iface==2 && alt==1);
+    ++((struct fixture *)ctx)->claims;
+    return 0;
+}
+static int release(void *ctx,uint8_t iface)
+{
+    assert(iface==2);
+    ++((struct fixture *)ctx)->releases;
+    return 0;
+}
+static int write_bulk(void *ctx,uint8_t ep,void *buf,size_t size,size_t *done)
+{
+    assert(ep==2 && size==512 && !memcmp(buf,"from phone worker",17));
+    ++((struct fixture *)ctx)->writes;
+    *done=23;
+    return 0;
+}
+static int read_bulk(void *ctx,uint8_t ep,void *buf,size_t size,int timeout,size_t *done)
+{
+    assert(ep==0x81 && size==512 && timeout==250);
+    ++((struct fixture *)ctx)->reads;
+    memcpy(buf,"receiver",8);
+    *done=8;
+    return 0;
+}
+static int exchange(void *ctx,const uint8_t *q,size_t len,uint8_t *r,size_t cap,size_t *n)
+{
+    struct fixture *f=ctx;
+    uint8_t request[JR_HEADER+JR_CHUNK];
+    assert(len<=sizeof(request));
+    memcpy(request,q,len);
+    int rc=jr_dispatch(&f->lease,request,len,r,cap,n);
+    return f->lose_reply ? -1 : rc;
+}
+int main(void)
+{
+    const struct jarmin_usb_port_ops driver={{claim,release,write_bulk},read_bulk};
+    struct fixture f={.lease={.port={.generation=3,.iface=2,.alternate=1,.ops=&driver},
+                              .slot=1,.ep_in=0x81,.ep_out=2}};
+    f.lease.port.ctx=&f;
+    struct jr_proxy p={.generation=3,.slot=1,.channel=&f,.exchange=exchange};
+    const struct jarmin_usb_port_ops *ops=&jr_proxy_ops;
+    uint8_t buf[800]="from phone worker";
+    size_t n=99;
+    assert(ops->session.claim(&p,2,1)==0 && f.claims==1);
+    assert(ops->session.bulk(&p,2,buf,sizeof(buf),&n)==0 && n==23);
+    assert(ops->bulk_read(&p,0x81,buf,sizeof(buf),250,&n)==0 && n==8 && !memcmp(buf,"receiver",8));
+    assert(ops->bulk_read(&p,0x82,buf,sizeof(buf),250,&n)<0 && n==0 && f.reads==1);
+    ++p.generation;
+    assert(ops->bulk_read(&p,0x81,buf,sizeof(buf),250,&n)<0 && n==0 && f.reads==1);
+    --p.generation;
+    assert(ops->session.release(&p,2)==0 && f.releases==1);
+    assert(ops->session.claim(&p,2,1)==0);
+    memcpy(buf,"from phone worker",17);
+    f.lose_reply=1;
+    assert(ops->session.bulk(&p,2,buf,sizeof(buf),&n)<0 && p.fenced && f.writes==2);
+    assert(ops->session.bulk(&p,2,buf,sizeof(buf),&n)<0 && f.writes==2);
+}
+
+
+===== FILE pending-ack/test/recovery_media.py =====
+"""Inventory only, without invoking any update code."""
+import json,sys,zipfile,re
+from pathlib import Path
+from stock_media import member,audit
+if not __debug__:raise RuntimeError('Enable assertions')
+def collect(read,app):
+ result=audit(read,app)
+ evidence={}
+ for name in ('SLOADER.mbi','MAIN_APL_CPU0.mbi','SWDL_CPU0.mbi','SWDL_CPU0_APL.mbi','SWDL_CPU0_HDD.mbi'):
+  raw=read(name)
+  evidence[name]=[dict(offset=m.start(),text=m.group().decode('ascii')) for m in re.finditer(rb'[ -~]{6,}',raw) if re.search(rb'GUPDATE.GCD|RecoveryUpdateStart|recover BootInfo|Boot Information#|HDD Recovery due|SWDL loading failed|LOADMOD_RHB.*lst|SWDL_RHB.*lst',m.group(),re.I)]
+ result.update(markers=evidence,boot_restore_verified=False)
+ return result
+with zipfile.ZipFile(sys.argv[2]) as z:
+ info=[collect(member,'50.00.07'),collect(z.read,'50.01.01')]
+Path('recovery-media.json').write_text(json.dumps(info,indent=2))
+print('Reference lists and recovery strings only. No boot test.')
+
+
+===== FILE pending-ack/test/register407.py =====
+"""Garmin 4.07 port registration in Unicorn. Model heap storage, execute stock mutexes and handle checks."""
+from pnd407 import UC_HOOK_CODE,UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3,UC_ARM_REG_LR,UC_ARM_REG_PC
+TABLE=0x81b951a8
+USBSTATE=0x81b8f020
+REGISTER=0x804e0578
+CLIENTS=0x81b94be4
+CTX=0x20000400
+from elftools.elf.elffile import ELFFile
+from boot407 import startup,start_checks
+def mutex_check(v,task):
+ a,b=0x22000b00,0x22000b20
+ def call(pc,x):
+  v.args(x);v.call(pc)
+ assert task and v.word(0x81135f18)==task and not v.word(task+36)
+ for x in (a,b):call(0x801b0130,x)
+ for x in (a,a,b):call(0x801b0230,x)
+ assert v.word(a+8)==v.word(b+8)==task and v.word(a+20)&65535==1
+ assert v.word(task+36)==b and v.word(b)==a and v.word(a+4)==b
+ call(0x801b0140,a)
+ assert v.word(a+8)==task and not v.word(a+20)&65535
+ call(0x801b0140,a)
+ assert not v.word(a+8) and not v.word(b) and v.word(task+36)==b
+ call(0x801b0140,b)
+ assert not v.word(b+8) and not v.word(task+36)
+
+def register(v,occupied=(),fail=0,clients=(),recover=False):
+ u=v.u
+ u.mem_map(0x81b94000,8192)
+ u.mem_map(0x22000000,4096)
+ handle=startup(v)
+ mutex_check(v,handle)
+ touched=set();mapped=[];acquisitions=[]
+ assert v.word(0x804e08a0)==0x807cdd80
+ assert v.word(0x807cdd94)==0x807cdd2c and v.word(0x807cdd3c)==0x80688d99
+ assert len(set(occupied))==len(occupied)
+ for i in occupied:
+  assert 0<=i<16
+  v.put(TABLE+116*i+94,1,1)
+  v.put(TABLE+116*i+92,255,1)
+ v.put(TABLE,len(occupied),2)
+ previous={i:bytes(u.mem_read(TABLE+4+i*116,116)) for i in occupied}
+ for i in clients:v.put(CLIENTS+92*i+68,1,1)
+ v.put(CLIENTS,len(clients),2)
+ with open('pnd407-arm.LAB.elf','rb') as f:
+  elf=ELFFile(f);code=elf.get_section_by_name('.text')
+  assert code['sh_addr']==0x26000000 and len(code.data())<=8192
+  u.mem_map(0x26000000,8192);u.mem_write(0x26000000,code.data())
+  def symbol(name):return elf.get_section_by_name('.symtab').get_symbol_by_name(name)[0]['st_value']
+  boot_entry=symbol('jr_start407')
+  cleanup,finish=symbol("jr_recover407"),symbol("jr_recovered407")
+  entry=elf.get_section_by_name('.symtab').get_symbol_by_name('jr_register407')[0]['st_value']
+ for i,x in enumerate((REGISTER+1,CLIENTS,TABLE,USBSTATE,0,65535,65535,0,0,0x8056696d,0x80563281,0x80688e5d)):v.put(CTX+4*i,x)
+ v.args(CTX)
+ allocated=[];trace=[];lock=set();events=[];released=[];recovery={}
+ def run(pc,arg=1):
+  v.args(CTX,arg);v.call(pc)
+  x=u.reg_read(UC_ARM_REG_R0)
+  return x if x<2**31 else x-2**32
+ def service(u,pc,*args):
+  a,b,c=[u.reg_read(r) for r in (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2)]
+  result=1
+  if pc in (0x80526390,0x80688d98,0x80295712):
+   trace.append(hex(pc))
+   if pc==0x80688d98:assert not lock
+   return
+  if pc in (0x801b0230,0x801b0140):
+   assert a==0x81b95920 or a in [CLIENTS+72+92*i for i in range(16)]
+   if pc==0x801b0230:
+    assert a not in lock
+    assert not v.word(a+8)
+    lock.add(a);touched.add(a);acquisitions.append(a)
+   else:
+    assert v.word(a+8)==handle
+    lock.remove(a)
+   return
+  elif pc==0x8028a1bc:
+   ptr=v.word(a)
+   assert ptr in allocated and ptr not in released
+   released.append(ptr)
+  elif pc==0x801b115c:
+   assert b==1024
+   events.append(b)
+   return
+  elif pc==0x80289d90:pass
+  elif pc==0x8028a0fc:
+   assert a==(320 if allocated else 512) and b==3
+   if fail==len(allocated)+1:
+    v.put(c,0);result=0
+   else:
+    p=0x22000000+512*len(allocated)
+    h=0x22000808+16*len(allocated)
+    v.put(h-8,2);v.put(h,p|3)
+    allocated.append(h);v.put(c,h)
+  elif pc in (0x8028a264,0x8028a276,0x8028a470):
+   assert a in allocated
+   if pc==0x8028a264:mapped.append(a)
+   return
+  else:raise AssertionError(hex(pc))
+  u.reg_write(UC_ARM_REG_R0,result);u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+ hooks=[u.hook_add(UC_HOOK_CODE,service,begin=x,end=x) for x in (0x8028a1bc,0x801b115c,0x80289d90,0x80526390,0x80688d98,0x80295712,0x801b0230,0x801b0140,0x8028a0fc,0x8028a264,0x8028a276,0x8028a470)]
+ try:
+  start_checks(v,boot_entry,CTX,handle)
+  if recover:
+   assert fail and v.word(CTX+16)==3
+   assert run(cleanup,0)<0 and run(entry)<0 and not released
+   if fail>1:
+    slot=TABLE+4+116*(v.word(USBSTATE)>>16)
+    v.put(slot+96,1,2)
+    assert run(cleanup)==-2 and not released and not events
+    v.put(slot+96,0,2)
+    assert run(cleanup)==1 and events==[1024]
+    assert run(finish)<0 and run(entry)<0 and run(cleanup)<0
+    v.process_event(events.pop())
+    assert run(finish,0)<0 and run(finish)==0
+   else:assert run(cleanup)==0
+   assert len(released)==len(allocated) and not lock
+   assert v.word(TABLE)&65535==len(occupied) and v.word(CLIENTS)&65535==len(clients)
+   assert v.word(USBSTATE)&255==1
+   recovery=dict(failure=fail,freed=len(released),close_event=fail>1)
+   allocated.clear();released.clear();trace.clear();fail=0
+   v.args(CTX);v.call(entry)
+   assert u.reg_read(UC_ARM_REG_R0)==0
+   recovery['reopened']=True
+ finally:
+  for hook in hooks:u.hook_del(hook)
+ assert not lock and all(bytes(u.mem_read(TABLE+4+i*116,116))==data for i,data in previous.items())
+ rc=u.reg_read(UC_ARM_REG_R0)
+ state=v.word(CTX+16);client=v.word(CTX+20);port=v.word(CTX+24)
+ if state:
+  v.args(CTX);v.call(entry)
+  assert u.reg_read(UC_ARM_REG_R0)==0xffffffff
+ assert not v.word(handle+36) and all(not v.word(a+8) for a in touched)
+ assert set(allocated)<=set(mapped)
+ v.registration=dict(native_mutex_calls=len(acquisitions),native_maps=len(mapped),boot=v.boot,recovery=recovery,state=state,rc=rc if rc<2**31 else rc-2**32,client=client,clients=v.word(CLIENTS)&65535,occupied=list(occupied),result=port,trace=trace,allocations=len(allocated),table_count=v.word(TABLE)&65535,usb_state=v.word(USBSTATE)&255)
+ if rc:
+  assert state!=2 and port==client==65535
+  return False
+ assert state==2 and client==next(i for i in range(16) if i not in clients)
+ assert port==next(i for i in range(16) if i not in occupied)
+ assert trace==['0x80295712','0x80526390','0x80688d98','0x80295712','0x80295712']
+ assert v.word(USBSTATE)>>16==port and v.registration['table_count']==len(occupied)+1
+ v.port=port;v.slot=TABLE+116*port;v.app=v.slot+52
+ for q,p in zip((v.slot+16,v.app),allocated[1:]):
+  assert [v.word(q+k) for k in (4,16,20,24)]==[v.word(p)&~3,20,16,0]
+ return True
+
+def scenarios():
+ from native_queue407 import Native
+ import json
+ from pathlib import Path
+ reports={}
+ for name,ports,clients,fail in [
+   ('empty',(),(),0),('gaps',(0,1,3),(0,2),0),('last',range(15),range(15),0),
+   ('ports_full',range(16),(),0),('clients_full',(),range(16),0),
+   ('client_memory',(),(),1),('first_ring',(),(),2),('second_ring',(),(),3)]:
+  v=Native();v.u.mem_map(0x81b8f000,0x5000)
+  ok=register(v,ports,fail,clients)
+  r=v.registration
+  if fail:
+   assert not ok and r['state']==3 and r['allocations']==fail-1
+   if fail>1:assert r['table_count']==1 and r['usb_state']==0
+  elif name.endswith('full'):
+   assert not ok and r['state']==0 and r['allocations']==0 and r['usb_state']==1
+  else:assert ok
+  reports[name]=r
+ for fail in (1,2,3):
+  for mode,ports,clients in [('empty',(),()),('gaps',(0,1,3),(0,2)),('last',range(15),range(15))]:
+   v=Native();v.u.mem_map(0x81b8f000,0x5000)
+   assert register(v,ports,fail,clients,True)
+   reports[f'reopen_{fail}_{mode}']=v.registration
+ Path('registration407.json').write_text(json.dumps(reports,indent=2))
+ print('PASS 8 registration + 9 failed allocation cleanup/reopen cases')
+if __name__=='__main__':
+ import ring
+ scenarios()
+
+
+===== FILE pending-ack/test/result-chain.txt =====
+PASS both CPU0 releases, matching serialized frame streams {'cases': 15, 'garmin_to_cpu0': 44, 'scif_to_garmin_vm': 39, 'ack_frames': 39}
+PASS four integrated USB channel profiles on both CPU0 releases
+PASS 577 bytes per direction per CPU0 release
+PASS single 512-byte bulk packet each way across three serial frames
+
+
+===== FILE pending-ack/test/result-host.txt =====
+PASS: faceplate only, reconnect, duplicate event, timeout, cleanup and no dashboard fallback
+PASS mock IRQ read, timeout, errors, short capacity, oversized count, truncated reply, stale generation
+PASS 05ac:12a8 manual, generation, interface, endpoints, mock OUT/IN, release, detach
+PASS simulated DMA ownership, alignment, prepare, read, reclaim, drain
+PASS channel binding, duplicate and 15 invalid inputs
+PASS seven CPU0 completion translations
+PASS 22 bulk cases including stale, absent and undrained results
+PASS 9 partial/malformed request cases and stale Garmin reply
+
+
+===== FILE pending-ack/test/result-tests.txt =====
+PASS 30 ROM mailbox operations
+PASS 30 ROM mailbox operations
+PASS 9 register, direct delivery and ready-list cases
+PASS 9 register, direct delivery and ready-list cases
+PASS 36 CPU0 timer cases
+PASS 36 CPU0 timer cases
+PASS 8 queue-to-C tests including old connection, old serial, drained queue and wrap
+PASS 12 bulk timeout cases
+
+
+===== FILE pending-ack/test/retire407.py =====
+"""Run a valid message through the ARM receiver, including partial drops."""
+from pnd_queue407 import Queue,DATA,BLOCK,register,ELFFile,UC_HOOK_CODE,UC_ARM_REG_PC,UC_ARM_REG_LR
+from native_queue407 import TMP
+import struct
+message=b'JIO1'+bytes([3,1,129,0])+struct.pack('>III',7,0,0)
+frame=struct.pack('<HHHH',0x4a52,0,24,0)+struct.pack('>I',1)+message
+out=0x20001e00
+for mode in ('ok','pointer_only','handle_only','neither'):
+ v=Queue();v.descriptor(2,64);v.configure(512,registration=register);v.install()
+ with open('pnd407-arm.LAB.elf','rb') as f:
+  table=ELFFile(f).get_section_by_name('.symtab')
+  def entry(name):return table.get_symbol_by_name(name)[0]['st_value']
+  v.bind_receiver(entry('jr_receive407'),DATA,entry('jr_bind407'))
+ attempts=[]
+ def inject(u,pc,*args):
+  attempts.append(pc)
+  assert v.word(v.ctx+44)==2 and v.word(v.ctx+16)==0
+  assert bytes(u.mem_read(out,532))==b'X'*532
+  if mode=='ok':return
+  if mode=='pointer_only':v.put(v.ctx+20,0)
+  if mode=='handle_only':v.put(v.ctx+48,0)
+  u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+ # Intercept before the wrapper body, after its entry observer.
+ v.u.hook_add(UC_HOOK_CODE,inject,begin=0x8056696c,end=0x8056696c)
+ v.u.mem_write(out,b'X'*532);v.u.mem_write(BLOCK,frame)
+ v.live=True
+ assert not v.bind_live(len(frame))
+ v.put(TMP,DATA);v.put(TMP+4,len(frame))
+ assert v.ring(0x8029578a,v.app,TMP)==1
+ rc=v.read_arm(out)
+ assert bytes(v.u.mem_read(v.ctx+60,20))==message
+ if mode=='ok':
+  assert rc==20 and v.frees==1 and v.word(v.ctx+16)==1
+  assert bytes(v.u.mem_read(out,532))==message+b'X'*512
+  v.retired()
+ else:
+  assert rc==-5 and v.frees==0 and not v.word(v.ctx+16)
+  assert bytes(v.u.mem_read(out,532))==b'X'*532 and v.word(v.ctx+44)==2
+  assert v.bind_live(32)==0xffffffff
+ assert v.read_arm(out)==-1 and len(attempts)==1
+ print('PASS',mode)
+
+
+===== FILE pending-ack/test/ring.py =====
+import sys,ctypes as C,tempfile,subprocess,zipfile,json
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root/'test/stock_model'))
+from stock_media import member,manifest,sha
+from run_bulk import Bulk,BUF
+from run_host import EXPECTED
+if not __debug__:raise RuntimeError
+old=member('MAIN_APL_CPU0.mbi')
+with zipfile.ZipFile(sys.argv[2]) as z:new=z.read('MAIN_APL_CPU0.mbi')
+assert sha(old)==manifest['MAIN_APL_CPU0.mbi']['50.00.07'] and sha(new)==EXPECTED
+R=0x1c06c7c8
+class Ring(Bulk):
+ step_limit=60000 # DLE expansion for 255 bytes
+ def step(self):
+  if self.pc==copy:
+   dst,src,n=self.r[4:7]
+   for i in range(n):self.w(dst+i,1,self.rd(src+i,1))
+   self.pc=self.pr;return
+  if self.pc==0x19980e64+shift:
+   assert self.r[5]==1
+   self.signals+=1;self.r[0]=0;self.pc+=2;return
+  super().step()
+cb=C.CFUNCTYPE(C.c_int,C.c_void_p,C.c_size_t,C.c_void_p)
+def decode(data,transmitted=None,command=0x42):
+ body=bytes([command,len(data)])+data
+ body+=bytes([(-sum(body))&255])
+ wire=b'\x10'+body.replace(b'\x10',b'\x10\x10')+b'\x10\x03'
+ if transmitted is not None:
+  assert transmitted==wire
+  wire=transmitted
+ v=Ring(rom);v.regions.extend([(R,R+1032),(0x1c0564e8,0x1c056510)])
+ v.signals=0;v.w(R,4,1018);v.w(R+4,4,1018);v.w(0x1c0564f8,4,3)
+ for i in range(0,len(wire),127):
+  block=wire[i:i+127]
+  for k,b in enumerate(block):v.w(BUF+600+k,1,b)
+  v.invoke(0x19980e2c+shift,0,5,BUF+600,len(block))
+ assert v.signals==(len(wire)+126)//127
+ v.invoke(0x19980f24+shift,BUF)
+ assert v.r[0]==len(data)+2 and v.rd(R,4)==v.rd(R+4,4)
+ decoded=bytes(v.rd(BUF+i,1) for i in range(len(data)+2))
+ assert decoded==body[:-1]
+ return decoded[2:]
+# Synthetic RTOS handles. No device queue IDs inferred from the fixtures.
+Q,D,L,N,P=[BUF+x for x in (1024,1280,1536,1792,1856)]
+class Send(Bulk):
+ def step(self):
+  p=self.pc;r=self.r
+  if p in (0x1998aa08+shift,0x1998ab36+shift):
+   self.locks.append(p-shift);r[0]=0;self.pc+=2;return
+  if p==self.rpc:
+   assert r[4:7]==[BUF+4,0,self.frame] and self.rd(r[15]+4,4)==4
+   self.reply=self.rd(r[15],4);self.events.append('rpc')
+  if p in (self.rpc-0x15e,self.rpc+0x8e,self.os+0x41308,self.os+0x4131a):
+   self.events.append({self.rpc-0x15e:'lock',self.rpc+0x8e:'unlock',self.os+0x41308:'wait',self.os+0x4131a:'ack'}[p])
+   assert r[4]==(12 if p in (self.rpc-0x15e,self.rpc+0x8e) else 11)
+   if p==self.os+0x41308:
+    assert self.message is not None
+    if self.fault=='wait':
+     r[0]=0xffffffff;self.pc+=2;return
+    self.w(self.reply,4,self.result)
+   r[0]=0;self.pc+=2;return
+  if p in (self.os+0x3c806,self.os+0x3c75a,self.os+0x3c7b0):
+   assert r[4]==Q and r[5]==10
+   r[0]=int(self.fault=='full' and p==self.os+0x3c806);self.pc=self.pr;return
+  if p==self.free:
+   assert r[4] in self.owned
+   self.owned.remove(r[4]);self.pc=self.pr;return
+  if p==self.log:
+   self.pc=self.pr;return
+  if p==self.alloc:
+   assert r[4] in (12,32)
+   ptr=N if r[4]==12 else P
+   r[0]=0 if self.fault=='alloc'+str(r[4]) else ptr
+   if r[0]:self.owned.add(ptr)
+   self.pc=self.pr;return
+  if p==copy:
+   dst,src,n=r[4:7];assert n==32
+   for i in range(n):self.w(dst+i,1,self.rd(src+i,1))
+   self.pc=self.pr;return
+  if p in (self.os+0x3ca0c,self.os+0x3ca3e):
+   assert r[4:6]==[10,N] and self.rd(N+4,2)==255 and self.rd(N+8,4)==P
+   a=[self.rd(P+i,4) for i in range(0,32,4)]
+   assert a==[0,1,0,self.frame,self.length,self.reply,4,0],a
+   self.message=bytes(self.rd(a[3]+i,1) for i in range(a[4]))
+   self.events.append('enqueue')
+   rejected=self.fault=='reject' or (self.fault=='retry' and p==self.os+0x3ca0c)
+   r[0]=0xffffffff if rejected else 0
+   if not rejected:
+    assert self.owned=={N,P}
+    self.owned.clear() # ownership passes to the modeled RTOS
+   self.pc+=2;return
+  return super().step()
+def run_send(data,result,fault=None,native=None):
+ if len(data)>255:raise ValueError('payload length')
+ v=Send(rom) if native is None else native();v.frame=BUF+512;v.regions.append((0x1c082794,0x1c082794+32))
+ v.w(0x1c082794+16,4,1);v.w(BUF,4,BUF+4);v.result=result;v.locks=[]
+ v.rpc=0x199f09fe if shift else 0x199f0eb2
+ v.os=0x19900000+(0 if shift else 0x168)
+ v.alloc=v.rd(v.os+0x3cb20,4)
+ v.free=v.rd(v.os+0x3cb50,4);v.log=v.rd(v.os+0x3cb5c,4)
+ v.owned=set();v.fault=fault
+ v.events=[];v.message=None
+ for i,h in enumerate((Q,D,L)):v.w(BUF+4+i*4,4,h)
+ v.w(Q+128,2,10);v.w(D+128,2,11);v.w(L,2,12);v.w(L+16,4,1)
+ message=bytes([0x42,len(data)])+data;v.length=len(message)
+ if native is None:
+  for i,b in enumerate(message):v.w(BUF+512+i,1,b)
+  v.invoke(0x19943982-(0x168 if shift else 0),BUF,BUF+512,len(message))
+  delivered=v.r[0]==1
+ else:
+  delivered=v.execute(data)
+ expected=['rpc','lock']
+ if fault not in ('full','alloc12','alloc32'):
+  expected+=['enqueue']*(2 if fault in ('reject','retry') else 1)
+  assert v.message==message
+  if fault!='reject':
+   expected.append('wait')
+   if fault!='wait':expected.append('ack')
+ expected.append('unlock')
+ assert v.events==expected and not v.owned,(v.events,v.owned)
+ assert v.locks==[0x1998aa08,0x1998ab36]
+ return ((v.message if native is not None else v.message[2:]) if delivered else None),v.events
+
+def outbound(data,result):
+ payload,_=run_send(data,result)
+ if result:
+  assert payload is None
+  return None
+ assert payload==data
+ return payload
+records=[];diagnostics=[]
+if __name__=='__main__':
+ with tempfile.TemporaryDirectory() as tmp:
+  target=Path(tmp)/'link.so'
+  subprocess.run(['cc','-DJR_RADIO_SERVER','-std=c11','-Wall','-Wextra','-Werror','-Iusb','-shared','-fPIC','test/packet.c','usb/packet_link.c','usb/radio_io.c','usb/r8_role.c','usb/ep0_descriptor.c','radio/radio_io_dispatch.c','-o',str(target)],cwd=root,check=True)
+  exercise=C.CDLL(str(target)).exercise_link
+  exercise.argtypes=[cb,cb,C.c_int,C.c_size_t]
+  for rom,shift,copy in [(old,-0x494,0x19972260),(new,0,0x1997263c)]:
+   for fault in ['full','alloc12','alloc32','retry','reject','wait']:
+    data=bytes(range(255))
+    payload,events=run_send(data,0,fault)
+    assert payload==(data if fault=='retry' else None)
+    diagnostics.append(dict(version='50.00.07' if shift else '50.01.01',fault=fault,events=events,success=payload is not None))
+   for n in [1,223,224,466,467,512]:
+    sizes=[];replies=[]
+    @cb
+    def cross(p,count,out):
+     msg=decode(C.string_at(p,count))
+     sizes.append(count);C.memmove(out,msg,count);return 0
+    @cb
+    def reply(p,count,out):
+     msg=outbound(C.string_at(p,count),0)
+     replies.append(count);C.memmove(out,msg,count);return 0
+    assert exercise(cross,reply,0,n)==0
+    assert replies==[32]+sizes[:-1]
+    outbound(bytes(n%255),1)
+    assert sum(sizes[:-1])==n+20+12*(len(sizes)-1) and sizes[-1]==32
+    records.append(dict(version='50.00.07' if shift else '50.01.01',bulk=n,request_payload_sizes=sizes,reply_payload_sizes=replies))
+  for err in range(1,5):assert exercise(cb(),cb(),err,512)==0
+ Path('ring-results.json').write_text(json.dumps(records,indent=2))
+ Path('rpc-results.json').write_text(json.dumps(diagnostics,indent=2))
+ print('PASS 12 exchanges, 12 RPC fault cases, 4 malformed fragment cases, modeled RTOS')
+
+
+===== FILE pending-ack/test/sh_adapter.py =====
+"""Place the relocation-free adapter in VM-only space after verified CPU0."""
+from elftools.elf.elffile import ELFFile
+from run_host import BASE,DIS,MASK,sx
+from ring import Send,BUF
+from profile_cpu import rom,resolve
+RPC_SEND=resolve(0x1994381a)
+from pathlib import Path
+import hashlib
+path=Path('radio-407-LAB.o')
+digest=hashlib.sha256(path.read_bytes()).hexdigest()
+with path.open('rb') as f:
+ elf=ELFFile(f)
+ assert elf['e_machine']=='EM_SH' and not elf.little_endian and elf['e_flags']==19
+ sym,=elf.get_section_by_name('.symtab').get_symbol_by_name('_jr_rpc_send')
+ section=elf.get_section(sym['st_shndx'])
+ start=sym['st_value'];end=start+sym['st_size']
+ assert end>start and section.name=='.text'
+ for sec in elf.iter_sections():
+  if sec['sh_type'] in ('SHT_RELA','SHT_REL') and sec['sh_info']==sym['st_shndx']:
+   assert all(not start<=r['r_offset']<end for r in sec.iter_relocations())
+ image=rom+section.data()[start:end]
+entry=BASE+len(rom)
+ctx=BUF+2048
+class Adapter(Send):
+ def __init__(self):super().__init__(image)
+ def step(self):
+  p=self.pc
+  if entry<=p<BASE+len(image):
+   ins=next(DIS.disasm(image[p-BASE:p-BASE+4],p,count=1))
+   r=self.r
+   if ins.mnemonic=='swap.b' and ins.op_str=='r1,r1':
+    r[1]=(r[1]&0xffff0000)|((r[1]&255)<<8)|((r[1]>>8)&255)
+   elif ins.mnemonic=='dt' and ins.op_str=='r1':
+    r[1]=(r[1]-1)&MASK;self.t=r[1]==0
+   elif ins.mnemonic=='mov.b' and ins.op_str=='@r5+,r0':
+    r[0]=sx(self.rd(r[5],1),8)&MASK;r[5]+=1
+   elif ins.mnemonic=='mov.b' and ins.op_str=='r0,@r2+':
+    self.w(r[2],1,r[0]);r[2]+=1
+   else:return super().step()
+   self.steps+=1;self.pc+=ins.size;return
+  return super().step()
+ def execute(self,data):
+  self.frame=ctx+21
+  self.w(ctx,4,BUF);self.w(ctx+4,4,int.from_bytes(data[:4],'big'))
+  self.w(ctx+8,4,RPC_SEND);self.w(ctx+20,1,0x42)
+  for i,b in enumerate(data):self.w(BUF+512+i,1,b)
+  self.invoke(entry,ctx,BUF+512,len(data))
+  ok=self.r[0]==0
+  assert self.rd(ctx+16,4)==(0 if ok else 2)
+  if not ok:
+   previous=self.events.copy()
+   self.invoke(entry,ctx,BUF+512,len(data))
+   assert self.r[0]==MASK and previous==self.events
+  return ok
+
+
+===== FILE pending-ack/test/shared-results.txt =====
+PASS 50.01.01 10 independent PND opens
+PASS 50.00.07 10 independent PND opens
+PASS two releases, 12 paired transactions through modeled queue plus rejection checks
+
+
+===== FILE pending-ack/test/shared407.py =====
+"""Use one SH memory model for both USB addresses. No physical USB."""
+from pipe_events import ring,Task,MMIO,STATE,ACTIVE,REQ,BUF,event,READY,EMPTY
+from pipe_vm import Pipes,derive
+from run_host import BASE,ENTRY
+from pnd407 import Device
+import json
+from pathlib import Path
+
+class Host(Task,Pipes):
+ def phone_irq(self,cfg):
+  # Candidate only. Pipe 7 is an existing template, not a proven free pipe.
+  row=0x1c097148+52
+  table=BUF+1152;record=table+64
+  for i,x in enumerate(cfg):self.w(BUF+512+i,1,x)
+  assert self.rd(row,2)==0
+  self.invoke(0x199eefc0+self.high,1,table)
+  assert self.rd(row+16,4)==table
+  self.w(table+4,4,20)
+  self.w(table,4,record)
+  template=self.records+0x348
+  assert self.rd(template,2)==7
+  for i in range(12):self.w(record+i,1,self.rd(template+i,1))
+  self.invoke(0x199eefce+self.high,1,BUF+512,0)
+  assert self.r[0]==0 and self.rd(row,2)==1
+  return [self.rd(record+i,2) for i in (0,2,4,6)]
+ def phone_out(self,cfg):
+  row=0x1c096c40+52
+  table=BUF+1024;record=table+64
+  for i,x in enumerate(cfg):self.w(BUF+512+i,1,x)
+  assert self.rd(row,2)==0
+  self.invoke(0x199ee750+self.high,1,table)
+  assert self.rd(row+16,4)==table
+  self.w(table+4,4,0)
+  self.w(table,4,record)
+  for i in range(12):self.w(record+i,1,self.rd(self.records+0x1e0+i,1))
+  self.invoke(0x199ee75e+self.high,1,BUF+512,1)
+  assert self.r[0]==0 and self.rd(row,2)==1
+  return [self.rd(record+i,2) for i in (0,2,4,6)]
+ def __init__(self,rom,d,h):
+  super().__init__(rom)
+  self.diag_delta=self.pipe_delta=d
+  self.high=h
+  self.allow_lower=True
+  self.visited=[]
+  self.log=0x19926ab0 if d else 0x19926c18
+  self.regions.extend([(0x38099300,0x38099b00),(0x1c096c00,0x1c097400)])
+  start=self.rd(0x198dd0a4+d,4)
+  self.regions.append((start,start+1200))
+  self.records=start
+  for i in range(1200):self.mem[start+i]=rom[start+i-BASE]
+ def rd(self,a,n):
+  if hasattr(self,'records') and self.records<=a<=self.records+1200-n:
+   return int.from_bytes(bytes(self.mem[a+i] for i in range(n)),'big')
+  return super().rd(a,n)
+ def close_phone(self):
+  # Isolate OS cancellation and notification. No real drain is implied.
+  self.cancel_trace=[]
+  try:
+   for entry in (0x199eeffc,0x199ee77e,0x199eebaa):
+    self.invoke(entry+self.high,1)
+   assert self.cancel_trace==[7,1,2],self.cancel_trace
+   return self.cancel_trace
+  finally:del self.cancel_trace
+ def step(self):
+  pc=self.pc-self.diag_delta
+  if hasattr(self,'cancel_trace') and pc in (0x198e09c6,0x198e0618):
+   if pc==0x198e09c6:self.cancel_trace.append(self.r[4])
+   else:assert self.r[4]==9
+   self.r[0]=0;self.pc=self.pr;return
+  if self.pc==self.log or pc==0x198e067e:
+   self.r[0]=int(pc==0x198e067e);self.pc=self.pr;return
+  if pc==0x198dd3ec:self.pc+=2;return
+  if pc==0x198dd5ac:self.boundary={'reason':'opened'};return
+  super().step()
+ def open_pnd(self,a,dev,cfg):
+  assert 1<=a<=10
+  for i,x in enumerate(dev):self.w(BUF+i,1,x)
+  for i,x in enumerate(cfg):self.w(0x380996a4+i,1,x)
+  self.w(BUF+2048,2,a)
+  self.r[13]=BUF+2048;self.r[14]=BUF+10;self.r[12]=self.log
+  self.r[15]=0x20001fc0;self.w(self.r[15]+16,4,BUF+8)
+  self.pc=0x198dd2ea+self.diag_delta
+  self.steps=0;self.boundary=None
+  self.run_direct()
+  assert self.rd(0x3809954c+2*a,2)==255
+  return self.snapshot(a)
+ def snapshot(self,a):
+  rows=[]
+  for base in (0x1c096c40,0x1c097148,0x1c096ec4):
+   r=base+52*a
+   p=self.rd(self.rd(r+16,4),4)
+   vals=[self.rd(p+i,2) for i in (0,2,4,6)]
+   assert vals[0]==self.rd(r+12,2)
+   rows.append(vals)
+  return rows
+
+ def phone_in(self,cfg):
+  # Fixture: time-share the front buffer field on pipes 1 and 2. Take the
+  # buffer field taken from the other stock bulk template. IRQ uses a separate template.
+  a=1;row=0x1c096ec4+52*a
+  table=BUF+1280;record=table+64
+  for i,x in enumerate(cfg):self.w(BUF+512+i,1,x)
+  assert self.rd(row,2)==0
+  self.invoke(0x199eeb7c+self.high,1,table)
+  assert self.rd(row+16,4)==table
+  self.w(table+4,4,0)
+  self.w(table,4,record)
+  for i in range(12):self.w(record+i,1,self.rd(self.records+0x1e0+12+i,1))
+  self.w(record+4,2,self.rd(self.records+0x1e0+4,2))
+  self.invoke(0x199eeb8a+self.high,a,BUF+512,0)
+  assert self.r[0]==0 and self.rd(row,2)==1
+  return [self.rd(record+i,2) for i in (0,2,4,6)]
+ def packet(self,row,data,incoming):
+  p,cfg,buf,maximum=row
+  a=maximum>>12;n=len(data)
+  assert (n or (incoming and p==3)) and 0<=n<=(maximum&2047) and (maximum&2047) in (4,8,64,512)
+  assert not any(self.rd(STATE+2*i,2) for i in range(1,10))
+  requested=(maximum&2047) if p in (3,6,7) else n
+  self.fifo_active=True;self.fifo_out.clear();self.calls=[];self.callbacks=[]
+  self.w(MMIO+108,2,maximum);self.w(MMIO+104,2,cfg)
+  self.w(MMIO+106,2,buf);self.w(MMIO+34,2,0x2000)
+  for i,x in enumerate(row):self.w(0x38099d34+12*p+i*2,2,x)
+  self.w(0x38099d34+12*p+10,2,0)
+  self.w(0x38099d30,4,BUF+2048);self.w(BUF+2054,2,3)
+  self.w(MMIO+110+2*p,2,1)
+  for off,width,x in [(4,2,65535),(6,2,a),(8,4,BUF+1),(16,4,requested),(24,2,p)]:self.w(REQ+off,width,x)
+  self.w(MMIO+0xd0+2*a,2,0xc0);self.w(MMIO+8,2,1)
+  self.w(MMIO+94,2,a<<12)
+  for i,x in enumerate(data):self.w(BUF+1+i,1,0 if incoming else x)
+  self.invoke(ENTRY+self.diag_delta,REQ)
+  assert self.calls==[(264,4100,REQ,0,7)],self.calls
+  self.mail_item=REQ
+  trace=self.worker(False)
+  assert trace==[(0x198df6d8 if incoming else 0x198df304,p,requested)],trace
+  assert self.rd(ACTIVE+4*p,4)==REQ and self.rd(STATE+2*p,2)==1
+  if incoming:
+   self.fifo_in=bytearray(data)
+   self.w(MMIO+34,2,0x2000|n)
+  event(self,self.diag_delta,p,READY if incoming else EMPTY)
+  assert self.callbacks==[dict(request=REQ,status=2 if incoming else 0)],self.callbacks
+  assert not self.rd(STATE+2*p,2) and self.rd(REQ+16,4)==n
+  result=bytes(self.rd(BUF+1+i,1) for i in range(n)) if incoming else bytes(self.fifo_out)
+  assert result==data
+  return result
+
+if __name__=='__main__':
+ device=Device()
+ dd=device.descriptor(1,18);cfg=device.descriptor(2,64)
+ reports={}
+ for label,rom,d,h in [('50.01.01',ring.new,0,0),('50.00.07',ring.old,12,-1204)]:
+  table=[]
+  for a in range(1,11):
+   host=Host(rom,d,h)
+   rows=host.open_pnd(a,dd,cfg)
+   assert [x[0] for x in rows]==[4,6,3]
+   assert all(x[3]>>12==a for x in rows)
+   table.append(rows)
+  reports[label]=table
+  print('PASS',label,'10 independent PND opens')
+ assert reports['50.01.01']==reports['50.00.07']
+ Path('pnd-addresses.json').write_text(json.dumps(reports,indent=2))
+
+
+===== FILE pending-ack/test/shared_irq.c =====
+#include "../radio/oem_irq.h"
+#include "../radio/pnd_session.h"
+/* Synchronous mock only. Every test invocation uses a fresh fake controller. */
+int test_irq(struct jr_pnd_session *s,const struct jr_irq_owner *owner,jr_oem_receive fn,uint32_t gen,uint32_t packet,
+             uint8_t *out,size_t cap){
+ struct jr_oem_irq irq={.generation=gen,.memory=JR_FIFO_ONLY,.kind=JR_ACTUAL,
+  .device=1,.endpoint=0x83,.packet=packet,.timeout_ms=20,.receive=fn};
+ return jr_pnd_interrupt(s,&irq,owner,out,cap);
+}
+
+
+===== FILE pending-ack/test/state-results.txt =====
+['0x811381b5', '0x811381b6', '0x811381bb', '0x81111050']
+PASS 256 previous states, next=2, branch taken only for 9
+
+
+===== FILE pending-ack/test/state407.py =====
+from garmin_rx import Receiver,REG,R,UC_ARM_REG_SP,UC_ARM_REG_PC
+from stock407 import b
+import json,struct
+from pathlib import Path
+ptr=struct.unpack_from('<4I',b,0x3eb144)
+print([hex(x) for x in ptr])
+u=Receiver().u
+for page in set(x&~4095 for x in ptr):u.mem_map(page,4096)
+taken=[]
+for prev in range(256):
+ u.mem_write(ptr[1],bytes([prev]))
+ u.reg_write(REG[0],2);u.reg_write(UC_ARM_REG_SP,R+0xf000)
+ u.emu_start(0x804eb005,0x804eb020,count=13)
+ pc=u.reg_read(UC_ARM_REG_PC)
+ assert pc in (0x804eb020,0x804eb032)
+ if pc==0x804eb020:taken.append(prev)
+assert taken==[9]
+print("PASS 256 previous states, next=2, branch taken only for 9")
+Path('state407.json').write_text(json.dumps(dict(previous_field=hex(ptr[1]),next_value=2,
+ tested=256,taken=taken,branch_entry='0x804eb020',physical=False),indent=2))
+
+
+===== FILE pending-ack/test/stock-results.txt =====
+Class 8 failed length 0 selected indexes [[0]] stock selector [0] Jarmin return 0
+Class 9 failed length 0 selected indexes [[0]] stock selector [1] Jarmin return 0
+Class 255 failed length 0 selected indexes [[0]] stock selector [2] Jarmin return 0
+Class 2 failed length 0 selected indexes [[0], [0]] stock selector [-1, -1] Jarmin return -1
+Class 8 failed length 9 selected indexes [[], []] stock selector [-1, -1] Jarmin return -1
+Class 8 failed length 18 selected indexes [[], []] stock selector [-1, -1] Jarmin return -1
+
+
+===== FILE pending-ack/test/stock407.py =====
+import struct,hashlib
+from stock_media import member
+a=member('Garmin/gupdate.gcd');i=8;b=bytearray()
+while i+4<=len(a):
+ k,n=struct.unpack_from('<HH',a,i);i+=4
+ if k==701:b.extend(a[i:i+n])
+ i+=n
+digest=hashlib.sha256(b).hexdigest()
+assert digest=='c126d6f145a8ecf04a1784ab4b81429edfc3a41d5ae5bfacbfced1bb1d301c77'
+from unicorn import UC_HOOK_CODE
+def install(u,svc,symbols,call,pack):
+ base=0x80100000
+ span=(len(b)+4095)&~4095;u.mem_map(base,span);u.mem_write(base,bytes(b));u.mem_protect(base,span,5)
+ u.mem_map(0x23010000,65536);u.mem_map(0x81135000,4096)
+ G,T,O=0x81135f18,0x23011000,0x23011100
+ hits=dict(init=0,attempt=0,unlock=0)
+ from unicorn.arm_const import UC_ARM_REG_R0
+ created=[]
+ def record(machine,pc,size,name):
+  hits[name]+=1
+  if name=='init':created.append(machine.reg_read(UC_ARM_REG_R0))
+ for name,pc in zip(hits,[0x801b0130,0x801b01c4,0x801b0140]):
+  u.hook_add(UC_HOOK_CODE,record,name,begin=pc,end=pc)
+ def fn(name,*args):return call('jr_stock_'+name,*args)
+ assert not fn('prepare',0)
+ u.mem_write(G,pack(T,0))
+ svc.deny='admit'
+ assert not fn('prepare',svc.profile) and not hits['init']
+ svc.deny=None
+ assert fn('prepare',svc.profile)==1 and not fn('prepare',svc.profile)
+ assert fn('tid')==T
+ m=fn('create')
+ assert m and not fn('try',m) and fn('try',m) and fn('destroy',m)
+ u.mem_write(G,pack(O))
+ assert fn('tid')==O and fn('try',m) and fn('unlock',m)
+ u.mem_write(G,pack(T))
+ assert not fn('unlock',m)
+ u.mem_write(G,pack(O))
+ assert not fn('try',m) and not fn('unlock',m)
+ assert not fn('destroy',m) and fn('try',m) and fn('destroy',m)
+ u.mem_write(G,pack(0))
+ assert not fn('create') and not fn('tid')
+ u.mem_write(G,pack(T))
+ assert all(hits.values())
+ def bind(p,n):u.mem_write(p,pack(symbols['jr_stock_'+n]))
+ for i,n in enumerate(["new","free","lock","unlock","cv_new","cv_free","cv_wait","cv_notify"]):u.mem_write(svc.profile+32+4*i,pack(symbols["jr_sync_"+n]))
+ bind(svc.profile+20,'current');bind(svc.tables[0]+8,'tid');bind(svc.boot+144,'current')
+ for offset,n in [(8,'create'),(12,'destroy'),(20,'unlock'),(24,'try')]:bind(svc.tables[1]+offset,n)
+ return dict(created=created,sha256=digest,task_memory='synthetic',before_start=hits.copy(),total=hits)
+
+
+===== FILE pending-ack/test/stock_media.py =====
+import sys
+import hashlib, pathlib, struct, zipfile, json
+def sha(b): return hashlib.sha256(b).hexdigest()
+iso=pathlib.Path(sys.argv[1]).read_bytes()
+assert sha(iso)=='b3c45d0b3b52cf328865aafa9e16ef026477b9a048073405ac5e2f7926222c2c'
+def member(name):
+ marker=name.split("/")[-1].encode("utf-16be")
+ if marker not in iso[:150000]: marker=name.split("/")[-1].upper().encode("utf-16be")
+ pos=iso.index(marker)-33
+ assert iso[pos+32]==len(marker)
+ start=struct.unpack_from('<I',iso,pos+2)[0]*2048
+ size=struct.unpack_from('<I',iso,pos+10)[0]
+ return iso[start:start+size]
+def profile(data):
+ p=8
+ while p+4<=len(data):
+  k,n=struct.unpack_from('<HH',data,p);p+=4
+  if k==7 and n==12 and struct.unpack_from('<H',data,p+2)[0]==0x2bd:
+   return struct.unpack_from('<HH',data,p+8)
+  p+=n
+out={}
+manifest=json.loads(pathlib.Path(__file__).resolve().parents[1].joinpath("reference-hashes.json").read_text())
+def audit(read,version):
+ for name,ref in manifest.items():
+  if sha(read(name))!=ref[version]:raise ValueError(name)
+ lists={name:read(name).decode('ascii').splitlines() for name in manifest if name.lower().endswith('.lst') and name!='loadimg.lst'}
+ for files in lists.values():
+  for file in files:
+   if file not in manifest:raise ValueError(file)
+ return dict(application=version,hardware_and_version=profile(read('Garmin/gupdate.gcd')),lists=lists)
+if __name__=='__main__':
+ with zipfile.ZipFile(sys.argv[2]) as z:
+  reports=[audit(member,'50.00.07'),audit(z.read,'50.01.01')]
+ assert [r['hardware_and_version'] for r in reports]==[(1420,407),(1420,511)]
+ pathlib.Path('media.json').write_text(json.dumps(reports,indent=2))
+ print("PASS both reference sets. No install or recovery verification.")
+
+
+===== FILE pending-ack/test/stock_model/run_bulk.py =====
+#!/usr/bin/env python3
+"""Native SH2A packet-count and FIFO data primitives with explicit virtual peripheral."""
+import argparse, json, hashlib, zipfile
+from pathlib import Path
+from run_completion import Completion
+from run_host import DIS,BASE,STOP,MASK,EXPECTED
+from run_consumer import MMIO
+BUF=0x21000000
+PTR=0x38099b3c
+class Bulk(Completion):
+ def __init__(self,rom):
+  super().__init__(rom);self.regions.append((BUF,BUF+4096));self.fifo_in=bytearray();self.fifo_out=bytearray();self.fifo_reads=[];self.fifo_writes=[];self.fifo_active=True
+ def rd(self,a,n):
+  if getattr(self,'fifo_active',False) and a==MMIO+20:
+   if len(self.fifo_in)<n:raise RuntimeError('virtual FIFO underrun')
+   x=bytes(self.fifo_in[:n]);del self.fifo_in[:n];self.fifo_reads.append(n);return int.from_bytes(x,'big')
+  return super().rd(a,n)
+ def w(self,a,n,v):
+  if getattr(self,'fifo_active',False) and a==MMIO+20:
+   self.fifo_out.extend((v&((1<<(8*n))-1)).to_bytes(n,'big'));self.fifo_writes.append(n);return
+  super().w(a,n,v)
+ def step(self):
+  p=self.pc;r=self.r
+  if p==STOP:return super().step()
+  ins=next(DIS.disasm(self.rom[p-BASE:p-BASE+4],p,count=1),None)
+  if not ins:return super().step()
+  mn,op=ins.mnemonic,ins.op_str
+  if mn=='divu':
+   assert op.startswith('r0,');dst=int(op.split(',')[1][1:]);
+   if not r[0]:raise ZeroDivisionError('SH2A DIVU exception (vector not modeled)')
+   r[dst]//=r[0]
+  elif mn=='sub':
+   m,n=map(lambda x:int(x[1:]),op.split(','));r[n]=(r[n]-r[m])&MASK
+  elif mn=='shlr':
+   n=int(op[1:]);self.t=bool(r[n]&1);r[n]>>=1
+  elif mn=='shlr2':r[int(op[1:])]>>=2
+  elif mn=='mov.l' and op.startswith('@r15+,'):
+   r[int(op.split(',')[1][1:])]=self.pop()
+  elif mn=='mov.l' and op.endswith(',@-r15'):
+   self.push(r[int(op.split(',')[0][1:])])
+  else:return super().step()
+  self.steps+=1;self.pc+=ins.size
+ def invoke(self,addr,*args):
+  self.pc=addr;self.pr=STOP;self.r[15]=0x20002000;self.boundary=None;self.steps=0;self.r[4:4+len(args)]=args
+  o=self.run_direct();assert o['stack']==0x20002000,o;return o
+
+def main():
+ ap=argparse.ArgumentParser();ap.add_argument('firmware');a=ap.parse_args();b=zipfile.ZipFile(a.firmware).read('MAIN_APL_CPU0.mbi');assert hashlib.sha256(b).hexdigest()==EXPECTED
+ counts=[];fifo=[];div=[]
+ # Real stock DIVU instruction exercised directly (stop immediately after instruction).
+ for numerator in (0,1,63,64,65,0xffffffff):
+  for denominator in (1,2,64,512,0xffffffff):
+   for t in (False,True):
+    v=Bulk(b);v.pc=0x198df84e;v.r[0]=denominator;v.r[6]=numerator;v.t=t;v.step();assert v.r[6]==numerator//denominator and v.t==t and v.pc==0x198df850;div.append([numerator,denominator,t,v.r[6]])
+ v=Bulk(b);v.pc=0x198df84e
+ try:v.step();raise AssertionError('division by zero accepted')
+ except ZeroDivisionError:pass
+ for pipe in range(1,6):
+  for mps in (8,64,512,1024):
+   for length in (0,1,mps,mps+1,2*mps,4096):
+    v=Bulk(b);v.w(MMIO+108,2,0x3000|mps);v.w(MMIO+100,2,0x80);off=0x90+4*(pipe-1);v.w(MMIO+off,2,0x40);v.w(MMIO+off+2,2,0xdead)
+    o=v.invoke(0x198df838,pipe,length);expected=(length+mps-1)//mps
+    assert v.rd(MMIO+off+2,2)==(expected if length else 0xdead),(pipe,mps,length,o)
+    assert v.rd(MMIO+off,2)==(0x340 if length else 0x40)
+    if length:assert v.rd(MMIO+100,2)==0x80|pipe
+    counts.append(dict(pipe=pipe,mps=mps,length=length,steps=o['steps'],count=expected))
+ # Byte-aligned FIFO path deliberately use odd buffer pointer to force 8-bit write.
+ for pipe in (0,1,5,9):
+  for length in (0,1,2,3,7,8,18,64,127,512):
+   payload=bytes((i*37+11)%256 for i in range(length));v=Bulk(b);ptr=BUF+1;v.w(PTR+4*pipe,4,ptr)
+   for i,x in enumerate(payload):v.w(ptr+i,1,x)
+   o=v.invoke(0x198dff98,pipe,length);assert bytes(v.fifo_out)==payload and v.rd(PTR+4*pipe,4)==ptr+length,(pipe,length,o)
+   fifo.append(dict(direction='out',pipe=pipe,length=length,steps=o['steps'],widths=v.fifo_writes))
+   v=Bulk(b);v.w(PTR+4*pipe,4,ptr);v.w(0x38099bb4+2*pipe,2,0);v.fifo_in=bytearray(payload);o=v.invoke(0x198e0098,pipe,length)
+   actual=bytes(v.rd(ptr+i,1) for i in range(length));assert actual==payload and not v.fifo_in and v.rd(PTR+4*pipe,4)==ptr+length,(pipe,length,o,actual)
+   fifo.append(dict(direction='in',pipe=pipe,length=length,steps=o['steps'],widths=v.fifo_reads))
+ # Aligned FIFO accesses: 16/32-bit receive routines read rounded bus words.
+ for align,width in ((2,2),(0,4)):
+  for pipe in (1,5,9):
+   for length in (0,1,2,3,4,5,7,8,18,64,127,512):
+    payload=bytes((i*29+3)%256 for i in range(length));ptr=BUF+align
+    v=Bulk(b);v.w(PTR+4*pipe,4,ptr)
+    for i,x in enumerate(payload):v.w(ptr+i,1,x)
+    o=v.invoke(0x198dff98,pipe,length);assert bytes(v.fifo_out)==payload and v.rd(PTR+4*pipe,4)==ptr+length,(pipe,length,align,o)
+    fifo.append(dict(direction='out',pipe=pipe,length=length,align=align,steps=o['steps'],widths=v.fifo_writes))
+    v=Bulk(b);v.w(PTR+4*pipe,4,ptr);v.w(0x38099bb4+2*pipe,2,0x400 if width==2 else 0x800)
+    pad=(-length)%width;v.fifo_in=bytearray(payload+b'\xa5'*pad);o=v.invoke(0x198e0098,pipe,length)
+    actual=bytes(v.rd(ptr+i,1) for i in range(length+pad));assert actual==payload+b'\xa5'*pad and not v.fifo_in and v.rd(PTR+4*pipe,4)==ptr+length+pad,(pipe,length,align,o,actual)
+    fifo.append(dict(direction='in',pipe=pipe,length=length,align=align,steps=o['steps'],widths=v.fifo_reads,padded=pad))
+ starts=[]
+ for pipe in range(1,6):
