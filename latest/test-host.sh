@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+cc -std=c11 -Wall -Wextra -Werror -Iusb usb/dual_role.c usb/radio_decode.c radio/snapshot.c test/test_dual_role.c -o "$build/dual"
+cc -std=c11 -Wall -Wextra -Werror -Iusb usb/radio_io.c usb/r8_role.c usb/ep0_descriptor.c radio/radio_io_dispatch.c test/radio_io_test.c -o "$build/io"
+cc -std=c11 -Wall -Wextra -Werror -Iusb -c usb/radio_receive.c -o "$build/receive.o"
+cc -std=c11 -Wall -Wextra -Werror -Iusb -c usb/radio_io_app.c -o "$build/app.o"
+"$build/dual"
+"$build/io"
+cc -std=c11 -Wall -Wextra -Werror -Iusb usb/r8_role.c usb/ep0_descriptor.c usb/radio_io.c radio/radio_io_dispatch.c test/r8.c -o "$build/r8"
+"$build/r8"
+cc -std=c11 -Wall -Wextra -Werror -Iusb usb/ep0_descriptor.c test/descriptor.c -o "$build/descriptor"
+"$build/descriptor"
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/snapshot.c usb/radio_decode.c usb/dual_role.c usb/wired_worker.c test/wired_events.c -o "$build/events"
+"$build/events"
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/early_usb.c -o "$build/early"
+"$build/early"
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/pnd_profile.c radio/front_bind.c radio/early_usb.c radio/snapshot.c radio/radio_io_dispatch.c usb/radio_decode.c usb/front_probe.c usb/radio_io.c usb/r8_role.c usb/ep0_descriptor.c usb/usb_probe.c usb/usb_session.c test/front_bind.c -o "$build/bind"
+"$build/bind"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/dma.c radio/oem_irq.c radio/front_bind.c radio/pnd_profile.c usb/usb_probe.c -o "$build/dma"
+"$build/dma"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/pipe_bind.c radio/pipe_bind.c radio/oem_irq.c radio/pnd_profile.c usb/usb_probe.c -o "$build/pipe_bind"
+"$build/pipe_bind"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/bulk_faults.c radio/bulk.c -o "$build/bulk"
+"$build/bulk"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/assembly.c radio/assembly.c usb/garmin_tx.c usb/garmin_rx.c -o "$build/assembly"
+"$build/assembly"
+cc -std=c11 -Wall -Wextra -Werror -pthread -Iusb radio/pnd_manager.c radio/pnd_claim.c test/claim_threads.c -o "$build/claim"
+"$build/claim"
+
