@@ -1,5 +1,6 @@
 #ifndef JR_FRONT_AUDIO_STREAM_H
 #define JR_FRONT_AUDIO_STREAM_H
+#include <stdint.h>
 
 struct jr_manual_usb;
 struct jr_front_audio;

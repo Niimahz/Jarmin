@@ -138,14 +138,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Fetch private build inputs
-        working-directory: latest
-        env:
-          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
-          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
-          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
-          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
-        run: python3 -B test/private_inputs.py
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -157,13 +149,23 @@ jobs:
           sudo apt-get install -y gcc-sh-elf gcc-arm-none-eabi
           python -m pip install --upgrade pip
           python -m pip install unicorn pyelftools capstone
-      - name: Build radio, PND and ARM targets
+      - name: Build radio, PND and ARM replay targets
         working-directory: latest
         run: |
           sh build_radio.sh
           sh build_pnd407.sh
-          sh build.sh
           sh build_arm_replay.sh
+      - name: Fetch private build inputs
+        working-directory: latest
+        env:
+          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
+          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
+          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
+          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
+        run: python3 -B test/private_inputs.py
+      - name: Build receiver image
+        working-directory: latest
+        run: sh build.sh
       - name: Restore generated package signing key
         uses: actions/cache/restore@v4
         with:
@@ -360,14 +362,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Fetch private build inputs
-        working-directory: latest
-        env:
-          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
-          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
-          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
-          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
-        run: python3 -B test/private_inputs.py
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -384,6 +378,14 @@ jobs:
         run: |
           sh test-host.sh
           sh build_arm_replay.sh
+      - name: Fetch private build inputs
+        working-directory: latest
+        env:
+          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
+          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
+          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
+          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
+        run: python3 -B test/private_inputs.py
       - name: Run ARM replay and divergence comparison
         working-directory: latest
         env:
