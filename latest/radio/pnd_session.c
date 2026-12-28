@@ -1,7 +1,7 @@
 #include "pnd_session.h"
 #include "radio_io_wire.h"
 #include "oem_irq.h"
-enum { IRQ_IN=6, WAITING=1, READY=2, CLOSED=3, PHONE_OUT=4, PND_OUT=5 };
+enum { IRQ_IN=6, WAITING=1, READY=2, CLOSED=3, PHONE_OUT=4, PND_OUT=5, PND_ACKED=7 };
 static int stop(struct jr_pnd_session *s){
  if(s)s->state=CLOSED;
  return -1;
@@ -50,7 +50,8 @@ int jr_pnd_forward(struct jr_pnd_session *s,uint32_t gen,uint8_t *out,size_t cap
 int jr_pnd_take_write(struct jr_pnd_session *s,uint32_t gen,uint8_t *dst,size_t cap,
                        const uint8_t *w,size_t len){
  /* A receipt consumes no phone write and cannot advance the TX sequence. */
- if(s&&gen==s->generation&&w&&len==36&&w[20]==JR_RX_ACK)
+ if(s&&w&&len==36&&w[20]==JR_RX_ACK&&gen!=s->generation)return -1;
+ if(s&&w&&len==36&&w[20]==JR_RX_ACK)
   return jr_pnd_credit(s,w,len)<0?-1:0;
  if(!s||s->state!=READY||gen!=s->generation||s->tx==UINT32_MAX||
     !w||!dst||len<=36||len>36+JR_CHUNK||len-36>cap)return stop(s);
@@ -71,8 +72,9 @@ int jr_pnd_written(struct jr_pnd_session *s,uint32_t gen,uint32_t seq,size_t byt
 }
 
 int jr_pnd_forward_done(struct jr_pnd_session *s,uint32_t gen,uint32_t seq,size_t bytes,int drained){
- if(!s||s->state!=PND_OUT||gen!=s->generation||seq!=s->sequence||
+ if(!s||(s->state!=PND_OUT&&s->state!=PND_ACKED)||gen!=s->generation||seq!=s->sequence||
     drained!=1||bytes!=s->pending)return stop(s);
+ if(s->state==PND_ACKED)s->consumed=seq;
  s->pending=0;s->state=READY;
  return 0;
 }
@@ -102,7 +104,8 @@ int jr_pnd_interrupt(struct jr_pnd_session *s,struct jr_oem_irq *irq,const struc
 
 /* Dedicated lab control record. Never forward it to the phone endpoint. */
 int jr_pnd_credit(struct jr_pnd_session *s,const uint8_t *w,size_t n){
- if(!s||!w||n!=36||s->state!=READY||!s->generation||
+ if(!s||!w||n!=36||!s->generation||
+    (s->state!=READY&&s->state!=PHONE_OUT&&s->state!=PND_OUT&&s->state!=PND_ACKED)||
     w[0]!=20||w[1]||w[2]||w[3]||w[4]+256u*w[5]!=JR_PND_TEST_ID||
     w[6]||w[7]||w[8]!=24||w[9]||w[10]||w[11]||
     jr_get(w+16)!=0x4a494f31||w[20]!=JR_RX_ACK||w[21]!=1||w[22]||w[23]||
@@ -110,6 +113,12 @@ int jr_pnd_credit(struct jr_pnd_session *s,const uint8_t *w,size_t n){
  uint32_t done=jr_get(w+12);
  if(!done||done>s->sequence||done<s->consumed)return -1;
  if(done==s->consumed)return 0;
+ /* An early receipt cannot prove local completion or release a buffer.
+  * Keep the same ABI. Only the current sequence can be provisional. */
+ if(done==s->sequence){
+  if(s->state==PND_ACKED)return 0;
+  if(s->state==PND_OUT){s->state=PND_ACKED;return 1;}
+ }
  s->consumed=done;
  return 1;
 }

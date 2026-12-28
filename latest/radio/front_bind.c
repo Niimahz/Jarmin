@@ -1,4 +1,5 @@
 #include "front_bind.h"
+#include <string.h>
 int jr_bind_front(const struct jr_manual_usb *m,uint32_t key,
                   const struct jarmin_phone_port *p,struct jr_lease *out)
 {
@@ -59,6 +60,17 @@ int jr_retire_front(struct jr_lease *l)
     l->observed_interrupt_in=0; l->interrupt_packet=0; l->interrupt_read=NULL; l->irq_ctx=NULL;
     l->irq_pending=NULL; l->irq_drain=NULL;
     l->slot=l->ep_in=l->ep_out=0;
+    return 0;
+}
+
+int jr_front_recover(struct jr_manual_usb *mode, struct jr_lease *lease)
+{
+    if (!mode && !lease) return -1;
+    if (lease) {
+        if (lease->slot==1) (void)jr_retire_front(lease);
+        memset(lease,0,sizeof *lease);
+    }
+    if (mode) jr_front_reset(mode);
     return 0;
 }
 

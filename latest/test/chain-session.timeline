@@ -1,0 +1,93 @@
+# Synchronized front + PND session timeline (replay v1).
+at 100 pnd-begin 7 11
+at 110 pnd-expect 1 0 0 0 6
+at 120 pnd-confirm 7
+at 130 pnd-expect 2 0 0 0 6
+at 200 button
+at 210 packet probe 4a4641310000002c8006000100001200
+at 220 packet desc 1201000200000040ac05a812000100000001
+at 230 packet probe 4a4650310000002c01
+at 240 key 44
+at 250 expect NEGOTIATE
+at 300 pnd-forward 7 36
+at 310 pnd-expect 5 1 0 36 5
+at 320 pnd-done 7 1 36 1
+at 330 pnd-forward 7 36
+at 340 pnd-done 7 2 36 1
+at 350 pnd-forward 7 36
+at 360 pnd-done 7 3 36 1
+at 370 pnd-forward 7 36
+at 380 pnd-done 7 4 36 1
+at 390 pnd-forward 7 36
+at 400 pnd-done 7 5 36 1
+at 410 pnd-forward 7 36
+at 420 pnd-done 7 6 36 1
+at 430 pnd-expect 2 6 0 0 0
+at 440 pnd-forward 7 0
+at 450 pnd-expect 2 6 0 0 0
+at 500 service ok
+at 510 expect AUTH
+at 520 auth ok
+at 530 expect CARPLAY
+at 600 pnd-ack 7 2 1
+at 610 pnd-expect 2 6 2 0 2
+at 620 pnd-forward 7 36
+at 630 pnd-expect 5 7 2 36 1
+at 640 pnd-ack 7 7 1
+at 650 pnd-expect 7 7 2 36 1
+at 660 pnd-done 7 7 36 1
+at 670 pnd-expect 2 7 7 0 6
+at 700 pnd-ack 6 3 -1
+at 710 pnd-expect 2 7 7 0 6
+at 750 return
+at 760 expect STOCK
+at 770 key 0
+at 780 expect STOCK
+
+# Fault injection: authentication rejection returns to OEM.
+at 800 button
+at 810 packet probe 4a4641310000002e8006000100001200
+at 820 packet desc 1201000200000040ac05a812000100000001
+at 830 packet probe 4a4650310000002e01
+at 840 key 46
+at 850 expect NEGOTIATE
+at 860 service ok
+at 870 expect AUTH
+at 880 fault auth-reject
+at 890 expect STOCK
+at 900 key 0
+at 910 expect STOCK
+
+# Fault injection: probe error leaves WAIT, then return to OEM.
+at 1000 button
+at 1010 fault probe-error
+at 1020 key 47
+at 1030 expect WAIT
+at 1040 return
+at 1050 expect STOCK
+at 1060 key 0
+at 1070 expect STOCK
+
+# Fault injection: disconnect while CarPlay is active.
+at 1100 button
+at 1110 packet probe 4a464131000000308006000100001200
+at 1120 packet desc 1201000200000040ac05a812000100000001
+at 1130 packet probe 4a4650310000003001
+at 1140 key 48
+at 1150 expect NEGOTIATE
+at 1160 service ok
+at 1170 expect AUTH
+at 1180 auth ok
+at 1190 expect CARPLAY
+at 1200 fault disconnect
+at 1210 expect STOCK
+
+# Fault injection: late and unanswered ACKs do not refill PND capacity.
+at 1300 pnd-forward 7 36
+at 1310 pnd-done 7 8 36 1
+at 1320 fault ack-late 7 8
+at 1330 pnd-expect 2 8 7 0 5
+at 1340 fault ack-none 7 8
+at 1350 pnd-expect 2 8 7 0 5
+at 1360 pnd-ack 7 8 1
+at 1370 pnd-expect 2 8 8 0 6

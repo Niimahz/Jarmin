@@ -1,0 +1,215 @@
+name: Chain Gate
+
+on:
+  push:
+    branches: [main, tx-event-source]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      stock_media:
+        description: Path passed to check.sh as the stock media image (default stock.iso in latest/)
+        required: false
+        default: ''
+      firmware_zip:
+        description: Path passed to check.sh as the newer CPU0 firmware ZIP (default firmware.zip)
+        required: false
+        default: ''
+      fail_on_budget:
+        description: Treat time budget overruns as failures
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  chain-gate:
+    name: Chain gate (${{ matrix.cpu0 }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu0: ['50.00.07', '50.01.01']
+    env:
+      JR_CPU0: ${{ matrix.cpu0 }}
+      # Set the repository or environment variable JR_BUDGET_FAIL=1 (or dispatch
+      # with fail_on_budget) to turn stage time budget overruns into failures.
+      JR_BUDGET_FAIL: ${{ github.event_name == 'workflow_dispatch' && inputs.fail_on_budget && '1' || vars.JR_BUDGET_FAIL }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install toolchains and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-sh-elf gcc-arm-none-eabi
+          python -m pip install --upgrade pip
+          python -m pip install unicorn pyelftools capstone
+      - name: Build radio, PND and ARM targets
+        working-directory: latest
+        run: |
+          sh build_radio.sh
+          sh build_pnd407.sh
+          sh build.sh
+          sh build_arm_replay.sh
+      - name: Run chain check
+        working-directory: latest
+        env:
+          STOCK_MEDIA: ${{ inputs.stock_media || vars.JR_STOCK_MEDIA }}
+          FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
+        run: |
+          sh check.sh "${STOCK_MEDIA:-stock.iso}" "${FIRMWARE_ZIP:-firmware.zip}"
+      - name: Publish JUnit results
+        if: always()
+        working-directory: latest
+        run: python -B test/junit_github_report.py chain-junit.xml
+      - name: Upload chain reports and JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-reports-${{ matrix.cpu0 }}
+          path: |
+            latest/chain-report.html
+            latest/chain-junit.xml
+            latest/chain-reports.zip
+            latest/chain-*.json
+            latest/chain-package-*.json
+            latest/chain-package-*.html
+            latest/chain-package-*.md
+            latest/*-validation.json
+            latest/*-divergence.json
+            latest/*-coverage.json
+            latest/budget-config-test.json
+            latest/report-schema-check.json
+          if-no-files-found: warn
+
+  publish-html:
+    name: Publish chain HTML report
+    runs-on: ubuntu-latest
+    needs: chain-gate
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Download chain report artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chain-reports-*
+          path: downloaded
+      - name: Prepare HTML site
+        run: |
+          mkdir -p site
+          found=0
+          for directory in downloaded/chain-reports-*; do
+            [ -d "$directory" ] || continue
+            name=$(basename "$directory")
+            cpu=${name#chain-reports-}
+            if [ -f "$directory/chain-report.html" ]; then
+              cp "$directory/chain-report.html" "site/chain-report-$cpu.html"
+              cp "$directory/chain-report.html" site/index.html
+              found=1
+            fi
+            if [ -f "$directory/chain-package-trend.html" ]; then
+              cp "$directory/chain-package-trend.html" \
+                "site/chain-package-trend-$cpu.html"
+            fi
+          done
+          if [ "$found" -ne 1 ]; then
+            echo "No chain-report.html was produced" >&2
+            exit 1
+          fi
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Write HTML report links
+        run: |
+          url="${{ steps.deployment.outputs.page_url }}"
+          {
+            echo "### Chain HTML Report"
+            echo ""
+            for file in site/*.html; do
+              name=$(basename "$file")
+              echo "- [$name](${url}${name})"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  arm-divergence:
+    name: ARM replay divergence gate (${{ matrix.cpu0 }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu0: ['50.00.07', '50.01.01']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install toolchain and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+          python -m pip install --upgrade pip
+          python -m pip install unicorn pyelftools capstone
+      - name: Build host reports and ARM replay binary
+        working-directory: latest
+        run: |
+          sh test-host.sh
+          sh build_arm_replay.sh
+      - name: Run ARM replay and divergence comparison
+        working-directory: latest
+        env:
+          STOCK_MEDIA: ${{ inputs.stock_media || vars.JR_STOCK_MEDIA }}
+          FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
+        run: |
+          python -B test/replay_all_arm.py "${STOCK_MEDIA:-stock.iso}" "${FIRMWARE_ZIP:-firmware.zip}" "chain-arm-aggregate-${{ matrix.cpu0 }}.json" --release "${{ matrix.cpu0 }}"
+      - name: Publish ARM divergence report
+        if: always()
+        working-directory: latest
+        run: python -B test/arm_divergence_gate.py "chain-arm-aggregate-${{ matrix.cpu0 }}.json"
+      - name: Verify reproducer timelines
+        if: always()
+        working-directory: latest
+        run: |
+          python -B test/reproducer_verify.py "chain-arm-aggregate-${{ matrix.cpu0 }}.json" --report "reproducer-verification-${{ matrix.cpu0 }}.json"
+      - name: Upload ARM replay reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm-divergence-reports-${{ matrix.cpu0 }}
+          path: |
+            latest/chain-arm-aggregate-${{ matrix.cpu0 }}.json
+            latest/reproducer-verification-${{ matrix.cpu0 }}.json
+            latest/*-comparison.json
+            latest/*-divergence.json
+            latest/*-repro.json
+            latest/*-repro.timeline
+            latest/chain-replay.json
+            latest/chain-recorded-replay.json
+            latest/coverage-scenario-replay.json
+          if-no-files-found: warn

@@ -1,5 +1,6 @@
 #include "early_usb.h"
 #include "radio_io_wire.h"
+#include <string.h>
 
 /* Called before class selection, serialized with disconnect and replacement.
  * On replacement the OEM provider drains the old lease before releasing its
@@ -66,6 +67,18 @@ void jr_usb_button_pressed(struct jr_manual_usb *mode)
     if (mode && !mode->attachment) mode->armed=1;
 }
 
+void jr_front_reset(struct jr_manual_usb *mode)
+{
+    if (!mode) return;
+    uint32_t serial=mode->sender.source.state.serial;
+    memset(mode,0,sizeof *mode);
+    if (serial) {
+        mode->sender.source.state.serial =
+            serial==UINT32_MAX ? 1 : serial+1;
+    }
+    mode->route=JR_FRONT_STOCK;
+}
+
 int jr_manual_front_changed(struct jr_manual_usb *mode,uint32_t key,
                             jr_probe_exchange probe,jr_front_ep0_read read_ep0,
                             jr_event_send send,void *ctx)
@@ -79,6 +92,8 @@ int jr_manual_front_changed(struct jr_manual_usb *mode,uint32_t key,
         mode->armed=0;
         mode->attachment=0;
         mode->returning=0;
+        mode->route=JR_FRONT_STOCK;
+        mode->waiting=0;
     }
     if (!key) return JR_FRONT_STOCK;
     if (mode->attachment!=key) {
@@ -119,6 +134,59 @@ int jr_manual_return_stock(struct jr_manual_usb *mode, uint32_t key,
     return JR_FRONT_STOCK;
 }
 
+static int ready_front(const struct jr_manual_usb *mode, uint32_t key)
+{
+    return mode->armed && mode->sender.source.keys[1]==key &&
+        mode->sender.source.state.generation[1] &&
+        mode->sender.acknowledged==mode->sender.source.state.serial;
+}
+
+int jr_front_service_result(struct jr_manual_usb *mode, uint32_t key, int result,
+                            jr_oem_step drain, jr_oem_step resume, void *ctx)
+{
+    if (!mode || !key || mode->attachment!=key) return JR_FRONT_WAIT;
+    if (result) {
+        int rc=jr_manual_return_stock(mode,key,drain,resume,ctx);
+        if (rc==JR_FRONT_STOCK) mode->waiting=0;
+        return rc;
+    }
+    if (mode->returning) return JR_FRONT_WAIT;
+    if (mode->route==JR_FRONT_AUTH) return JR_FRONT_AUTH;
+    if (mode->route==JR_FRONT_CARPLAY) return JR_FRONT_CARPLAY;
+    if (mode->route!=JR_FRONT_NEGOTIATE || !ready_front(mode,key))
+        return mode->route==JR_FRONT_STOCK ? JR_FRONT_STOCK : JR_FRONT_WAIT;
+    mode->route=JR_FRONT_AUTH;
+    mode->waiting=0;
+    mode->reason=JR_FRONT_REASON_NONE;
+    return JR_FRONT_AUTH;
+}
+
+int jr_front_auth_result(struct jr_manual_usb *mode, uint32_t key, int result,
+                         jr_oem_step drain, jr_oem_step resume, void *ctx)
+{
+    if (!mode || !key || mode->attachment!=key) return JR_FRONT_WAIT;
+    if (result) {
+        int rc=jr_manual_return_stock(mode,key,drain,resume,ctx);
+        if (rc==JR_FRONT_STOCK) mode->waiting=0;
+        return rc;
+    }
+    if (mode->returning) return JR_FRONT_WAIT;
+    if (mode->route==JR_FRONT_CARPLAY) return JR_FRONT_CARPLAY;
+    if (mode->route!=JR_FRONT_AUTH || !ready_front(mode,key))
+        return mode->route==JR_FRONT_STOCK ? JR_FRONT_STOCK : JR_FRONT_WAIT;
+    mode->route=JR_FRONT_CARPLAY;
+    mode->waiting=0;
+    mode->reason=JR_FRONT_REASON_NONE;
+    return JR_FRONT_CARPLAY;
+}
+
+const char *jr_front_reason_name(const struct jr_manual_usb *mode)
+{
+    if (!mode || mode->reason==JR_FRONT_REASON_NONE) return "none";
+    if (mode->reason==JR_FRONT_REASON_AUTH_TIMEOUT) return "auth-timeout";
+    return "unknown";
+}
+
 
 int jr_front_service(struct jr_manual_usb *mode, uint32_t key, uint32_t now,
                      uint32_t timeout, const struct jr_front_ops *ops, void *ctx)
@@ -127,12 +195,15 @@ int jr_front_service(struct jr_manual_usb *mode, uint32_t key, uint32_t now,
     if (!key || mode->attachment!=key) mode->waiting=0;
     if (key && key==mode->attachment && (mode->returning ||
         (mode->waiting && now-mode->wait_start>=timeout))) {
+        if (!mode->returning && mode->route==JR_FRONT_AUTH)
+            mode->reason=JR_FRONT_REASON_AUTH_TIMEOUT;
         int result=jr_manual_return_stock(mode,key,ops->drain,ops->resume,ctx);
         if (result==JR_FRONT_STOCK) mode->waiting=0;
         return result;
     }
     int result=jr_manual_front_changed(mode,key,ops->probe,ops->read,ops->send,ctx);
-    if (result==JR_FRONT_WAIT && key && mode->attachment==key) {
+    if ((result==JR_FRONT_WAIT || result==JR_FRONT_AUTH) &&
+        key && mode->attachment==key) {
         if (!mode->waiting) mode->wait_start=now;
         mode->waiting=1;
     } else {

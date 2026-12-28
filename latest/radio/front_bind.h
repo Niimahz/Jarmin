@@ -11,6 +11,10 @@ int jr_bind_front(const struct jr_manual_usb *,uint32_t,
  * Generation is cleared before release, even on failure. Retry release with
  * the pinned provider before reusing storage. Restore a held role first. */
 int jr_retire_front(struct jr_lease *);
+/* Recovery entry after a radio restart or sudden front loss. Best-effort
+ * retires the old lease (even if provider release fails), zeroes its local
+ * storage and resets front selection to STOCK/rear camera. */
+int jr_front_recover(struct jr_manual_usb *, struct jr_lease *);
 struct jr_channels { uint8_t tx,irq,rx; uint16_t irq_packet; };
 int jr_channel_profile(const uint8_t *,size_t,struct jr_channels *);
 #endif

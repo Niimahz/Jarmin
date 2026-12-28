@@ -1,0 +1,122 @@
+diff --git a/radio/pnd_session.c b/radio/pnd_session.c
+--- a/radio/pnd_session.c
++++ b/radio/pnd_session.c
+@@ -1,9 +1,9 @@
+ #include "pnd_session.h"
+ #include "radio_io_wire.h"
+ #include "oem_irq.h"
+-enum { IRQ_IN=6, WAITING=1, READY=2, CLOSED=3, PHONE_OUT=4, PND_OUT=5 };
++enum { IRQ_IN=6, WAITING=1, READY=2, CLOSED=3, PHONE_OUT=4, PND_OUT=5, PND_ACKED=7 };
+ static int stop(struct jr_pnd_session *s){
+  if(s)s->state=CLOSED;
+  return -1;
+ }
+ void jr_pnd_stop(struct jr_pnd_session *s){(void)stop(s);}
+@@ -50,7 +50,8 @@
+ int jr_pnd_take_write(struct jr_pnd_session *s,uint32_t gen,uint8_t *dst,size_t cap,
+                        const uint8_t *w,size_t len){
+  /* A receipt consumes no phone write and cannot advance the TX sequence. */
+- if(s&&gen==s->generation&&w&&len==36&&w[20]==JR_RX_ACK)
++ if(s&&w&&len==36&&w[20]==JR_RX_ACK&&gen!=s->generation)return -1;
++ if(s&&w&&len==36&&w[20]==JR_RX_ACK)
+   return jr_pnd_credit(s,w,len)<0?-1:0;
+  if(!s||s->state!=READY||gen!=s->generation||s->tx==UINT32_MAX||
+     !w||!dst||len<=36||len>36+JR_CHUNK||len-36>cap)return stop(s);
+@@ -71,8 +72,9 @@
+ }
+ 
+ int jr_pnd_forward_done(struct jr_pnd_session *s,uint32_t gen,uint32_t seq,size_t bytes,int drained){
+- if(!s||s->state!=PND_OUT||gen!=s->generation||seq!=s->sequence||
++ if(!s||(s->state!=PND_OUT&&s->state!=PND_ACKED)||gen!=s->generation||seq!=s->sequence||
+     drained!=1||bytes!=s->pending)return stop(s);
++ if(s->state==PND_ACKED)s->consumed=seq;
+  s->pending=0;s->state=READY;
+  return 0;
+ }
+@@ -103,13 +105,20 @@
+ /* Dedicated lab control record. Never forward it to the phone endpoint. */
+ int jr_pnd_credit(struct jr_pnd_session *s,const uint8_t *w,size_t n){
+- if(!s||!w||n!=36||s->state!=READY||!s->generation||
++ if(!s||!w||n!=36||!s->generation||
++    (s->state!=READY&&s->state!=PHONE_OUT&&s->state!=PND_OUT&&s->state!=PND_ACKED)||
+     w[0]!=20||w[1]||w[2]||w[3]||w[4]+256u*w[5]!=JR_PND_TEST_ID||
+     w[6]||w[7]||w[8]!=24||w[9]||w[10]||w[11]||
+     jr_get(w+16)!=0x4a494f31||w[20]!=JR_RX_ACK||w[21]!=1||w[22]||w[23]||
+     jr_get(w+24)!=s->generation||jr_get(w+28)||jr_get(w+32))return -1;
+  uint32_t done=jr_get(w+12);
+  if(!done||done>s->sequence||done<s->consumed)return -1;
+  if(done==s->consumed)return 0;
++ /* An early receipt cannot prove local completion or release a buffer.
++  * Keep the same ABI. Only the current sequence can be provisional. */
++ if(done==s->sequence){
++  if(s->state==PND_ACKED)return 0;
++  if(s->state==PND_OUT){s->state=PND_ACKED;return 1;}
++ }
+  s->consumed=done;
+  return 1;
+ }
+diff --git a/test-host.sh b/test-host.sh
+--- a/test-host.sh
++++ b/test-host.sh
+@@ -31,1 +31,3 @@
+ "$build/claim"
++cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c test/ack_pending.c -o "$build/ack_pending"
++"$build/ack_pending"
+diff --git a/test/ack_pending.c b/test/ack_pending.c
+new file mode 100644
+--- /dev/null
++++ b/test/ack_pending.c
+@@ -0,0 +1,53 @@
++#include "pnd_session.h"
++#include "radio_io_wire.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++static int receipt(struct jr_pnd_session *s,uint32_t gen,uint32_t seq){
++ uint8_t w[36]={20,0,0,0,0x52,0x4a,0,0,24},dst=77;
++ jr_put(w+12,seq);jr_put(w+16,0x4a494f31);
++ w[20]=JR_RX_ACK;w[21]=1;jr_put(w+24,gen);
++ int rc=jr_pnd_take_write(s,gen,&dst,1,w,sizeof w);
++ assert(dst==77);
++ return rc;
++}
++static int send_read(struct jr_pnd_session *s){
++ uint8_t msg[20]={'J','I','O','1',JR_READ,1,129},wire[36];
++ jr_put(msg+8,7);
++ return jr_pnd_forward(s,7,wire,sizeof wire,msg,sizeof msg);
++}
++int main(void){
++ /* Fixture immediately after successful confirmation. */
++ struct jr_pnd_session s={.generation=7,.state=2};
++ for(unsigned i=1;i<=JR_RX_DEPTH;i++){
++  assert(send_read(&s)==36);
++  assert(!jr_pnd_forward_done(&s,7,i,36,1));
++ }
++ assert(!send_read(&s));
++ assert(!receipt(&s,7,2));
++ assert(send_read(&s)==36);
++ struct jr_pnd_session before=s;
++ assert(receipt(&s,6,5)<0 && !memcmp(&before,&s,sizeof s));
++ assert(receipt(&s,7,8)<0 && !memcmp(&before,&s,sizeof s));
++ assert(!receipt(&s,7,5) && s.consumed==5);
++ assert(!receipt(&s,7,7) && s.consumed==5);
++ assert(!receipt(&s,7,7) && s.pending==36);
++ struct jr_pnd_session bad=s;
++ assert(jr_pnd_forward_done(&bad,7,7,35,1)<0 && bad.consumed==5);
++ assert(receipt(&bad,7,7)<0 && send_read(&bad)<0);
++ bad=s;
++ jr_pnd_stop(&bad);
++ assert(jr_pnd_forward_done(&bad,7,7,36,1)<0 && bad.consumed==5);
++ bad=s;
++ assert(jr_pnd_forward_done(&bad,7,7,36,0)<0 && bad.consumed==5);
++ assert(!jr_pnd_forward_done(&s,7,7,36,1) && s.consumed==7);
++ assert(send_read(&s)==36 && !jr_pnd_forward_done(&s,7,8,36,1));
++ uint8_t w[37]={20,0,0,0,0x52,0x4a,0,0,25},dst=0;
++ jr_put(w+12,1);jr_put(w+16,0x4a494f31);
++ w[20]=JR_WRITE;w[21]=1;w[22]=2;jr_put(w+24,7);jr_put(w+32,1);w[36]=42;
++ assert(jr_pnd_take_write(&s,7,&dst,1,w,sizeof w)==1 && dst==42);
++ assert(!receipt(&s,7,8) && s.consumed==8 && s.pending==1 && s.tx==1);
++ assert(!jr_pnd_written(&s,7,1,1,1));
++ puts("PASS: full window, overlapping ACK, duplicate, future, short, stop, drain, phone TX");
++}

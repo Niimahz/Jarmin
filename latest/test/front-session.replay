@@ -1,0 +1,65 @@
+# Recorded front USB session replay fixture (text recording v1).
+# Each packet line holds raw recorded bytes from the front connector.
+#
+# Commands:
+#  button                       arm the manual front path
+#  packet probe <hex>           recorded response to a probe exchange
+#  packet desc <hex>            recorded EP0 device descriptor
+#  key <n>                      pinned front attachment key (0 = detach)
+#  service ok|fail              reported service/application result
+#  auth ok|fail                 reported iPhone authentication result
+#  return                       return front control to the OEM path
+#  expect WAIT|STOCK|NEGOTIATE|AUTH|CARPLAY
+
+# Non-Apple device stays on the stock front, then detaches.
+button
+packet probe 4a4641310000002b8006000100001200
+packet desc 120100020000004034127856000100000001
+packet probe 4a4650310000002b00
+key 43
+expect STOCK
+key 0
+expect STOCK
+
+# Apple phone negotiates, waits at the authentication gate with stock output,
+# becomes CarPlay only after successful auth, then returns to OEM and detaches.
+button
+packet probe 4a4641310000002c8006000100001200
+packet desc 1201000200000040ac05a812000100000001
+packet probe 4a4650310000002c01
+key 44
+expect NEGOTIATE
+service ok
+expect AUTH
+auth ok
+expect CARPLAY
+return
+expect STOCK
+key 0
+expect STOCK
+
+# Authentication failure at the gate returns to OEM without CarPlay.
+button
+packet probe 4a4641310000002d8006000100001200
+packet desc 1201000200000040ac05a812000100000001
+packet probe 4a4650310000002d01
+key 45
+expect NEGOTIATE
+service ok
+expect AUTH
+auth fail
+expect STOCK
+key 0
+expect STOCK
+
+# iPhone disconnect while authentication is pending returns to OEM.
+button
+packet probe 4a4641310000002e8006000100001200
+packet desc 1201000200000040ac05a812000100000001
+packet probe 4a4650310000002e01
+key 46
+expect NEGOTIATE
+service ok
+expect AUTH
+key 0
+expect STOCK

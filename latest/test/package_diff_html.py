@@ -1,0 +1,207 @@
+"""Build a standalone HTML page from a chain package comparison report."""
+import html
+import json
+import sys
+from pathlib import Path
+import html_table_filter
+
+
+def esc(value):
+    if value is None:
+        return ''
+    return html.escape(str(value))
+
+
+def fmt_value(value):
+    if value is None:
+        return 'null'
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False)
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    return str(value)
+
+
+def render_table(headers, rows):
+    lines = ['<table><thead><tr>']
+    for header in headers:
+        lines.append('<th>%s</th>' % esc(header))
+    lines.append('</tr></thead><tbody>')
+    for row in rows:
+        lines.append('<tr>')
+        for value in row:
+            lines.append('<td>%s</td>' % value)
+        lines.append('</tr>')
+    lines.append('</tbody></table>')
+    return lines
+
+
+def build_html(report, source_path):
+    first = report.get('first', {})
+    second = report.get('second', {})
+    added = report.get('added', [])
+    removed = report.get('removed', [])
+    changed = report.get('changed', [])
+    summary_differences = report.get('summary_differences', {})
+    warnings = report.get('warnings', [])
+    signatures = report.get('signatures', {})
+    status_class = 'pass' if report.get('valid') else 'fail'
+    status_text = 'VALID' if report.get('valid') else 'INVALID'
+    lines = [
+        '<!doctype html>',
+        '<html lang="en"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<title>Package Comparison Report</title>',
+        '<style>',
+        'body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;'
+        'margin:24px;color:#17202a;background:#f7f9fb}',
+        'h1{font-size:1.6rem;margin:0 0 12px}',
+        'h2{font-size:1.15rem;margin:26px 0 8px;border-bottom:1px solid #d5dbe2;'
+        'padding-bottom:4px}',
+        '.pass{background:#1e7e34;color:#fff;padding:2px 6px;border-radius:3px;'
+        'font-weight:600}',
+        '.fail{background:#b02a37;color:#fff;padding:2px 6px;border-radius:3px;'
+        'font-weight:600}',
+        'table{border-collapse:collapse;width:100%;background:#fff;'
+        'font-size:.88rem;margin:8px 0 18px}',
+        'th,td{border:1px solid #d5dbe2;padding:5px 7px;text-align:left;'
+        'vertical-align:top;word-break:break-word}',
+        'th{background:#eef2f6}',
+        'code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;'
+        'font-size:.84rem}',
+        html_table_filter.STYLE,
+        '</style></head><body>',
+        '<h1>Package Comparison Report</h1>',
+        html_table_filter.TOOLBAR,
+        '<p><span class="%s">%s</span> &nbsp; '
+        'has_differences=%s &nbsp; compatible=%s</p>' %
+        (status_class, status_text, esc(report.get('has_differences')),
+         esc(report.get('compatible'))),
+        '<table><tbody>',
+        '<tr><th>First package</th><td>%s</td></tr>' %
+        esc(first.get('package', '')),
+        '<tr><th>Second package</th><td>%s</td></tr>' %
+        esc(second.get('package', '')),
+        '<tr><th>Comparison report</th><td>%s</td></tr>' %
+        esc(source_path),
+        '<tr><th>First signature</th><td>%s</td></tr>' %
+        esc((signatures.get('first') or {}).get('status', '')),
+        '<tr><th>Second signature</th><td>%s</td></tr>' %
+        esc((signatures.get('second') or {}).get('status', '')),
+        '<tr><th>Unchanged files</th><td>%s</td></tr>' %
+        esc(report.get('unchanged_files', 0)),
+        '</tbody></table>',
+        '<h2>Added Files (%d)</h2>' % len(added),
+    ]
+    if not added:
+        lines.append('<p>No files were added.</p>')
+    else:
+        rows = []
+        for item in added:
+            rows.append([esc(item.get('path', '')),
+                         esc(item.get('size', '')),
+                         '<code>%s</code>' % esc(item.get('sha256', ''))])
+        lines.extend(render_table(['Path', 'Size', 'SHA-256'], rows))
+    lines.append('<h2>Removed Files (%d)</h2>' % len(removed))
+    if not removed:
+        lines.append('<p>No files were removed.</p>')
+    else:
+        rows = []
+        for item in removed:
+            rows.append([esc(item.get('path', '')),
+                         esc(item.get('size', '')),
+                         '<code>%s</code>' % esc(item.get('sha256', ''))])
+        lines.extend(render_table(['Path', 'Size', 'SHA-256'], rows))
+    lines.append('<h2>Changed Files (%d)</h2>' % len(changed))
+    if not changed:
+        lines.append('<p>No files changed.</p>')
+    else:
+        rows = []
+        for item in changed:
+            first_value = item.get('first') or {}
+            second_value = item.get('second') or {}
+            rows.append([
+                esc(item.get('path', '')),
+                esc(', '.join(str(x) for x in item.get('fields', []))),
+                esc(first_value.get('size', '')),
+                '<code>%s</code>' % esc(first_value.get('sha256', '')),
+                esc(second_value.get('size', '')),
+                '<code>%s</code>' % esc(second_value.get('sha256', '')),
+            ])
+        lines.extend(render_table(
+            ['Path', 'Changed fields', 'First size', 'First SHA-256',
+             'Second size', 'Second SHA-256'], rows))
+    for category in ('coverage', 'divergence', 'validation'):
+        title = category.capitalize()
+        entries = summary_differences.get(category, {})
+        lines.append('<h2>%s Summary Differences</h2>' % title)
+        if not entries:
+            lines.append('<p>No %s report differences.</p>' %
+                         esc(category))
+            continue
+        rows = []
+        for report_path, entry in sorted(entries.items()):
+            differences = entry.get('differences') or {}
+            if not differences:
+                rows.append([esc(report_path), '<em>none</em>',
+                             '<em>none</em>', ''])
+                continue
+            for field, values in sorted(differences.items()):
+                if isinstance(values, dict):
+                    first_text = fmt_value(values.get('first'))
+                    second_text = fmt_value(values.get('second'))
+                else:
+                    first_text = fmt_value(values)
+                    second_text = ''
+                rows.append([
+                    esc(report_path), esc(field),
+                    '<code>%s</code>' % esc(first_text),
+                    '<code>%s</code>' % esc(second_text),
+                ])
+        lines.extend(render_table(
+            ['Report', 'Field', 'First value', 'Second value'], rows))
+    if warnings:
+        lines.append('<h2>Warnings (%d)</h2>' % len(warnings))
+        rows = [[esc(json.dumps(item, sort_keys=True))]
+                for item in warnings]
+        lines.extend(render_table(['Warning'], rows))
+    lines.append(html_table_filter.SCRIPT)
+    lines.append('</body></html>')
+    return '\n'.join(lines) + '\n'
+
+
+def main(argv):
+    report_path = Path('chain-package-diff.json')
+    output_path = Path('chain-package-diff.html')
+    positionals = []
+    index = 1
+    while index < len(argv):
+        if argv[index] == '--output' and index + 1 < len(argv):
+            output_path = Path(argv[index + 1])
+            index += 2
+        else:
+            positionals.append(argv[index])
+            index += 1
+    if positionals:
+        report_path = Path(positionals[0])
+    if len(positionals) > 1:
+        output_path = Path(positionals[1])
+    try:
+        report = json.loads(report_path.read_text())
+    except (OSError, ValueError) as error:
+        print('cannot read comparison report %s: %s' %
+              (report_path, error), file=sys.stderr)
+        return 2
+    if not isinstance(report, dict):
+        print('comparison report is not an object', file=sys.stderr)
+        return 2
+    output_path.write_text(build_html(report, report_path))
+    print('PASS package comparison HTML: added=%d removed=%d changed=%d '
+          'output=%s' %
+          (len(report.get('added', [])), len(report.get('removed', [])),
+           len(report.get('changed', [])), output_path))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv))

@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
+rm -f coverage-scenario.timeline coverage-scenario-replay.json coverage-scenario.json coverage-scenario-validation.json budget-config-test.json
 cc -std=c11 -Wall -Wextra -Werror -Iusb usb/dual_role.c usb/radio_decode.c radio/snapshot.c test/test_dual_role.c -o "$build/dual"
 cc -std=c11 -Wall -Wextra -Werror -Iusb usb/radio_io.c usb/r8_role.c usb/ep0_descriptor.c radio/radio_io_dispatch.c test/radio_io_test.c -o "$build/io"
 cc -std=c11 -Wall -Wextra -Werror -Iusb -c usb/radio_receive.c -o "$build/receive.o"
@@ -29,4 +30,48 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb test/assembly.c radio/assembly.c usb/gar
 "$build/assembly"
 cc -std=c11 -Wall -Wextra -Werror -pthread -Iusb radio/pnd_manager.c radio/pnd_claim.c test/claim_threads.c -o "$build/claim"
 "$build/claim"
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c test/ack_pending.c -o "$build/ack_pending"
+"$build/ack_pending"
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c radio/early_usb.c radio/snapshot.c test/disconnect_pending.c -o "$build/disconnect_pending"
+"$build/disconnect_pending"
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c test/multi_generation.c -o "$build/multi_generation"
+"$build/multi_generation"
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/rear_camera.c -o "$build/rear_camera"
+"$build/rear_camera"
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/snapshot.c usb/radio_decode.c test/replay_front.c -o "$build/replay_front"
+"$build/replay_front" test/front-session.replay
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/record_front.c -o "$build/record_front"
+"$build/record_front" "$build/front-recorded.replay"
+"$build/replay_front" "$build/front-recorded.replay"
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_report.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/report_front.c -o "$build/report_front"
+"$build/report_front" front-routes.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_bind.c radio/pnd_profile.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c usb/usb_probe.c test/front_recovery.c -o "$build/front_recovery"
+"$build/front_recovery"
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_audio.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/front_audio.c -o "$build/front_audio"
+"$build/front_audio" front-audio.json
+cc -std=c11 -Wall -Wextra -Werror radio/uart_timing.c test/uart_timing.c -o "$build/uart_timing"
+"$build/uart_timing" uart-latency.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_bluetooth.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/front_bluetooth.c -o "$build/front_bluetooth"
+"$build/front_bluetooth"
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/early_usb.c radio/chain_health.c radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/chain_health.c -o "$build/chain_health"
+"$build/chain_health" chain-health.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/early_usb.c radio/chain_health.c radio/chain_recover.c radio/front_bind.c radio/pnd_profile.c radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c usb/usb_probe.c test/chain_recover.c -o "$build/chain_recover"
+"$build/chain_recover" chain-recovery.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_audio.c radio/front_audio_stream.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/front_audio_stream.c -o "$build/front_audio_stream"
+"$build/front_audio_stream" audio-stream.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c radio/pnd_timing.c test/pnd_timing.c -o "$build/pnd_timing"
+"$build/pnd_timing" pnd-timing.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/early_usb.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c test/record_chain.c -o "$build/record_chain"
+"$build/record_chain" chain-recorded.timeline
+python -B test/timeline_validation_test.py
+python -B test/budget_config_test.py
+python -B test/timeline_validate.py chain-recorded.timeline chain-recorded-validation.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/early_usb.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c test/replay_chain.c -o "$build/replay_chain"
+"$build/replay_chain" chain-recorded.timeline chain-recorded-replay.json
+"$build/replay_chain" test/chain-session.timeline chain-replay.json
+python -B test/chain_coverage.py
+python -B test/coverage_scenario.py
+python -B test/timeline_validate.py coverage-scenario.timeline coverage-scenario-validation.json
+"$build/replay_chain" coverage-scenario.timeline coverage-scenario-replay.json --generic
+python -B test/chain_coverage.py
 
