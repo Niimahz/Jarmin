@@ -1,5 +1,6 @@
 """Compare two chain report ZIP packages: validate both, diff their files by
-size and SHA-256, and compare coverage, divergence and validation summaries."""
+size and SHA-256, and compare coverage, divergence, validation and stage
+timing summaries."""
 import json
 import sys
 import zipfile
@@ -7,6 +8,10 @@ from pathlib import Path
 import chain_package
 import package_diff_html
 import package_diff_markdown
+
+TIMINGS_NAME = 'chain-timings.json'
+SLOWDOWN_PERCENT = 25.0
+SLOWDOWN_SECONDS = 0.5
 
 
 def read_documents(package_path):
@@ -189,6 +194,140 @@ def compare_files(files_a, files_b):
     return added, removed, changed, unchanged
 
 
+def number(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def timing_document(documents):
+    if TIMINGS_NAME in documents:
+        return documents[TIMINGS_NAME]
+    for path in sorted(documents):
+        if Path(path).name == TIMINGS_NAME:
+            return documents[path]
+    return None
+
+
+def timing_stages(document):
+    if not isinstance(document, dict):
+        return None
+    stages = document.get('stages')
+    if not isinstance(stages, list):
+        return None
+    result = {}
+    for item in stages:
+        if not isinstance(item, dict):
+            continue
+        name = item.get('name')
+        if not isinstance(name, str) or not name:
+            continue
+        seconds = number(item.get('duration_seconds'))
+        budget = number(item.get('budget_seconds'))
+        exceeded = item.get('budget_exceeded')
+        if not isinstance(exceeded, bool):
+            exceeded = (seconds > budget
+                        if seconds is not None and budget is not None
+                        else None)
+        status = item.get('budget_status')
+        if status not in ('ok', 'warning'):
+            status = ('warning' if exceeded else 'ok'
+                      if exceeded is not None else None)
+        source = item.get('budget_source')
+        if source not in ('file', 'default'):
+            source = None
+        result[name] = dict(
+            seconds=seconds, budget_seconds=budget, exceeded=exceeded,
+            budget_status=status, budget_source=source)
+    return result
+
+
+def compare_timings(documents_first, documents_second):
+    first_doc = timing_document(documents_first)
+    second_doc = timing_document(documents_second)
+    first_stages = timing_stages(first_doc)
+    second_stages = timing_stages(second_doc)
+    result = dict(
+        document=TIMINGS_NAME,
+        available=bool(first_stages is not None and
+                       second_stages is not None),
+        first_available=first_stages is not None,
+        second_available=second_stages is not None,
+        slowdown_percent=SLOWDOWN_PERCENT,
+        slowdown_seconds=SLOWDOWN_SECONDS,
+        stages=[], slowdowns=[], budget_losses=[], budget_exceeded=[])
+    if first_stages is None and second_stages is None:
+        return result
+    first_map = first_stages or {}
+    second_map = second_stages or {}
+    for name in sorted(set(first_map) | set(second_map)):
+        first = first_map.get(name)
+        second = second_map.get(name)
+        previous = first.get('seconds') if first else None
+        current = second.get('seconds') if second else None
+        delta = None
+        percent = None
+        if previous is not None and current is not None:
+            delta = round(current - previous, 3)
+            if previous > 0:
+                percent = round((current - previous) / previous * 100.0, 1)
+            elif current == 0:
+                percent = 0.0
+        first_budget = first.get('budget_seconds') if first else None
+        second_budget = second.get('budget_seconds') if second else None
+        first_exceeded = first.get('exceeded') if first else None
+        second_exceeded = second.get('exceeded') if second else None
+        first_status = first.get('budget_status') if first else None
+        second_status = second.get('budget_status') if second else None
+        budget_source = (second.get('budget_source') if second
+                         else (first.get('budget_source') if first else None))
+        presence = ('both' if first is not None and second is not None
+                    else 'removed' if first is not None else 'added')
+        slowdown = bool(
+            presence == 'both' and delta is not None and delta > 0 and
+            percent is not None and percent >= SLOWDOWN_PERCENT and
+            delta >= SLOWDOWN_SECONDS)
+        budget_lost = bool(first_exceeded is False and
+                           second_exceeded is True)
+        budget_exceeded = bool(second_exceeded is True)
+        if budget_lost:
+            status = 'budget-lost'
+        elif budget_exceeded:
+            status = 'budget-exceeded'
+        elif slowdown:
+            status = 'slowdown'
+        elif presence == 'removed':
+            status = 'removed'
+        elif presence == 'added':
+            status = 'added'
+        else:
+            status = 'ok'
+        entry = dict(
+            stage=name,
+            presence=presence,
+            first_seconds=previous, second_seconds=current,
+            delta_seconds=delta, percent_change=percent,
+            first_budget_seconds=first_budget,
+            second_budget_seconds=second_budget,
+            first_budget_status=first_status,
+            second_budget_status=second_status,
+            first_budget_exceeded=first_exceeded,
+            second_budget_exceeded=second_exceeded,
+            budget_source=budget_source,
+            significant_slowdown=slowdown,
+            budget_lost=budget_lost,
+            budget_exceeded=budget_exceeded,
+            status=status)
+        result['stages'].append(entry)
+        if budget_lost:
+            result['budget_losses'].append(entry)
+        if budget_exceeded:
+            result['budget_exceeded'].append(entry)
+        if slowdown:
+            result['slowdowns'].append(entry)
+    return result
+
+
 def main(argv):
     key_path = None
     trust_path = None
@@ -239,6 +378,8 @@ def main(argv):
                                     'divergence'),
         validation=compare_category(documents_first, documents_second,
                                     'validation'))
+    timing_comparison = compare_timings(
+        documents_first, documents_second)
     summary_changed = any(
         bool(entry['differences'])
         for category in summary_differences.values()
@@ -280,6 +421,7 @@ def main(argv):
         changed=changed,
         unchanged_files=unchanged,
         summary_differences=summary_differences,
+        timing_comparison=timing_comparison,
         has_differences=bool(has_file_changes or summary_changed),
         physical=False)
     output_path.write_text(json.dumps(report, indent=2))

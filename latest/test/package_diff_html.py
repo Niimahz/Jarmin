@@ -22,6 +22,62 @@ def fmt_value(value):
     return str(value)
 
 
+def fmt_seconds(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return '%.3f' % float(value)
+    return '-'
+
+
+def fmt_delta(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return '%+.3f' % float(value)
+    return '-'
+
+
+def fmt_percent(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return '%+.1f%%' % float(value)
+    return '-'
+
+
+def timing_budget_text(entry):
+    first = entry.get('first_budget_seconds')
+    second = entry.get('second_budget_seconds')
+    first_text = fmt_seconds(first)
+    second_text = fmt_seconds(second)
+    if first_text != '-' and second_text != '-' and first_text != second_text:
+        return '%s &rarr; %s' % (first_text, second_text)
+    if second_text != '-':
+        return second_text
+    return first_text
+
+
+def timing_status_text(entry):
+    first = entry.get('first_budget_status')
+    second = entry.get('second_budget_status')
+    if first and second and first != second:
+        return '%s &rarr; %s' % (esc(first), esc(second))
+    if second:
+        return esc(second)
+    if first:
+        return esc(first)
+    return '-'
+
+
+def timing_result_html(entry):
+    if entry.get('budget_lost'):
+        return '<span class="warn">WARNING: BUDGET LOST</span>'
+    if entry.get('budget_exceeded'):
+        return '<span class="warn">WARNING: OVER BUDGET</span>'
+    if entry.get('significant_slowdown'):
+        return '<span class="warn">WARNING: SLOWDOWN</span>'
+    if entry.get('presence') == 'removed':
+        return 'removed'
+    if entry.get('presence') == 'added':
+        return 'added'
+    return '<span class="pass">OK</span>'
+
+
 def render_table(headers, rows):
     lines = ['<table><thead><tr>']
     for header in headers:
@@ -62,6 +118,8 @@ def build_html(report, source_path):
         'font-weight:600}',
         '.fail{background:#b02a37;color:#fff;padding:2px 6px;border-radius:3px;'
         'font-weight:600}',
+        '.warn{background:#8a6d00;color:#fff;padding:2px 6px;border-radius:3px;'
+        'font-weight:700}',
         'table{border-collapse:collapse;width:100%;background:#fff;'
         'font-size:.88rem;margin:8px 0 18px}',
         'th,td{border:1px solid #d5dbe2;padding:5px 7px;text-align:left;'
@@ -131,6 +189,46 @@ def build_html(report, source_path):
         lines.extend(render_table(
             ['Path', 'Changed fields', 'First size', 'First SHA-256',
              'Second size', 'Second SHA-256'], rows))
+    timing = report.get('timing_comparison')
+    lines.append('<h2>Timing Comparison</h2>')
+    timing_stages = (timing.get('stages')
+                     if isinstance(timing, dict) else None)
+    if not isinstance(timing_stages, list) or not timing_stages:
+        lines.append('<p>No chain-timings.json stage timings were found in '
+                     'the packages.</p>')
+    else:
+        if isinstance(timing, dict) and not timing.get('available'):
+            lines.append('<p><span class="warn">WARNING: chain-timings.json '
+                         'is missing from one of the packages; comparison is '
+                         'partial.</span></p>')
+        regressions = [
+            entry for entry in timing_stages
+            if isinstance(entry, dict) and (
+                entry.get('budget_lost') or entry.get('budget_exceeded') or
+                entry.get('significant_slowdown'))]
+        if regressions:
+            lines.append('<p><span class="warn">%d timing warning(s):</span> '
+                         '%s</p>' % (
+                             len(regressions),
+                             esc(', '.join(str(entry.get('stage') or 'stage')
+                                           for entry in regressions))))
+        rows = []
+        for entry in timing_stages:
+            if not isinstance(entry, dict):
+                continue
+            rows.append([
+                esc(entry.get('stage', '')),
+                esc(fmt_seconds(entry.get('first_seconds'))),
+                esc(fmt_seconds(entry.get('second_seconds'))),
+                esc(fmt_delta(entry.get('delta_seconds'))),
+                esc(fmt_percent(entry.get('percent_change'))),
+                timing_budget_text(entry),
+                timing_status_text(entry),
+                timing_result_html(entry),
+            ])
+        lines.extend(render_table(
+            ['Stage', 'Previous (s)', 'Current (s)', 'Delta (s)',
+             'Change (%)', 'Budget (s)', 'Budget status', 'Result'], rows))
     for category in ('coverage', 'divergence', 'validation'):
         title = category.capitalize()
         entries = summary_differences.get(category, {})

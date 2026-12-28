@@ -84,6 +84,85 @@ def coverage_decreases(diff_report):
     return result
 
 
+def fmt_seconds(value):
+    item = number(value)
+    if item is None:
+        return '-'
+    return '%.3f' % float(item)
+
+
+def fmt_delta(value):
+    item = number(value)
+    if item is None:
+        return '-'
+    return '%+.3f' % float(item)
+
+
+def fmt_percent(value):
+    item = number(value)
+    if item is None:
+        return '-'
+    return '%+.1f%%' % float(item)
+
+
+def timing_regressions(diff_report):
+    result = []
+    if not isinstance(diff_report, dict):
+        return result
+    timing = diff_report.get('timing_comparison')
+    if not isinstance(timing, dict):
+        return result
+    stages = timing.get('stages')
+    if not isinstance(stages, list):
+        return result
+    for entry in stages:
+        if not isinstance(entry, dict):
+            continue
+        stage = str(entry.get('stage') or 'stage')
+        previous = number(entry.get('first_seconds'))
+        current = number(entry.get('second_seconds'))
+        delta = number(entry.get('delta_seconds'))
+        percent = number(entry.get('percent_change'))
+        budget = number(entry.get('second_budget_seconds'))
+        first_budget = number(entry.get('first_budget_seconds'))
+        messages = []
+        if entry.get('budget_lost'):
+            kind = 'timing-budget-loss'
+            messages.append(
+                'lost its time budget (%s -> %s, budget %s)' % (
+                    fmt_seconds(previous), fmt_seconds(current),
+                    fmt_seconds(budget)))
+        elif entry.get('budget_exceeded'):
+            kind = 'timing-budget-exceeded'
+            messages.append(
+                'exceeds its time budget (%s > %s)' % (
+                    fmt_seconds(current), fmt_seconds(budget)))
+        else:
+            kind = 'timing-slowdown'
+        if entry.get('significant_slowdown'):
+            messages.append(
+                'slowed down by %s (%s): %s -> %s' % (
+                    fmt_seconds(delta), fmt_percent(percent),
+                    fmt_seconds(previous), fmt_seconds(current)))
+        if not messages:
+            continue
+        issue = '; '.join(messages)
+        result.append(dict(
+            kind=kind,
+            stage=stage,
+            previous_seconds=previous,
+            current_seconds=current,
+            delta_seconds=delta,
+            percent_change=percent,
+            budget_seconds=budget,
+            previous_budget_seconds=first_budget,
+            budget_status=entry.get('second_budget_status'),
+            previous_budget_status=entry.get('first_budget_status'),
+            issue=issue,
+            reason='stage %s: %s' % (stage, issue)))
+    return result
+
+
 def previous_signature_only_failure(diff_report):
     if not isinstance(diff_report, dict):
         return None
@@ -168,6 +247,28 @@ def build_summary(ci_report, diff_report):
                     md_escape(change.get('previous')),
                     md_escape(change.get('current'))))
         lines.append('')
+    timing_rows = ci_report.get('timing_regressions') or []
+    if timing_rows:
+        lines.extend([
+            '### Timing regressions (%d)' % len(timing_rows),
+            '',
+            '| Stage | Previous (s) | Current (s) | Delta (s) | Change | '
+            'Budget (s) | Budget status | Issue |',
+            '| --- | --- | --- | --- | --- | --- | --- | --- |'])
+        for item in timing_rows:
+            status = item.get('budget_status')
+            if item.get('kind') == 'timing-budget-loss':
+                status = 'budget lost'
+            lines.append('| %s | %s | %s | %s | %s | %s | %s | %s |' % (
+                md_escape(item.get('stage', '')),
+                md_escape(fmt_seconds(item.get('previous_seconds'))),
+                md_escape(fmt_seconds(item.get('current_seconds'))),
+                md_escape(fmt_delta(item.get('delta_seconds'))),
+                md_escape(fmt_percent(item.get('percent_change'))),
+                md_escape(fmt_seconds(item.get('budget_seconds'))),
+                md_escape(status if status is not None else '-'),
+                md_escape(item.get('issue') or item.get('reason', ''))))
+        lines.append('')
     if ci_report['errors']:
         lines.extend(['### Errors', ''])
         for item in ci_report['errors']:
@@ -175,17 +276,20 @@ def build_summary(ci_report, diff_report):
                 md_escape(item.get('kind', 'error')),
                 md_escape(item.get('reason', ''))))
         lines.append('')
-    if ci_report['warnings']:
+    other_warnings = [
+        item for item in ci_report['warnings']
+        if not str(item.get('kind', '')).startswith('timing-')]
+    if other_warnings:
         lines.extend(['### Warnings', ''])
-        for item in ci_report['warnings']:
+        for item in other_warnings:
             lines.append('- **%s**: %s' % (
                 md_escape(item.get('kind', 'warning')),
                 md_escape(item.get('reason', ''))))
         lines.append('')
     if ci_report['valid'] and not ci_report['removed_files'] and \
-            not ci_report['coverage_decreases']:
-        lines.append('Package files and coverage summaries did not regress '
-                     'against the previous successful run.')
+            not ci_report['coverage_decreases'] and not timing_rows:
+        lines.append('Package files, coverage summaries and stage timings '
+                     'did not regress against the previous successful run.')
     return '\n'.join(lines)
 
 
@@ -258,6 +362,7 @@ def main(argv):
                 warnings.append(item)
     removed_files = []
     decreases = []
+    timing_issues = timing_regressions(diff_report)
     if isinstance(diff_report, dict):
         removed_files = [
             dict(path=item.get('path', ''), size=item.get('size'),
@@ -265,6 +370,8 @@ def main(argv):
             for item in diff_report.get('removed', []) or []
             if isinstance(item, dict)]
         decreases = coverage_decreases(diff_report)
+    for item in timing_issues:
+        warnings.append(item)
     for item in removed_files:
         errors.append(dict(
             kind='removed-file', path=item.get('path'),
@@ -312,6 +419,7 @@ def main(argv):
         unchanged_files=(diff_report or {}).get('unchanged_files', 0),
         removed_files=removed_files,
         coverage_decreases=decreases,
+        timing_regressions=timing_issues,
         errors=errors,
         warnings=warnings,
         valid=not errors,
@@ -330,11 +438,13 @@ def main(argv):
             print('::warning title=Package compare::cannot write step '
                   'summary: %s' % escape_command(error))
     print('%s package CI comparison: previous=%s added=%d removed=%d '
-          'changed=%d coverage_decreases=%d report=%s' % (
+          'changed=%d coverage_decreases=%d timing_regressions=%d '
+          'report=%s' % (
               'PASS' if ci_report['valid'] else 'FAIL',
               'available' if previous_available else 'none',
               ci_report['added'], ci_report['removed_count'],
-              ci_report['changed'], len(decreases), report_path))
+              ci_report['changed'], len(decreases), len(timing_issues),
+              report_path))
     return 0 if ci_report['valid'] else 1
 
 
