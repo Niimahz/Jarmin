@@ -1,6 +1,10 @@
 name: Chain Gate
 
 on:
+  schedule:
+    # Run the full chain gate and ARM divergence checks weekly on the default
+    # (main) branch; failures use the same annotations and artifacts as CI runs.
+    - cron: '30 3 * * 1'
   push:
     branches: [main, tx-event-source]
   pull_request:
@@ -21,11 +25,106 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  package-key:
+    name: Prepare package signing key
+    runs-on: ubuntu-latest
+    outputs:
+      key_id: ${{ steps.key.outputs.key_id }}
+      key_source: ${{ steps.key.outputs.source }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Restore generated package signing key
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-keys/package-key.bin
+          key: jarmin-package-signing-key-v1
+      - name: Select package signing key
+        id: key
+        env:
+          PACKAGE_KEY_SECRET: ${{ secrets.JR_PACKAGE_KEY }}
+        run: |
+          mkdir -p .ci-keys
+          if [ -n "$PACKAGE_KEY_SECRET" ]; then
+            printf '%s' "$PACKAGE_KEY_SECRET" > .ci-keys/package-key.bin
+            source=secret
+          elif [ -s .ci-keys/package-key.bin ]; then
+            source=cache
+          else
+            python3 -c "import os; open('.ci-keys/package-key.bin','wb').write(os.urandom(32))"
+            source=generated
+          fi
+          chmod 600 .ci-keys/package-key.bin
+          key_id=$(python3 -c "import hashlib; print(hashlib.sha256(open('.ci-keys/package-key.bin','rb').read()).hexdigest())")
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "key_id=$key_id" >> "$GITHUB_OUTPUT"
+          {
+            echo "## CI Package Signing Key"
+            echo ""
+            echo "- Algorithm: hmac-sha256"
+            echo "- Key id (public): \`$key_id\`"
+            echo "- Key source: $source"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Package signing key: source=$source key_id=$key_id"
+      - name: Save generated package signing key
+        if: steps.key.outputs.source == 'generated'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-keys/package-key.bin
+          key: jarmin-package-signing-key-v1
+      - name: Write public key id artifact
+        run: |
+          mkdir -p signing-key
+          python3 -c "import json, sys; open('signing-key/chain-package-signing-key.json', 'w').write(json.dumps({'format':'chain-package-signing-key-v1','algorithm':'hmac-sha256','key_id':sys.argv[1],'source':sys.argv[2]}, indent=2)+'\n')" "${{ steps.key.outputs.key_id }}" "${{ steps.key.outputs.source }}"
+      - name: Upload public key id
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-signing-key
+          path: signing-key/chain-package-signing-key.json
+          if-no-files-found: error
+
+  host-tests:
+    name: Host compile and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run host tests
+        working-directory: latest
+        run: sh test-host.sh
+      - name: Upload host test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-test-reports
+          path: |
+            latest/front-routes.json
+            latest/front-audio.json
+            latest/uart-latency.json
+            latest/chain-health.json
+            latest/chain-recovery.json
+            latest/audio-stream.json
+            latest/pnd-timing.json
+            latest/chain-recorded.timeline
+            latest/chain-recorded-replay.json
+            latest/chain-replay.json
+            latest/coverage-scenario.timeline
+            latest/coverage-scenario-replay.json
+            latest/coverage-scenario.json
+            latest/coverage-scenario-validation.json
+            latest/budget-config-test.json
+            latest/*-validation.json
+          if-no-files-found: warn
+
   chain-gate:
     name: Chain gate (${{ matrix.cpu0 }})
     runs-on: ubuntu-latest
+    needs: package-key
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -39,6 +138,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Fetch private build inputs
+        working-directory: latest
+        env:
+          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
+          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
+          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
+          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
+        run: python3 -B test/private_inputs.py
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -57,6 +164,39 @@ jobs:
           sh build_pnd407.sh
           sh build.sh
           sh build_arm_replay.sh
+      - name: Restore generated package signing key
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-keys/package-key.bin
+          key: jarmin-package-signing-key-v1
+      - name: Prepare package signature keys
+        env:
+          PACKAGE_KEY_SECRET: ${{ secrets.JR_PACKAGE_KEY }}
+          PACKAGE_TRUST_SECRET: ${{ secrets.JR_PACKAGE_TRUST_STORE }}
+        run: |
+          mkdir -p .ci-keys
+          if [ -n "$PACKAGE_KEY_SECRET" ]; then
+            printf '%s' "$PACKAGE_KEY_SECRET" > .ci-keys/package-key.bin
+            key_source=secret
+          elif [ -s .ci-keys/package-key.bin ]; then
+            key_source=cache
+          else
+            python -c "import os; open('.ci-keys/package-key.bin','wb').write(os.urandom(32))"
+            key_source=generated
+          fi
+          chmod 600 .ci-keys/package-key.bin
+          key_id=$(python -c "import hashlib; print(hashlib.sha256(open('.ci-keys/package-key.bin','rb').read()).hexdigest())")
+          echo "JR_PACKAGE_KEY=$GITHUB_WORKSPACE/.ci-keys/package-key.bin" >> "$GITHUB_ENV"
+          echo "JR_PACKAGE_KEY_SOURCE=$key_source" >> "$GITHUB_ENV"
+          echo "JR_PACKAGE_KEY_ID=$key_id" >> "$GITHUB_ENV"
+          echo "Using package signing key: source=$key_source key_id=$key_id"
+          if [ -n "$PACKAGE_TRUST_SECRET" ]; then
+            printf '%s' "$PACKAGE_TRUST_SECRET" > "$RUNNER_TEMP/jr-package-trust.json"
+            echo "JR_PACKAGE_TRUST=$RUNNER_TEMP/jr-package-trust.json" >> "$GITHUB_ENV"
+          elif [ ! -f latest/package-trusted-keys.json ]; then
+            python -c "import json, sys; open('.ci-keys/package-trusted-keys.json', 'w').write(json.dumps({'format':'chain-trusted-keys-v1','keys':[{'key_id':sys.argv[1],'name':'ci-package-key','source':'github-actions:'+sys.argv[2]}],'physical':False}, indent=2)+'\n')" "$key_id" "$key_source"
+            echo "JR_PACKAGE_TRUST=$GITHUB_WORKSPACE/.ci-keys/package-trusted-keys.json" >> "$GITHUB_ENV"
+          fi
       - name: Run chain check
         working-directory: latest
         env:
@@ -68,6 +208,55 @@ jobs:
         if: always()
         working-directory: latest
         run: python -B test/junit_github_report.py chain-junit.xml
+      - name: Verify package signature
+        if: always()
+        working-directory: latest
+        run: python -B test/package_signature_ci.py chain-reports.zip --report chain-package-signature-ci.json
+      - name: Find previous successful report package
+        id: previous
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/chain-gate.yml/runs"
+          pick='[.workflow_runs[] | select((.id|tostring) != $run)] | sort_by(.created_at) | reverse | .[0].id // empty'
+          run_id=""
+          if [ -n "${GITHUB_REF_NAME:-}" ]; then
+            run_id=$(curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -G --data-urlencode "status=success" \
+              --data-urlencode "per_page=30" \
+              --data-urlencode "branch=$GITHUB_REF_NAME" \
+              "$api" | jq -r --arg run "$GITHUB_RUN_ID" "$pick" || true)
+          fi
+          if [ -z "$run_id" ]; then
+            run_id=$(curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -G --data-urlencode "status=success" \
+              --data-urlencode "per_page=30" \
+              "$api" | jq -r --arg run "$GITHUB_RUN_ID" "$pick" || true)
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "Previous successful run: ${run_id:-none}"
+      - name: Download previous report package
+        if: always() && steps.previous.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: chain-reports-${{ matrix.cpu0 }}
+          run-id: ${{ steps.previous.outputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: previous
+      - name: Compare report package with previous run
+        if: always()
+        working-directory: latest
+        env:
+          PREVIOUS_RUN_ID: ${{ steps.previous.outputs.run_id }}
+        run: |
+          python -B test/package_compare_ci.py chain-reports.zip ../previous/chain-reports.zip --output chain-package-ci-diff.json --report chain-package-ci-summary.json --previous-run "$PREVIOUS_RUN_ID"
       - name: Upload chain reports and JUnit
         if: always()
         uses: actions/upload-artifact@v4
@@ -86,6 +275,11 @@ jobs:
             latest/*-coverage.json
             latest/budget-config-test.json
             latest/report-schema-check.json
+            latest/chain-package-signature-ci.json
+            latest/chain-package-ci-diff.json
+            latest/chain-package-ci-diff.html
+            latest/chain-package-ci-diff.md
+            latest/chain-package-ci-summary.json
           if-no-files-found: warn
 
   publish-html:
@@ -94,6 +288,7 @@ jobs:
     needs: chain-gate
     if: github.event_name != 'pull_request'
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
@@ -165,6 +360,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Fetch private build inputs
+        working-directory: latest
+        env:
+          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
+          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
+          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
+          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
+        run: python3 -B test/private_inputs.py
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -213,3 +416,86 @@ jobs:
             latest/chain-recorded-replay.json
             latest/coverage-scenario-replay.json
           if-no-files-found: warn
+
+  pr-comment:
+    name: PR failure summary comment
+    runs-on: ubuntu-latest
+    needs: [package-key, chain-gate, arm-divergence]
+    if: always() && github.event_name == 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download chain report artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chain-reports-*
+          path: pr-reports
+      - name: Download ARM divergence artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: arm-divergence-reports-*
+          path: pr-arm-reports
+      - name: Publish or clear PR summary comment
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          KEY_RESULT: ${{ needs.package-key.result }}
+          CHAIN_RESULT: ${{ needs.chain-gate.result }}
+          ARM_RESULT: ${{ needs.arm-divergence.result }}
+        run: |
+          python3 -B latest/test/pr_comment_ci.py \
+            --reports pr-reports \
+            --arm-reports pr-arm-reports \
+            --key-result "$KEY_RESULT" \
+            --chain-result "$CHAIN_RESULT" \
+            --arm-result "$ARM_RESULT"
+
+  schedule-issue:
+    name: Scheduled failure issue
+    runs-on: ubuntu-latest
+    needs: [package-key, chain-gate, arm-divergence]
+    if: always() && github.event_name == 'schedule'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download chain report artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chain-reports-*
+          path: schedule-reports
+      - name: Download ARM divergence artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: arm-divergence-reports-*
+          path: schedule-arm-reports
+      - name: Publish or close scheduled failure issue
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEY_RESULT: ${{ needs.package-key.result }}
+          CHAIN_RESULT: ${{ needs.chain-gate.result }}
+          ARM_RESULT: ${{ needs.arm-divergence.result }}
+        run: |
+          python3 -B latest/test/schedule_issue_ci.py \
+            --reports schedule-reports \
+            --arm-reports schedule-arm-reports \
+            --key-result "$KEY_RESULT" \
+            --chain-result "$CHAIN_RESULT" \
+            --arm-result "$ARM_RESULT"

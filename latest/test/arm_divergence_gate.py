@@ -89,6 +89,11 @@ def collect_failures(report):
                   divergence is not None or cells_verified is False)
         if not failed:
             continue
+        if (run.get('scenario') == 'coverage-scenario' and
+                divergence is None and
+                result.get('all_match') is not False and
+                cells_verified is False):
+            continue
         timeline, repro_report, replay_result = reproducer_paths(
             run.get('divergence_report'))
         if not isinstance(divergence, dict) and run.get('divergence_report'):
@@ -111,11 +116,70 @@ def collect_failures(report):
     return failures
 
 
-def build_summary(report, failures):
+def collect_cell_checks(report):
+    checks = []
+    runs = report.get('runs') if isinstance(report, dict) else []
+    if not isinstance(runs, list):
+        runs = []
+    coverage_runs = [run for run in runs
+                     if isinstance(run, dict) and
+                     run.get('scenario') == 'coverage-scenario']
+    if runs and not coverage_runs:
+        checks.append(dict(
+            release='', cell='', host_covered=False, arm_covered=False,
+            matched=False, host_event=None, arm_event=None,
+            host_action='', arm_action='',
+            ok=False, reason='coverage-scenario run is missing'))
+        return checks
+    for run in coverage_runs:
+        coverage = run.get('cell_coverage')
+        if not isinstance(coverage, dict):
+            coverage = {}
+        required = coverage.get('required')
+        if not isinstance(required, list) or not required:
+            required = ['PHONE_OUT/5', 'CLOSED/0']
+        cells = coverage.get('cells')
+        if not isinstance(cells, dict):
+            cells = {}
+        for label in required:
+            cell = cells.get(label)
+            if not isinstance(cell, dict):
+                cell = {}
+            host_covered = bool(cell.get('covered_in_host'))
+            arm_covered = bool(cell.get('covered_in_arm'))
+            matched = bool(cell.get('matched'))
+            reasons = []
+            if not host_covered:
+                reasons.append('cell not covered in host report')
+            if not arm_covered:
+                reasons.append('cell not covered in ARM replay')
+            if host_covered and arm_covered and not matched:
+                reasons.append(
+                    'cell event/action mismatch between host and ARM')
+            if not reasons and run.get('cells_verified') is False:
+                reasons.append(
+                    'coverage scenario marked cells_verified=false')
+            checks.append(dict(
+                release=str(run.get('release', '')),
+                cell=str(label),
+                host_covered=host_covered,
+                arm_covered=arm_covered,
+                matched=matched,
+                host_event=cell.get('host_event'),
+                host_action=cell.get('host_action', '') or '',
+                arm_event=cell.get('arm_event'),
+                arm_action=cell.get('arm_action', '') or '',
+                ok=not reasons,
+                reason='; '.join(reasons)))
+    return checks
+
+
+def build_summary(report, failures, cells):
     summary = report.get('summary') if isinstance(report, dict) else {}
     if not isinstance(summary, dict):
         summary = {}
-    status = 'FAIL' if failures else 'PASS'
+    cell_failures = [item for item in cells if not item['ok']]
+    status = 'FAIL' if (failures or cell_failures) else 'PASS'
     lines = [
         '## ARM Replay Divergence Gate',
         '',
@@ -128,64 +192,98 @@ def build_summary(report, failures):
         '- Coverage cells verified: %s' % summary.get(
             'coverage_cells_verified'),
         '',
+        '### Coverage Scenario Cells',
+        '',
     ]
-    if not failures:
+    if not cells:
+        lines.extend(['No coverage-scenario cell data found.', ''])
+    else:
+        lines.extend([
+            '| CPU0 | Cell | Host covered | ARM covered | Matched | '
+            'Host event/action | ARM event/action | Status |',
+            '| --- | --- | --- | --- | --- | --- | --- | --- |'])
+        for item in cells:
+            host_ea = 'event=%s action=%s' % (
+                '-' if item['host_event'] is None else item['host_event'],
+                item['host_action'] or '-')
+            arm_ea = 'event=%s action=%s' % (
+                '-' if item['arm_event'] is None else item['arm_event'],
+                item['arm_action'] or '-')
+            lines.append('| %s | %s | %s | %s | %s | %s | %s | %s |' % (
+                md_escape(item['release']),
+                md_escape(item['cell']),
+                'true' if item['host_covered'] else 'false',
+                'true' if item['arm_covered'] else 'false',
+                'true' if item['matched'] else 'false',
+                md_escape(host_ea), md_escape(arm_ea),
+                'PASS' if item['ok'] else 'FAIL'))
+        lines.append('')
+        if cell_failures:
+            lines.append('**Cell coverage failures:**')
+            lines.append('')
+            for item in cell_failures:
+                lines.append('- **%s / %s**: %s' % (
+                    md_escape(item['release']) if item['release'] else '-',
+                    md_escape(item['cell']) if item['cell'] else '-',
+                    md_escape(item['reason'] or 'coverage cell failed')))
+            lines.append('')
+    if failures:
+        lines.extend([
+            '### First differences (%d)' % len(failures),
+            '',
+            '| Scenario | CPU0 | Event / Fields | ARM vs Host | Cause | '
+            'Reproducer timeline |',
+            '| --- | --- | --- | --- | --- | --- |'])
+        for failure in failures[:MAX_ITEMS]:
+            divergence = failure.get('first_divergence') or {}
+            values = divergence.get('values') or {}
+            fields = divergence.get('fields', [])
+            value_parts = []
+            if isinstance(values, dict):
+                for field in fields:
+                    value = values.get(field)
+                    if isinstance(value, dict):
+                        value_parts.append('%s: arm=%s host=%s' % (
+                            field, value.get('arm'), value.get('host')))
+            lines.append('| %s | %s | %s %s | %s | %s | %s |' % (
+                md_escape(failure['scenario']),
+                md_escape(failure['release']),
+                md_escape(divergence.get('event', '')),
+                md_escape(','.join(str(x) for x in fields)),
+                md_escape('; '.join(value_parts)),
+                md_escape(divergence.get('candidate_cause', '')),
+                md_escape(failure['reproducer_timeline'])))
+        if len(failures) > MAX_ITEMS:
+            lines.append('')
+            lines.append('_%d more failing runs are in '
+                         '`chain-arm-aggregate.json`._' % (
+                             len(failures) - MAX_ITEMS))
+        lines.extend(['', '### Reproducer details', ''])
+        for failure in failures[:MAX_ITEMS]:
+            lines.append('- **%s / %s**: %s' % (
+                md_escape(failure['scenario']),
+                md_escape(failure['release']),
+                md_escape(failure['default_text'])))
+            if failure['reproducer_timeline']:
+                lines.append('  - Reproducer timeline: `%s`' % md_escape(
+                    failure['reproducer_timeline']))
+            if failure['reproducer_report']:
+                lines.append('  - Reproducer report: `%s`' % md_escape(
+                    failure['reproducer_report']))
+            if failure['divergence_report']:
+                lines.append('  - Divergence report: `%s`' % md_escape(
+                    failure['divergence_report']))
+            replay_result = failure.get('reproducer_replay')
+            if isinstance(replay_result, dict):
+                lines.append('  - Reproducer replay: status=%s' %
+                             md_escape(replay_result.get('status', '')))
+    elif not cell_failures:
         lines.append('All ARM replay runs matched the host reports for '
                      'both CPU0 releases.')
-        return '\n'.join(lines)
-    lines.extend([
-        '### First differences (%d)' % len(failures),
-        '',
-        '| Scenario | CPU0 | Event / Fields | ARM vs Host | Cause | '
-        'Reproducer timeline |',
-        '| --- | --- | --- | --- | --- | --- |'])
-    for failure in failures[:MAX_ITEMS]:
-        divergence = failure.get('first_divergence') or {}
-        values = divergence.get('values') or {}
-        fields = divergence.get('fields', [])
-        value_parts = []
-        if isinstance(values, dict):
-            for field in fields:
-                value = values.get(field)
-                if isinstance(value, dict):
-                    value_parts.append('%s: arm=%s host=%s' % (
-                        field, value.get('arm'), value.get('host')))
-        lines.append('| %s | %s | %s %s | %s | %s | %s |' % (
-            md_escape(failure['scenario']),
-            md_escape(failure['release']),
-            md_escape(divergence.get('event', '')),
-            md_escape(','.join(str(x) for x in fields)),
-            md_escape('; '.join(value_parts)),
-            md_escape(divergence.get('candidate_cause', '')),
-            md_escape(failure['reproducer_timeline'])))
-    if len(failures) > MAX_ITEMS:
-        lines.append('')
-        lines.append('_%d more failing runs are in '
-                     '`chain-arm-aggregate.json`._' % (
-                         len(failures) - MAX_ITEMS))
-    lines.extend(['', '### Reproducer details', ''])
-    for failure in failures[:MAX_ITEMS]:
-        lines.append('- **%s / %s**: %s' % (
-            md_escape(failure['scenario']),
-            md_escape(failure['release']),
-            md_escape(failure['default_text'])))
-        if failure['reproducer_timeline']:
-            lines.append('  - Reproducer timeline: `%s`' % md_escape(
-                failure['reproducer_timeline']))
-        if failure['reproducer_report']:
-            lines.append('  - Reproducer report: `%s`' % md_escape(
-                failure['reproducer_report']))
-        if failure['divergence_report']:
-            lines.append('  - Divergence report: `%s`' % md_escape(
-                failure['divergence_report']))
-        replay_result = failure.get('reproducer_replay')
-        if isinstance(replay_result, dict):
-            lines.append('  - Reproducer replay: status=%s' % md_escape(
-                replay_result.get('status', '')))
     return '\n'.join(lines)
 
 
-def annotations(failures):
+def annotations(failures, cells):
     commands = []
     for failure in failures[:MAX_ITEMS]:
         timeline = failure.get('reproducer_timeline') or 'none'
@@ -199,6 +297,22 @@ def annotations(failures):
         commands.append(
             '::warning title=ARM divergence::%d more failing runs are '
             'listed in the job summary' % (len(failures) - MAX_ITEMS))
+    for item in cells:
+        if item['ok']:
+            continue
+        message = ('cell=%s host(covered=%s event=%s action=%s) '
+                   'arm(covered=%s event=%s action=%s) matched=%s '
+                   'reason=%s' % (
+                       item['cell'],
+                       item['host_covered'], item['host_event'],
+                       item['host_action'] or '-',
+                       item['arm_covered'], item['arm_event'],
+                       item['arm_action'] or '-',
+                       item['matched'], item['reason']))
+        commands.append('::error title=%s::%s' % (
+            escape_title('ARM coverage %s %s' % (
+                item['release'] or 'unknown', item['cell'] or 'missing')),
+            escape_command(message[:1500])))
     return commands
 
 
@@ -221,11 +335,14 @@ def main(argv):
         print(message, file=sys.stderr)
         return 1
     failures = collect_failures(report)
+    cells = collect_cell_checks(report)
+    cell_failures = [item for item in cells if not item['ok']]
     summary = report.get('summary') if isinstance(report, dict) else {}
     if not isinstance(summary, dict):
         summary = {}
-    if not failures and not (summary.get('all_passed') and
-                             summary.get('coverage_cells_verified')):
+    if not failures and not cell_failures and not (
+            summary.get('all_passed') and
+            summary.get('coverage_cells_verified')):
         failures.append(dict(
             scenario='summary', release='',
             timeline='', divergence_report='', first_divergence=None,
@@ -234,9 +351,9 @@ def main(argv):
             reproducer_timeline='', reproducer_report='',
             reproducer_replay=None, cells_verified=False,
             cell_coverage=None, status='fail'))
-    for command in annotations(failures):
+    for command in annotations(failures, cells):
         print(command)
-    markdown = build_summary(report, failures)
+    markdown = build_summary(report, failures, cells)
     print(markdown)
     if summary_path is not None:
         try:
@@ -252,7 +369,7 @@ def main(argv):
         except OSError as error:
             print('::warning title=ARM divergence::cannot write step '
                   'summary: %s' % escape_command(error))
-    return 0 if not failures else 1
+    return 0 if not failures and not cell_failures else 1
 
 
 if __name__ == '__main__':
