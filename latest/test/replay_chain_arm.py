@@ -48,7 +48,7 @@ with open('arm-replay.LAB.elf','rb') as f:
              elf.get_section_by_name('.symtab').iter_symbols() if s.name}
 span=(len(stock407.b)+4095)&~4095
 u.mem_map(STOCK_BASE,span)
-u.mem_write(STOCK_BASE,stock407.b)
+u.mem_write(STOCK_BASE,bytes(stock407.b))
 
 for name in ('ar_reset','ar_state','ar_queue_probe','ar_queue_desc',
              'ar_button','ar_key','ar_service','ar_auth','ar_return',
