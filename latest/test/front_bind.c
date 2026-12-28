@@ -82,7 +82,7 @@ int main(void){
     assert(jr_interrupt_read(&damaged,notice,16,20,&got)<0 && !got && damaged.fenced);
     assert(jr_interrupt_read(&damaged,notice,16,20,&got)<0 && calls==5);
     truncate_reply=0;
-    char buf[4]="PING";size_t n;
+    char buf[4]={'P','I','N','G'};size_t n;
     assert(!jarmin_usb_transfer(&session,0,buf,4,&n) && n==4);
     assert(!jr_proxy_ops.bulk_read(&proxy,session.ep.bulk_in,buf,4,25,&n) && n==4 && !memcmp(buf,"PONG",4));
     assert(!jarmin_usb_close(&session) && !opened && !lease.claimed);
