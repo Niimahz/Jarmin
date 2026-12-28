@@ -35,6 +35,7 @@ CHAIN_SCRIPTS = (
     'test/package_signature_ci.py',
     'test/pr_comment_ci.py',
     'test/schedule_issue_ci.py',
+    'test/run_history.py',
     'test/package_trust.py',
     'test/report_version.py',
     'test/report_tool.py',

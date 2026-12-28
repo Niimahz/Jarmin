@@ -298,7 +298,7 @@ jobs:
   publish-html:
     name: Publish chain HTML report
     runs-on: ubuntu-latest
-    needs: chain-gate
+    needs: [chain-gate, run-summary]
     # GitHub Pages environments restrict deployments to the default branch.
     if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     permissions:
@@ -313,11 +313,19 @@ jobs:
       group: pages
       cancel-in-progress: false
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
       - name: Download chain report artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: chain-reports-*
           path: downloaded
+      - name: Download run summary artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: chain-run-summary
+          path: history-current
       - name: Prepare HTML site
         run: |
           mkdir -p site
@@ -340,6 +348,15 @@ jobs:
             echo "No chain-report.html was produced" >&2
             exit 1
           fi
+      - name: Build run history page
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 -B latest/test/run_history.py history \
+            --current-summary history-current/chain-run-summary.json \
+            --limit 30 \
+            --output-json site/chain-gate-history.json \
+            --output-html site/chain-gate-history.html
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
         with:
@@ -428,6 +445,52 @@ jobs:
             latest/chain-replay.json
             latest/chain-recorded-replay.json
             latest/coverage-scenario-replay.json
+          if-no-files-found: warn
+
+  run-summary:
+    name: Record run summary
+    runs-on: ubuntu-latest
+    needs: [package-key, chain-gate, arm-divergence]
+    if: always()
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download chain report artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chain-reports-*
+          path: summary-reports
+      - name: Download ARM divergence artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: arm-divergence-reports-*
+          path: summary-arm-reports
+      - name: Write run summary JSON
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JR_RUN_BRANCH: ${{ github.head_ref || github.ref_name }}
+          KEY_RESULT: ${{ needs.package-key.result }}
+          CHAIN_RESULT: ${{ needs.chain-gate.result }}
+          ARM_RESULT: ${{ needs.arm-divergence.result }}
+        run: |
+          python3 -B latest/test/run_history.py summary \
+            --reports summary-reports \
+            --arm-reports summary-arm-reports \
+            --key-result "$KEY_RESULT" \
+            --chain-result "$CHAIN_RESULT" \
+            --arm-result "$ARM_RESULT" \
+            --output chain-run-summary.json
+      - name: Upload run summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-run-summary
+          path: chain-run-summary.json
           if-no-files-found: warn
 
   pr-comment:
