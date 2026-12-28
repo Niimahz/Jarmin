@@ -112,7 +112,7 @@ records=[]
 if __name__=='__main__':
  with tempfile.TemporaryDirectory() as tmp:
   lib=Path(tmp)/'irq.so'
-  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-shared','-fPIC','-Iusb','test/oem_irq.c','radio/front_bind.c','radio/pnd_profile.c','usb/usb_probe.c','radio/oem_irq.c','radio/radio_io_dispatch.c','usb/radio_io.c','usb/r8_role.c','usb/ep0_descriptor.c','-o',str(lib)],cwd=root,check=True)
+  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-shared','-fPIC','-Iusb','test/oem_irq.c','radio/front_bind.c','radio/early_usb.c','radio/snapshot.c','radio/pnd_profile.c','usb/usb_probe.c','radio/oem_irq.c','radio/radio_io_dispatch.c','usb/radio_io.c','usb/r8_role.c','usb/ep0_descriptor.c','-o',str(lib)],cwd=root,check=True)
   run=C.CDLL(str(lib)).exercise
   run.argtypes=[cb,C.c_int,C.POINTER(C.c_uint8)]
   for label,rom,low,high,logger in [('50.00.07',older,12,-1204,0x19926ab0),('50.01.01',newer,0,0,0x19926c18)]:

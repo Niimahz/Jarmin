@@ -20,7 +20,7 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/snapshot.c usb/r
 "$build/early"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/pnd_profile.c radio/front_bind.c radio/early_usb.c radio/snapshot.c radio/radio_io_dispatch.c usb/radio_decode.c usb/front_probe.c usb/radio_io.c usb/r8_role.c usb/ep0_descriptor.c usb/usb_probe.c usb/usb_session.c test/front_bind.c -o "$build/bind"
 "$build/bind"
-cc -std=c11 -Wall -Wextra -Werror -Iusb test/dma.c radio/oem_irq.c radio/front_bind.c radio/pnd_profile.c usb/usb_probe.c -o "$build/dma"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/dma.c radio/oem_irq.c radio/front_bind.c radio/early_usb.c radio/snapshot.c radio/pnd_profile.c usb/usb_probe.c -o "$build/dma"
 "$build/dma"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/pipe_bind.c radio/pipe_bind.c radio/oem_irq.c radio/pnd_profile.c usb/usb_probe.c -o "$build/pipe_bind"
 "$build/pipe_bind"
