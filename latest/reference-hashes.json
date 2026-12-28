@@ -1,0 +1,102 @@
+{
+  "loadmod_rhb.lst": {
+    "50.00.07": "183e869a72885015b3b1678af0496e58fcf86dec62e9c8652133fa7894e948ea",
+    "50.01.01": "183e869a72885015b3b1678af0496e58fcf86dec62e9c8652133fa7894e948ea",
+    "identical": true
+  },
+  "loadmod_rhb_apl.lst": {
+    "50.00.07": "210a6587dd4cac4a989421796d4f88c702240a125540fe85ff09454f3c428e18",
+    "50.01.01": "210a6587dd4cac4a989421796d4f88c702240a125540fe85ff09454f3c428e18",
+    "identical": true
+  },
+  "MAIN_APL_CPU0.mbi": {
+    "50.00.07": "dc8e36d5fc6e4d5d2df3d79bc455656e7bfda0158180dddd8515d7d7b4d63cbc",
+    "50.01.01": "561e1a761a45e5e0657ce058002080c0b70b49a6ebce6fae33c3249f2c6f475e",
+    "identical": false
+  },
+  "MAIN_APL_CPU1.mbi": {
+    "50.00.07": "13ef84b558184453842dd493085358fefd4c454c5c1d420e58bf1e8bf1f486e5",
+    "50.01.01": "0a9f6023059c20b1a2d09f55d0b1f0948b29fa4337f20471ecfb52f253558383",
+    "identical": false
+  },
+  "OPENING_PIC.mbi": {
+    "50.00.07": "a002e4fd98786202ec251ff97889c74416bfdb8ff58d73be9dd171505204a1b5",
+    "50.01.01": "a002e4fd98786202ec251ff97889c74416bfdb8ff58d73be9dd171505204a1b5",
+    "identical": true
+  },
+  "RESOURCE.mbi": {
+    "50.00.07": "79e61e67e11689e007f4618806ddd7f19a7852289581ab6be45b00b763421823",
+    "50.01.01": "79e61e67e11689e007f4618806ddd7f19a7852289581ab6be45b00b763421823",
+    "identical": true
+  },
+  "SLOADER.mbi": {
+    "50.00.07": "6cc7d109ce44a79dcbf4dc825424ea687c3ffbbc8377980f5ff844187c3cef35",
+    "50.01.01": "2bb532a3d147a7e465133d33eb6b47b938a9886ea934ef0d26bcfb05db959eb5",
+    "identical": false
+  },
+  "SWDL_CPU0.mbi": {
+    "50.00.07": "d7ca091fc7b0c08fde0a65a0aa520b22d24cf4c834bb3167a74f6e8f675826a1",
+    "50.01.01": "d7ca091fc7b0c08fde0a65a0aa520b22d24cf4c834bb3167a74f6e8f675826a1",
+    "identical": true
+  },
+  "SWDL_CPU0_APL.mbi": {
+    "50.00.07": "cb72d648552e9bcb4c4075b9d738e155fa8c5e01d5ccd9e4e66531b0f5c8adba",
+    "50.01.01": "cb72d648552e9bcb4c4075b9d738e155fa8c5e01d5ccd9e4e66531b0f5c8adba",
+    "identical": true
+  },
+  "SWDL_CPU0_HDD.mbi": {
+    "50.00.07": "f0da03bd586eae7d0d9368557d2f61dcaecf9b861439ffd44fecc5c46a76c77f",
+    "50.01.01": "f0da03bd586eae7d0d9368557d2f61dcaecf9b861439ffd44fecc5c46a76c77f",
+    "identical": true
+  },
+  "SWDL_CPU1.mbi": {
+    "50.00.07": "8d502de0c51b2778f409e34ee7166401c92a0b46ec61868d8ed970c81506f46d",
+    "50.01.01": "8d502de0c51b2778f409e34ee7166401c92a0b46ec61868d8ed970c81506f46d",
+    "identical": true
+  },
+  "SWDL_CPU1_APL.mbi": {
+    "50.00.07": "84418b6a7481cc555563ce30ba6d43a2400cb712f2159102eca547bf48904c15",
+    "50.01.01": "84418b6a7481cc555563ce30ba6d43a2400cb712f2159102eca547bf48904c15",
+    "identical": true
+  },
+  "SWDL_CPU1_HDD.mbi": {
+    "50.00.07": "d35ce54dd70a604d4fb6d8a8f9588933d5db9185a486dc8ac0b5278d624d351e",
+    "50.01.01": "d35ce54dd70a604d4fb6d8a8f9588933d5db9185a486dc8ac0b5278d624d351e",
+    "identical": true
+  },
+  "SWDL_RHB.lst": {
+    "50.00.07": "5e10516f0a745463a4e71b6f89a72d8c847811797d80770ef1de3abffe46d31f",
+    "50.01.01": "5e10516f0a745463a4e71b6f89a72d8c847811797d80770ef1de3abffe46d31f",
+    "identical": true
+  },
+  "SWDL_RHB_APL.lst": {
+    "50.00.07": "53f2669ce6047865741a1861dcae03333bc28600a0dca62b9db0fc4c36b3ec4a",
+    "50.01.01": "53f2669ce6047865741a1861dcae03333bc28600a0dca62b9db0fc4c36b3ec4a",
+    "identical": true
+  },
+  "SWDL_RHB_HDD.lst": {
+    "50.00.07": "5e10516f0a745463a4e71b6f89a72d8c847811797d80770ef1de3abffe46d31f",
+    "50.01.01": "5e10516f0a745463a4e71b6f89a72d8c847811797d80770ef1de3abffe46d31f",
+    "identical": true
+  },
+  "Garmin/gupdate.gcd": {
+    "50.00.07": "8856e26cac8eab5d1966b223a44c6a78fc62737b1336e3281e43ece384d880b5",
+    "50.01.01": "2498d8ebf920ed90ba020d49fab142ed22be9c5bdb1ee44982a9b74bb2c221e1",
+    "identical": false,
+    "HWID_and_version": [
+      [
+        1420,
+        407
+      ],
+      [
+        1420,
+        511
+      ]
+    ]
+  },
+  "loadimg.lst": {
+    "50.00.07": "5e255356e1fc4aa0d137134f6719df1bc3608e27aed0a7da65aabb9fd0aff21e",
+    "50.01.01": "3497d86aaa846f7d04a9c74d3812ddfea5400c8e078ccc226b46e8a187b7e06a",
+    "identical": false
+  }
+}
