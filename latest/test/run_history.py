@@ -10,7 +10,7 @@ import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 import html_table_filter
 import pr_comment_ci
 
@@ -174,6 +174,20 @@ def build_summary(reports_root, arm_root, results):
         physical=False)
 
 
+class SameHostAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Drop the GitHub Authorization header when an artifact download
+    redirects to storage; the signed storage URL rejects extra auth headers."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_request = super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+        if new_request is None:
+            return None
+        if (urlparse(req.full_url).netloc != urlparse(newurl).netloc):
+            new_request.remove_header('Authorization')
+        return new_request
+
+
 def download_bytes(url, token):
     headers = {
         'Authorization': 'Bearer %s' % token,
@@ -182,8 +196,9 @@ def download_bytes(url, token):
         'User-Agent': 'jarmin-chain-gate',
     }
     request = urllib.request.Request(url, headers=headers)
+    opener = urllib.request.build_opener(SameHostAuthRedirect())
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with opener.open(request, timeout=60) as response:
             return response.read()
     except urllib.error.HTTPError as error:
         raise RuntimeError(
