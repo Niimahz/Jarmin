@@ -108,7 +108,11 @@ test_inbox()
 cases=[];replies=[]
 with tempfile.TemporaryDirectory() as tmp:
  so=Path(tmp)/'chain.so'
- subprocess.run(['cc','-DJR_RADIO_SERVER','-std=c11','-Wall','-Wextra','-Werror','-Iusb','-shared','-fPIC','test/chain.c','usb/packet_link.c','usb/usb_probe.c','usb/ep0_descriptor.c','usb/r8_role.c','usb/radio_decode.c',*map(str,Path('radio').glob('*.c')),'-o',str(so)],check=True)
+ # radio/pnd_receiver.c targets the 32-bit ARM ABI and is built by
+ # build_pnd407.sh; the host shared library only needs the portable sources.
+ radio_sources=[str(p) for p in sorted(Path('radio').glob('*.c'))
+                if p.name!='pnd_receiver.c']
+ subprocess.run(['cc','-DJR_RADIO_SERVER','-std=c11','-Wall','-Wextra','-Werror','-Iusb','-shared','-fPIC','test/chain.c','usb/packet_link.c','usb/usb_probe.c','usb/ep0_descriptor.c','usb/r8_role.c','usb/radio_decode.c',*radio_sources,'-o',str(so)],check=True)
  lib=C.CDLL(str(so))
  from pipe_vm import Pipes,derive
  class Result(C.Structure):
