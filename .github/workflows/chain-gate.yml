@@ -151,9 +151,21 @@ jobs:
       - name: Build radio, PND and ARM replay targets
         working-directory: latest
         run: |
-          sh build_radio.sh
-          sh build_pnd407.sh
-          sh build_arm_replay.sh
+          set +e
+          for script in build_radio.sh build_pnd407.sh build_arm_replay.sh; do
+            log="${script}.log"
+            sh "$script" > "$log" 2>&1
+            status=$?
+            cat "$log"
+            if [ "$status" -ne 0 ]; then
+              while IFS= read -r line; do
+                line=${line//'%'/'%25'}
+                line=${line//$'\r'/'%0D'}
+                echo "::error title=${script}::${line}"
+              done < <(tail -n 20 "$log")
+              exit "$status"
+            fi
+          done
       - name: Fetch private build inputs
         working-directory: latest
         env:
