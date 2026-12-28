@@ -1,6 +1,6 @@
 #include "../radio/early_usb.h"
 #include "../radio/pnd_session.h"
-#include "../radio/radio_io_wire.h"
+#include "../usb/radio_io_wire.h"
 #include <assert.h>
 #include <stdarg.h>
 #include <stdint.h>
