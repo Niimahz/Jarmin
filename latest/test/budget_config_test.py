@@ -3,6 +3,7 @@ invalid entries and unknown stages warn, missing or malformed files fall back
 to defaults, and the budget source and warnings are recorded in timings."""
 import json
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
