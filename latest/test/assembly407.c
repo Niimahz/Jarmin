@@ -600,6 +600,7 @@ static int backup_open_write(void *ctx, const char *path)
 {
     assert(ctx == &f && path && !strcmp(path, "settings.bak"));
     f.backup_open_write_calls++;
+    record(&f, 9);
     if (f.backup_open_write_fail) return 0;
     f.backup_length = 0;
     f.backup_present = 0;
@@ -676,6 +677,7 @@ static void thermal_shutdown(void *ctx)
 {
     assert(ctx == &f);
     f.thermal_shutdown_calls++;
+    record(&f, 10);
 }
 
 static int backlight(void *ctx, unsigned level)
@@ -2123,6 +2125,165 @@ static void test_thermal_safe_shutdown(void)
     assert(jr_assembly407_thermal_fault(NULL) == 0);
 }
 
+static void setup_thermal_backup_ops(void)
+{
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "settings.bak";
+    ops.thermal_read = thermal_read;
+    ops.thermal_time_ms = thermal_time_ms;
+    ops.thermal_shutdown = thermal_shutdown;
+    ops.thermal_warning_mc = 40000;
+    ops.thermal_critical_mc = 70000;
+    ops.thermal_hysteresis_mc = 5000;
+    ops.thermal_confirm_samples = 2;
+    ops.thermal_interval_ms = 0;
+}
+
+static void test_thermal_auto_backup(void)
+{
+    reset_env();
+    setup_thermal_backup_ops();
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.backup_enabled && a.thermal_enabled);
+    assert(jr_assembly407_set_audio_output(&a, 350, 1) == 1);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    f.thermal_temp = 70000;
+    f.thermal_now = 100;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    f.thermal_now = 200;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_CRITICAL);
+    assert(f.thermal_shutdown_calls == 1 && a.thermal.shutdowns == 1);
+    assert(f.backup_open_write_calls == 1 && f.backup_write_calls == 1 &&
+           f.backup_close_write_calls == 1 && f.backup_present &&
+           f.backup_length == JR_SETTINGS407_BLOB_SIZE);
+    assert(f.order_count >= 2 &&
+           f.order[f.order_count - 2] == 9 &&
+           f.order[f.order_count - 1] == 10);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM &&
+           f.rear == 1 && bt_is(1, 1, 3) && f.display_restore_calls == 1);
+    uint8_t expected[JR_SETTINGS407_BLOB_SIZE];
+    assert(jr_settings407_export(&a.settings, expected, sizeof expected) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(!memcmp(f.backup_data, expected, sizeof expected));
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK);
+
+    f.thermal_now = 300;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_CRITICAL);
+    assert(f.thermal_shutdown_calls == 1 && f.backup_open_write_calls == 1 &&
+           f.backup_write_calls == 1 && f.backup_close_write_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Write failure still restores OEM and emits the safe-shutdown signal. */
+    reset_env();
+    setup_thermal_backup_ops();
+    f.backup_write_fail = 1;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    f.thermal_temp = 70000;
+    f.thermal_now = 100;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    f.thermal_now = 200;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_CRITICAL);
+    assert(f.thermal_shutdown_calls == 1 && a.thermal.shutdowns == 1);
+    assert(f.backup_open_write_calls == 1 && f.backup_write_calls == 1 &&
+           f.backup_close_write_calls == 1 && !f.backup_present);
+    assert(f.order_count >= 2 &&
+           f.order[f.order_count - 2] == 9 &&
+           f.order[f.order_count - 1] == 10);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM &&
+           f.rear == 1 && bt_is(1, 1, 3) && f.display_restore_calls == 1);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_ERR_FILE &&
+           !strcmp(jr_assembly407_backup_message(&a), "usb-file-error"));
+    f.thermal_now = 300;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(f.thermal_shutdown_calls == 1 && f.backup_open_write_calls == 1 &&
+           f.backup_write_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing path: no backup write while shutdown and OEM restore continue. */
+    reset_env();
+    setup_thermal_backup_ops();
+    ops.backup_path = NULL;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.backup_enabled && a.thermal_enabled);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    f.thermal_temp = 70000;
+    f.thermal_now = 100;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    f.thermal_now = 200;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(f.thermal_shutdown_calls == 1 && a.thermal.shutdowns == 1);
+    assert(f.backup_open_write_calls == 0 && f.backup_write_calls == 0 &&
+           f.backup_close_write_calls == 0 && !f.backup_present);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM && f.rear == 1 &&
+           bt_is(1, 1, 3) && f.display_restore_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing backup callbacks: path alone causes no write either. */
+    reset_env();
+    setup_thermal_backup_ops();
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.backup_enabled && a.thermal_enabled);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    f.thermal_temp = 70000;
+    f.thermal_now = 100;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    f.thermal_now = 200;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(f.thermal_shutdown_calls == 1 && a.thermal.shutdowns == 1);
+    assert(f.backup_open_write_calls == 0 && f.backup_write_calls == 0 &&
+           f.backup_close_write_calls == 0 && !f.backup_present);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM && f.rear == 1 &&
+           bt_is(1, 1, 3) && f.display_restore_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void test_usb_guard_recovery(void)
 {
     reset_env();
@@ -3203,6 +3364,7 @@ int main(void)
     test_touch_calibration_screen();
     test_usb_settings_backup_restore();
     test_thermal_safe_shutdown();
+    test_thermal_auto_backup();
     test_usb_guard_recovery();
     test_usb_guard_clean_detach();
     test_mic_processing_wiring();

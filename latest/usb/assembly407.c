@@ -563,6 +563,13 @@ static int thermal_critical(void *ctx)
     if (!a || !a->active || !a->ops) return 0;
     jr_media407_mute_output(&a->media);
     end_carplay_session(a);
+    if (!a->shutdown_backup_done && a->backup_enabled &&
+        a->settings_enabled && a->ops->backup_path &&
+        a->ops->backup_path[0]) {
+        a->shutdown_backup_done = 1;
+        (void)jr_backup407_write(&a->backup, &a->settings,
+                                 a->ops->backup_path);
+    }
     return 1;
 }
 

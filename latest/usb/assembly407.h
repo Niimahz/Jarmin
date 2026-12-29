@@ -138,6 +138,8 @@ struct jr_assembly407_ops {
     int (*backup_open_read)(void *, const char *path, size_t *size);
     int (*backup_read)(void *, uint8_t *buffer, size_t cap, size_t *length);
     void (*backup_close_read)(void *);
+    /* Optional path for automatic settings backup before thermal shutdown. */
+    const char *backup_path;
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -162,6 +164,7 @@ struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
     int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
+    int shutdown_backup_done;
     unsigned usb_phone_address, usb_phone_config;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
