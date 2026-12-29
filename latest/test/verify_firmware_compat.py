@@ -172,7 +172,10 @@ def elf_summary(path):
                     elif bind in ('STB_GLOBAL', 'STB_WEAK'):
                         if sym.name not in defined:
                             defined.append(sym.name)
-            result['defined_symbols'] = sorted(defined)
+            selected = sorted(name for name in defined
+                              if name.startswith(('j407_', 'rhb_', 'jr_',
+                                                  'jarmin_', '__getreent')))
+            result['selected_defined_symbols'] = selected
             result['undefined_symbols'] = sorted(undefined)
             result['defined_count'] = len(defined)
             result['undefined_count'] = len(undefined)
@@ -294,7 +297,7 @@ def main(argv):
         'integrated_provider': elf_summary(provider_path),
     }
     print('COMPAT_JSON_BEGIN')
-    print(json.dumps(result, indent=2, sort_keys=True))
+    print(json.dumps(result, indent=1, sort_keys=True))
     print('COMPAT_JSON_END')
     return 0
 
