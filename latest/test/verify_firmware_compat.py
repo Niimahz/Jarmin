@@ -118,25 +118,37 @@ CPU0_ADDRESSES = [
 ]
 
 
-def thumb_check(image, addr):
+def decode_one(code, addr, arch, mode):
+    try:
+        from capstone import Cs
+        md = Cs(arch, mode)
+        ins = next(md.disasm(code, addr, count=1), None)
+        return (ins.mnemonic + ' ' + ins.op_str).strip() if ins else ''
+    except ImportError:
+        return 'capstone unavailable'
+
+
+def thumb_check(image, addr, image511):
     offset = addr - GARMIN_BASE
-    if offset < 0 or offset + 4 > len(image):
+    if offset < 0 or offset + 16 > len(image):
         return {'in_image': False}
-    code = image[offset:offset + 4]
+    code = image[offset:offset + 16]
     result = {
         'in_image': True,
-        'nonzero': any(code),
-        'bytes': code.hex(),
+        'bytes': code[:4].hex(),
     }
     try:
-        from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
-        md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
-        ins = next(md.disasm(code, addr, count=1), None)
-        result['thumb'] = bool(ins)
-        result['insn'] = (ins.mnemonic + ' ' + ins.op_str).strip() if ins else ''
+        from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
+        result['thumb'] = decode_one(code[:4], addr, CS_ARCH_ARM,
+                                     CS_MODE_THUMB)
+        result['arm'] = decode_one(code[:4], addr, CS_ARCH_ARM, CS_MODE_ARM)
     except ImportError:
-        result['thumb'] = None
-        result['insn'] = 'capstone unavailable'
+        result['thumb'] = 'capstone unavailable'
+        result['arm'] = 'capstone unavailable'
+    result['in_511_image'] = (0 <= offset + 16 <= len(image511))
+    if result['in_511_image']:
+        result['same_bytes_511'] = image511[offset:offset + 16] == code
+    result['snippet_in_511'] = image511.find(code)
     return result
 
 
@@ -238,7 +250,7 @@ def main(argv):
         functions.append({
             'address': text,
             'role': role,
-            'garmin407': thumb_check(garmin407, addr),
+            'garmin407': thumb_check(garmin407, addr, garmin511),
             'literal_count_407': literal_count(garmin407, addr, '<'),
             'literal_count_511': literal_count(garmin511, addr, '<'),
         })
@@ -315,10 +327,12 @@ def main(argv):
         inp['garmin511_magic_0ed1a247_count']))
     for row in functions:
         g = row['garmin407']
-        print('FUNC %s in_image=%s thumb=%s lit407=%d lit511=%d bytes=%s insn=%r role=%r' % (
-            row['address'], g.get('in_image'), g.get('thumb'),
+        print('FUNC %s in_image=%s in511=%s same511=%s snippet511=%s lit407=%d lit511=%d bytes=%s thumb=%r arm=%r role=%r' % (
+            row['address'], g.get('in_image'), g.get('in_511_image'),
+            g.get('same_bytes_511'), g.get('snippet_in_511'),
             row['literal_count_407'], row['literal_count_511'],
-            g.get('bytes', ''), g.get('insn', ''), row['role']))
+            g.get('bytes', ''), g.get('thumb', ''), g.get('arm', ''),
+            row['role']))
     for row in data:
         print('DATA %s in_image=%s lit407=%d lit511=%d role=%r' % (
             row['address'], row['in_407_image'],
