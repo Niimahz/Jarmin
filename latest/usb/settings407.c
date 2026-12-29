@@ -19,6 +19,8 @@ static void copy_data(struct jr_settings407_data *dst,
     dst->pcm_big_endian = src->pcm_big_endian;
     dst->pcm_rate = src->pcm_rate;
     dst->pcm_channels = src->pcm_channels;
+    dst->output_gain = src->output_gain;
+    dst->output_muted = src->output_muted;
 }
 
 static int valid_flag(int value)
@@ -40,6 +42,12 @@ static int valid_audio(const struct jr_settings407_data *d)
         d->pcm_channels >= 1 && d->pcm_channels <= 8;
 }
 
+static int valid_output(const struct jr_settings407_data *d)
+{
+    return d->output_gain >= 1 && d->output_gain <= 1000 &&
+        valid_flag(d->output_muted);
+}
+
 static void set_defaults(struct jr_settings407_data *d)
 {
     d->touch_x_min = 0;
@@ -50,6 +58,8 @@ static void set_defaults(struct jr_settings407_data *d)
     d->pcm_big_endian = 0;
     d->pcm_rate = JR_SETTINGS407_DEFAULT_RATE;
     d->pcm_channels = JR_SETTINGS407_DEFAULT_CHANNELS;
+    d->output_gain = JR_SETTINGS407_DEFAULT_OUTPUT_GAIN;
+    d->output_muted = JR_SETTINGS407_DEFAULT_OUTPUT_MUTED;
 }
 
 static uint32_t crc32(const uint8_t *p, size_t n)
@@ -102,12 +112,14 @@ static void encode_blob(const struct jr_settings407_data *d, uint8_t *blob)
     blob[6] = (uint8_t)d->invert_x;
     blob[7] = (uint8_t)d->invert_y;
     blob[8] = (uint8_t)d->pcm_big_endian;
+    blob[9] = (uint8_t)d->output_muted;
     put_u16(blob + 10, d->touch_x_min);
     put_u16(blob + 12, d->touch_x_max);
     put_u16(blob + 14, d->touch_y_min);
     put_u16(blob + 16, d->touch_y_max);
     put_u32(blob + 18, d->pcm_rate);
     put_u32(blob + 22, d->pcm_channels);
+    put_u16(blob + 26, (uint16_t)d->output_gain);
     uint32_t sum = crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4);
     put_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4, sum);
 }
@@ -117,7 +129,8 @@ int jr_settings407_export(const struct jr_settings407 *s, uint8_t *blob,
 {
     if (!s || !s->active || !blob || cap < JR_SETTINGS407_BLOB_SIZE)
         return 0;
-    if (!valid_touch(&s->data) || !valid_audio(&s->data)) return 0;
+    if (!valid_touch(&s->data) || !valid_audio(&s->data) ||
+        !valid_output(&s->data)) return 0;
     encode_blob(&s->data, blob);
     return JR_SETTINGS407_BLOB_SIZE;
 }
@@ -139,7 +152,7 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
         if (error) *error = JR_SETTINGS407_ERR_MAGIC;
         return 0;
     }
-    if (blob[4] != JR_SETTINGS407_VERSION) {
+    if (blob[4] != 1 && blob[4] != JR_SETTINGS407_VERSION) {
         if (error) *error = JR_SETTINGS407_ERR_VERSION;
         return 0;
     }
@@ -159,7 +172,14 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
     d.pcm_big_endian = blob[8];
     d.pcm_rate = get_u32(blob + 18);
     d.pcm_channels = get_u32(blob + 22);
-    if (!valid_touch(&d) || !valid_audio(&d)) {
+    if (blob[4] == 1) {
+        d.output_gain = JR_SETTINGS407_DEFAULT_OUTPUT_GAIN;
+        d.output_muted = JR_SETTINGS407_DEFAULT_OUTPUT_MUTED;
+    } else {
+        d.output_gain = get_u16(blob + 26);
+        d.output_muted = blob[9];
+    }
+    if (!valid_touch(&d) || !valid_audio(&d) || !valid_output(&d)) {
         if (error) *error = JR_SETTINGS407_ERR_RANGE;
         return 0;
     }
@@ -271,11 +291,33 @@ int jr_settings407_set_audio(struct jr_settings407 *s, int big_endian,
     return 1;
 }
 
+int jr_settings407_set_output(struct jr_settings407 *s, unsigned gain,
+                              int muted)
+{
+    if (!s || !s->active) return 0;
+    struct jr_settings407_data next;
+    copy_data(&next, &s->data);
+    next.output_gain = gain;
+    next.output_muted = muted;
+    if (!valid_output(&next)) {
+        s->rejected++;
+        return 0;
+    }
+    struct jr_settings407_data old;
+    copy_data(&old, &s->data);
+    copy_data(&s->data, &next);
+    if (!jr_settings407_save(s)) {
+        copy_data(&s->data, &old);
+        return 0;
+    }
+    return 1;
+}
+
 int jr_settings407_import(struct jr_settings407 *s,
                           const struct jr_settings407_data *in)
 {
     if (!s || !s->active || !in) return 0;
-    if (!valid_touch(in) || !valid_audio(in)) {
+    if (!valid_touch(in) || !valid_audio(in) || !valid_output(in)) {
         s->rejected++;
         return 0;
     }

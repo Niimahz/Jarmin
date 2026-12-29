@@ -50,7 +50,7 @@ struct jr_media407 {
     const struct jr_media407_ops *ops;
     int active, pcm_open, mic_open;
     int pcm_big_endian;
-    int output_muted;
+    int output_muted, output_configured_muted;
     unsigned initial_gain, current_gain;
     unsigned mutes, unmutes, backend_errors;
     unsigned default_rate, default_channels;
@@ -85,6 +85,8 @@ int jr_media407_configure(struct jr_media407 *, int big_endian,
  * the previous configuration when invalid (incrementing the error counter). */
 int jr_media407_configure_mic(struct jr_media407 *,
                               const struct jr_media407_mic_config *);
+/* Apply persistent output gain (per-mille 1..1000) and mute state. 1 ok. */
+int jr_media407_set_output(struct jr_media407 *, unsigned gain, int muted);
 /* Bridge media callbacks: open/write/stop PCM16 output. */
 int jr_media407_open_pcm16(void *, int rate, int channels);
 int jr_media407_write_pcm16(void *, const int16_t *, size_t frames,

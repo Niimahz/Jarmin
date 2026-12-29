@@ -96,6 +96,8 @@ static void default_data(const struct jr_settings407_data *d)
     assert(d->pcm_big_endian == 0 &&
            d->pcm_rate == JR_SETTINGS407_DEFAULT_RATE &&
            d->pcm_channels == JR_SETTINGS407_DEFAULT_CHANNELS);
+    assert(d->output_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN &&
+           d->output_muted == JR_SETTINGS407_DEFAULT_OUTPUT_MUTED);
 }
 
 static void test_init_and_defaults(void)
@@ -141,12 +143,17 @@ static void test_invalid_changes(void)
     assert(jr_settings407_set_audio(&settings, 0, 192001, 2) == 0);
     assert(jr_settings407_set_audio(&settings, 0, 48000, 0) == 0);
     assert(jr_settings407_set_audio(&settings, 0, 48000, 9) == 0);
-    assert(settings.rejected == 9 && settings.writes == 0 &&
+    assert(jr_settings407_set_output(&settings, 0, 0) == 0);
+    assert(jr_settings407_set_output(&settings, 1001, 0) == 0);
+    assert(jr_settings407_set_output(&settings, 800, 2) == 0);
+    assert(jr_settings407_set_output(&settings, 800, -1) == 0);
+    assert(settings.rejected == 13 && settings.writes == 0 &&
            settings.write_errors == 0);
     assert(!memcmp(&before, &settings.data, sizeof before));
     assert(store.write_calls == 0 && !store.present);
     assert(jr_settings407_set_touch(NULL, 0, 1, 0, 1, 0, 0, 0) == 0);
     assert(jr_settings407_set_audio(NULL, 0, 48000, 2) == 0);
+    assert(jr_settings407_set_output(NULL, 800, 0) == 0);
 }
 
 static void test_write_readback(void)
@@ -169,6 +176,11 @@ static void test_write_readback(void)
     assert(jr_settings407_set_audio(&settings, 1, 44100, 1) == 1);
     assert(settings.writes == 2 && d->pcm_big_endian == 1 &&
            d->pcm_rate == 44100 && d->pcm_channels == 1);
+    assert(jr_settings407_set_output(&settings, 350, 1) == 1);
+    assert(settings.writes == 3 && d->output_gain == 350 &&
+           d->output_muted == 1);
+    assert(store.data[9] == 1 && store.data[26] == (350 & 0xff) &&
+           store.data[27] == ((350 >> 8) & 0xff));
 
     uint8_t saved[JR_SETTINGS407_BLOB_SIZE];
     memcpy(saved, store.data, sizeof saved);
@@ -183,6 +195,7 @@ static void test_write_readback(void)
            d2->swap_xy == 1 && d2->invert_x == 1 && d2->invert_y == 0);
     assert(d2->pcm_big_endian == 1 && d2->pcm_rate == 44100 &&
            d2->pcm_channels == 1);
+    assert(d2->output_gain == 350 && d2->output_muted == 1);
 
     store.write_fail = 1;
     struct jr_settings407_data before;
@@ -224,9 +237,26 @@ static void test_corrupt_and_invalid_blob(void)
     assert(bad_check.corrupt == 1 && bad_check.rejected == 0);
     memcpy(store.data, valid, sizeof valid);
 
-    store.data[4] = 2;
+    store.data[4] = 99;
     fix_crc(store.data);
     expect_corrupt();
+    memcpy(store.data, valid, sizeof valid);
+
+    /* Older version-1 blobs migrate with safe output defaults. */
+    store.data[4] = 1;
+    store.data[9] = 0;
+    store.data[26] = 0;
+    store.data[27] = 0;
+    fix_crc(store.data);
+    memset(&bad_check, 0, sizeof bad_check);
+    assert(jr_settings407_init(&bad_check, &ops) == 0);
+    assert(bad_check.loaded_valid && bad_check.corrupt == 0 &&
+           bad_check.rejected == 0);
+    const struct jr_settings407_data *mig = jr_settings407_data(&bad_check);
+    assert(mig && mig->touch_x_min == 100 && mig->touch_x_max == 3000 &&
+           mig->pcm_big_endian == 1 && mig->pcm_rate == 44100 &&
+           mig->output_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN &&
+           mig->output_muted == JR_SETTINGS407_DEFAULT_OUTPUT_MUTED);
     memcpy(store.data, valid, sizeof valid);
 
     store.data[0] = 'X';
@@ -268,6 +298,32 @@ static void test_corrupt_and_invalid_blob(void)
     memcpy(store.data, valid, sizeof valid);
 
     put_u32(store.data + 18, 7999);
+    fix_crc(store.data);
+    memset(&bad_check, 0, sizeof bad_check);
+    assert(jr_settings407_init(&bad_check, &ops) == 0);
+    assert(bad_check.rejected == 1 && bad_check.corrupt == 0);
+    default_data(jr_settings407_data(&bad_check));
+    memcpy(store.data, valid, sizeof valid);
+
+    store.data[26] = 0;
+    store.data[27] = 0;
+    fix_crc(store.data);
+    memset(&bad_check, 0, sizeof bad_check);
+    assert(jr_settings407_init(&bad_check, &ops) == 0);
+    assert(bad_check.rejected == 1 && bad_check.corrupt == 0);
+    default_data(jr_settings407_data(&bad_check));
+    memcpy(store.data, valid, sizeof valid);
+
+    store.data[26] = 0xe9;
+    store.data[27] = 0x03;
+    fix_crc(store.data);
+    memset(&bad_check, 0, sizeof bad_check);
+    assert(jr_settings407_init(&bad_check, &ops) == 0);
+    assert(bad_check.rejected == 1 && bad_check.corrupt == 0);
+    default_data(jr_settings407_data(&bad_check));
+    memcpy(store.data, valid, sizeof valid);
+
+    store.data[9] = 2;
     fix_crc(store.data);
     memset(&bad_check, 0, sizeof bad_check);
     assert(jr_settings407_init(&bad_check, &ops) == 0);

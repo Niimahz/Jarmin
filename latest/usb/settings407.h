@@ -4,16 +4,20 @@
 #include <stdint.h>
 
 /* Persistent device settings with versioned blob and CRC32 checksum. Touch
- * calibration and default audio path settings are loaded through the storage
- * callbacks at init; corrupt or out-of-range blobs are rejected and safe
- * defaults are used. Valid changes are written back with a fresh checksum. */
-enum { JR_SETTINGS407_VERSION = 1 };
+ * calibration, default audio path settings and output gain/mute are loaded
+ * through the storage callbacks at init; corrupt or out-of-range blobs are
+ * rejected and safe defaults are used. Version 1 blobs are migrated with the
+ * new output fields at their defaults. Valid changes are written back with a
+ * fresh checksum. */
+enum { JR_SETTINGS407_VERSION = 2 };
 enum { JR_SETTINGS407_BLOB_SIZE = 32 };
 enum {
     JR_SETTINGS407_DEFAULT_X_MAX = 4095,
     JR_SETTINGS407_DEFAULT_Y_MAX = 4095,
     JR_SETTINGS407_DEFAULT_RATE = 48000,
-    JR_SETTINGS407_DEFAULT_CHANNELS = 2
+    JR_SETTINGS407_DEFAULT_CHANNELS = 2,
+    JR_SETTINGS407_DEFAULT_OUTPUT_GAIN = 800,
+    JR_SETTINGS407_DEFAULT_OUTPUT_MUTED = 0
 };
 enum jr_settings407_error {
     JR_SETTINGS407_ERR_NONE = 0,
@@ -30,6 +34,8 @@ struct jr_settings407_data {
     int swap_xy, invert_x, invert_y;
     int pcm_big_endian;
     unsigned pcm_rate, pcm_channels;
+    unsigned output_gain;
+    int output_muted;
 };
 
 struct jr_settings407_ops {
@@ -55,6 +61,8 @@ int jr_settings407_set_touch(struct jr_settings407 *, uint16_t x_min,
                              int swap_xy, int invert_x, int invert_y);
 int jr_settings407_set_audio(struct jr_settings407 *, int big_endian,
                              unsigned rate, unsigned channels);
+int jr_settings407_set_output(struct jr_settings407 *, unsigned gain,
+                              int muted);
 int jr_settings407_save(struct jr_settings407 *);
 /* Versioned blob export/parse and transactional replacement of all settings. */
 int jr_settings407_export(const struct jr_settings407 *, uint8_t *blob,

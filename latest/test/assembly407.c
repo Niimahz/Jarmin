@@ -2179,6 +2179,76 @@ static void test_mic_processing_wiring(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_output_settings_persistence(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN &&
+           d->output_muted == JR_SETTINGS407_DEFAULT_OUTPUT_MUTED);
+    assert(a.media.initial_gain == 800 &&
+           !a.media.output_configured_muted);
+
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(!f.pcm_muted && f.pcm_gain == 800);
+
+    assert(jr_assembly407_set_audio_output(&a, 350, 1) == 1);
+    assert(a.settings.writes == 1 && f.settings_write_calls == 1 &&
+           f.settings_present);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 350 && d->output_muted == 1);
+    assert(a.media.initial_gain == 350 &&
+           a.media.output_configured_muted);
+    assert(f.pcm_muted == 1 && f.pcm_gain == 350);
+
+    int writes = f.settings_write_calls;
+    assert(jr_assembly407_set_audio_output(&a, 0, 0) == 0);
+    assert(jr_assembly407_set_audio_output(&a, 1001, 0) == 0);
+    assert(jr_assembly407_set_audio_output(&a, 500, 2) == 0);
+    assert(f.settings_write_calls == writes && a.settings.rejected == 3);
+    assert(a.media.initial_gain == 350 &&
+           a.media.output_configured_muted && f.pcm_muted == 1 &&
+           f.pcm_gain == 350);
+
+    assert(jr_assembly407_shutdown(&a) == 0);
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.settings.loaded_valid);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 350 && d->output_muted == 1);
+    assert(a.media.initial_gain == 350 &&
+           a.media.output_configured_muted);
+    base = jr_assembly407_bridge(&a);
+    v2 = (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(a.media.pcm_open && a.media.output_muted &&
+           f.pcm_muted == 1 && f.pcm_gain == 350);
+
+    assert(jr_assembly407_set_audio_output(&a, 600, 0) == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 600 && d->output_muted == 0);
+    assert(!a.media.output_configured_muted && !a.media.output_muted &&
+           !f.pcm_muted && f.pcm_gain == 600);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_set_audio_output(NULL, 500, 0) == 0);
+    assert(jr_assembly407_set_audio_output(&a, 500, 0) == 0);
+
+    reset_env();
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_audio_output(&a, 500, 0) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void test_display_idle_sleep(void)
 {
     reset_env();
@@ -2318,6 +2388,7 @@ int main(void)
     test_thermal_safe_shutdown();
     test_usb_guard_recovery();
     test_mic_processing_wiring();
+    test_output_settings_persistence();
     test_display_idle_sleep();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");

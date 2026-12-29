@@ -335,6 +335,29 @@ int jr_media407_configure_mic(struct jr_media407 *d,
     return 1;
 }
 
+int jr_media407_set_output(struct jr_media407 *d, unsigned gain, int muted)
+{
+    if (!d || !d->active || !d->ops || !gain || gain > 1000 ||
+        (muted != 0 && muted != 1)) return 0;
+    d->initial_gain = gain;
+    d->output_configured_muted = muted ? 1 : 0;
+    if (!d->pcm_open) return 1;
+    if (d->output_configured_muted) {
+        if (d->output_muted) {
+            (void)output_apply(d, 1, gain);
+            d->current_gain = gain;
+        } else {
+            output_mute(d);
+        }
+    } else if (d->output_muted) {
+        (void)output_unmute(d);
+    } else {
+        (void)output_apply(d, 0, gain);
+        d->current_gain = gain;
+    }
+    return 1;
+}
+
 int jr_media407_open_pcm16(void *ctx, int rate, int channels)
 {
     struct jr_media407 *d = ctx;
@@ -352,6 +375,17 @@ int jr_media407_open_pcm16(void *ctx, int rate, int channels)
     d->channels = (unsigned)channels;
     d->expected_ts = 0;
     d->have_ts = 0;
+    if (d->output_configured_muted) {
+        if (!output_apply(d, 1, d->initial_gain)) {
+            d->ops->sink_close(d->ops->ctx);
+            d->pcm_open = 0;
+            d->rate = d->channels = 0;
+            return 0;
+        }
+        d->output_muted = 1;
+        d->current_gain = d->initial_gain;
+        return 1;
+    }
     if (!output_unmute(d)) {
         d->ops->sink_close(d->ops->ctx);
         d->pcm_open = 0;
@@ -438,6 +472,7 @@ int jr_media407_unmute_output(void *ctx)
 {
     struct jr_media407 *d = ctx;
     if (!d || !d->active || !d->ops || !d->pcm_open) return 0;
+    if (d->output_configured_muted) return 0;
     if (!d->output_muted) return 1;
     return output_unmute(d);
 }

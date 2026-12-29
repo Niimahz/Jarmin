@@ -705,6 +705,47 @@ static void test_default_format_config(void)
     assert(jr_media407_configure(NULL, 0, 48000, 2) == 0);
 }
 
+static void test_output_configuration(void)
+{
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_set_output(NULL, 800, 0) == 0);
+    assert(jr_media407_set_output(&e.d, 0, 0) == 0);
+    assert(jr_media407_set_output(&e.d, 1001, 0) == 0);
+    assert(jr_media407_set_output(&e.d, 800, 2) == 0);
+    assert(e.d.initial_gain == 800 && !e.d.output_configured_muted);
+    assert(jr_media407_set_output(&e.d, 350, 1) == 1);
+    assert(e.d.initial_gain == 350 && e.d.output_configured_muted &&
+           !e.d.pcm_open && e.f.output_control_calls == 0);
+
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 1);
+    assert(e.d.pcm_open && e.d.output_muted && e.f.output_muted == 1 &&
+           e.f.output_gain == 350 && e.d.current_gain == 350);
+    assert(jr_media407_unmute_output(&e.d) == 0 && e.d.output_muted &&
+           e.f.output_muted == 1);
+    assert(jr_media407_set_output(&e.d, 500, 1) == 1);
+    assert(e.f.output_muted == 1 && e.f.output_gain == 500 &&
+           e.d.initial_gain == 500);
+    assert(jr_media407_set_output(&e.d, 600, 0) == 1);
+    assert(!e.d.output_muted && e.f.output_muted == 0 &&
+           e.f.output_gain == 600 && e.d.current_gain == 600);
+    assert(jr_media407_set_output(&e.d, 250, 0) == 1);
+    assert(e.f.output_gain == 250 && e.d.current_gain == 250);
+    assert(jr_media407_set_output(&e.d, 250, 1) == 1);
+    assert(e.d.output_muted && e.f.output_muted == 1 &&
+           e.f.output_gain == 250);
+    jr_media407_stop_pcm(&e.d);
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 1);
+    assert(e.d.output_muted && e.f.output_muted == 1 &&
+           e.f.output_gain == 250);
+    assert(jr_media407_set_output(&e.d, 250, 0) == 1);
+    assert(!e.d.output_muted && e.f.output_muted == 0 &&
+           e.f.output_gain == 250);
+    const int16_t pcm[2] = {(int16_t)0x1234, (int16_t)0xabcd};
+    assert(jr_media407_write_pcm16(&e.d, pcm, 1, 10) == 1);
+    jr_media407_stop_pcm(&e.d);
+}
+
 int main(void)
 {
     test_init();
@@ -714,6 +755,7 @@ int main(void)
     test_mic_processing();
     test_pop_suppression();
     test_default_format_config();
+    test_output_configuration();
     puts("PASS media407: PCM16 endian conversion, RTP timing, microphone capture");
     return 0;
 }
