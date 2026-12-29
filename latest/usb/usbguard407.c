@@ -57,6 +57,8 @@ int jr_usbguard407_bind_stream(struct jr_usbguard407 *g,
     if (g->next_link >= JR_USBGUARD407_LINKS) g->next_link = 0;
     struct jr_usbguard407_link *l = &g->links[index];
     clear_bytes(l, sizeof *l);
+    g->generation++;
+    if (!g->generation) g->generation = 1;
     l->owner = g;
     l->orig_ctx = stream->ctx;
     l->orig_receive = stream->receive;
@@ -202,6 +204,40 @@ static int reset_board(struct jr_usbguard407 *g)
     return 1;
 }
 
+static int preserve_and_close(struct jr_usbguard407 *g)
+{
+    const struct jr_usbguard407_ops *o = g->ops;
+    if (o->oem_keep) {
+        g->oem_keeps++;
+        (void)o->oem_keep(o->ctx);
+    }
+    g->sessions_closed++;
+    int closed = o->session_close(o->ctx) ? 1 : 0;
+    if (o->oem_restore) {
+        g->oem_restores++;
+        (void)o->oem_restore(o->ctx);
+    }
+    return closed;
+}
+
+static uint32_t detach_timeout_ms(const struct jr_usbguard407_ops *o)
+{
+    uint32_t total = 0;
+    for (unsigned i = 0; i < o->max_resets; i++) total += o->retry_ms;
+    return total ? total : o->retry_ms;
+}
+
+static void start_detach(struct jr_usbguard407 *g, uint32_t now)
+{
+    fence_links(g);
+    g->detaches++;
+    if (!preserve_and_close(g)) g->errors++;
+    g->detach_attempts = 0;
+    g->detach_started_ms = now;
+    g->retry_at_ms = now;
+    g->state = JR_USBGUARD407_DETACHED;
+}
+
 static int attempt_failed(struct jr_usbguard407 *g, uint32_t now)
 {
     if (g->recovery_attempts >= g->ops->max_resets) {
@@ -222,16 +258,7 @@ static int start_attempt(struct jr_usbguard407 *g, uint32_t now)
     }
     g->recovery_attempts++;
     fence_links(g);
-    if (o->oem_keep) {
-        g->oem_keeps++;
-        (void)o->oem_keep(o->ctx);
-    }
-    g->sessions_closed++;
-    int closed = o->session_close(o->ctx) ? 1 : 0;
-    if (o->oem_restore) {
-        g->oem_restores++;
-        (void)o->oem_restore(o->ctx);
-    }
+    int closed = preserve_and_close(g);
     if (!closed) {
         g->reset_failures++;
         return attempt_failed(g, now);
@@ -274,12 +301,45 @@ int jr_usbguard407_update(struct jr_usbguard407 *g)
     const struct jr_usbguard407_ops *o = g->ops;
     uint32_t now = o->time_ms(o->ctx);
     if (g->state == JR_USBGUARD407_HEALTHY) {
+        if (o->session_ready(o->ctx) != 1) {
+            start_detach(g, now);
+            return 0;
+        }
         if (g->stabilizing &&
             (uint32_t)(now - g->recovered_ms) >= o->stall_ms) {
             g->stabilizing = 0;
             g->recovery_attempts = 0;
         }
         return 1;
+    }
+    if (g->state == JR_USBGUARD407_DETACHED) {
+        if ((uint32_t)(now - g->detach_started_ms) >=
+            detach_timeout_ms(o)) {
+            g->state = JR_USBGUARD407_FAILED;
+            g->detach_failures++;
+            return 0;
+        }
+        if (o->session_ready(o->ctx) != 1) return 0;
+        if (g->detach_attempts &&
+            (uint32_t)(now - g->retry_at_ms) < o->retry_ms) return 0;
+        if (o->session_open(o->ctx)) {
+            g->sessions_opened++;
+            g->reconnects++;
+            g->detach_attempts = 0;
+            g->recovery_attempts = 0;
+            g->stabilizing = 0;
+            g->consecutive_errors = 0;
+            g->state = JR_USBGUARD407_HEALTHY;
+            return 1;
+        }
+        g->open_failures++;
+        g->detach_attempts++;
+        g->retry_at_ms = now;
+        if (g->detach_attempts >= o->max_resets) {
+            g->state = JR_USBGUARD407_FAILED;
+            g->detach_failures++;
+        }
+        return 0;
     }
     if (g->state == JR_USBGUARD407_FAULT) {
         (void)start_attempt(g, now);
@@ -304,4 +364,9 @@ int jr_usbguard407_state(const struct jr_usbguard407 *g)
 int jr_usbguard407_healthy(const struct jr_usbguard407 *g)
 {
     return jr_usbguard407_state(g) == JR_USBGUARD407_HEALTHY ? 1 : 0;
+}
+
+unsigned jr_usbguard407_generation(const struct jr_usbguard407 *g)
+{
+    return g && g->active ? g->generation : 0;
 }

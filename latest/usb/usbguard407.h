@@ -20,7 +20,8 @@ enum jr_usbguard407_state {
     JR_USBGUARD407_FAULT = 2,
     JR_USBGUARD407_WAIT_READY = 3,
     JR_USBGUARD407_RETRY_WAIT = 4,
-    JR_USBGUARD407_FAILED = 5
+    JR_USBGUARD407_FAILED = 5,
+    JR_USBGUARD407_DETACHED = 6
 };
 
 enum { JR_USBGUARD407_LINKS = 4 };
@@ -60,9 +61,11 @@ struct jr_usbguard407 {
     unsigned generation, next_link;
     struct jr_usbguard407_link links[JR_USBGUARD407_LINKS];
     uint32_t retry_at_ms, wait_started_ms, recovered_ms;
+    uint32_t detach_started_ms;
     uint32_t last_progress_ms;
     int have_progress;
     unsigned consecutive_errors, recovery_attempts;
+    unsigned detach_attempts, detaches, reconnects, detach_failures;
     unsigned links_opened, link_faults;
     unsigned reads, writes, counts, errors, stalls, faults;
     unsigned resets, reset_failures, board_resets, board_failures;
@@ -82,4 +85,5 @@ int jr_usbguard407_count(struct jr_usbguard407 *, unsigned *count);
 int jr_usbguard407_update(struct jr_usbguard407 *);
 int jr_usbguard407_state(const struct jr_usbguard407 *);
 int jr_usbguard407_healthy(const struct jr_usbguard407 *);
+unsigned jr_usbguard407_generation(const struct jr_usbguard407 *);
 #endif

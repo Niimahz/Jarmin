@@ -2143,6 +2143,107 @@ static void test_usb_guard_recovery(void)
     assert(jr_assembly407_usb_guard_state(NULL) == JR_USBGUARD407_IDLE);
 }
 
+static void test_usb_guard_clean_detach(void)
+{
+    reset_env();
+    ops.usb_time_ms = usb_time_ms;
+    ops.usb_count = usb_count;
+    ops.usb_ready = usb_ready;
+    ops.usb_board = &f.usb_board_dev;
+    ops.usb_slot = 1;
+    ops.usb_generation = 11;
+    ops.usb_stall_ms = 100;
+    ops.usb_retry_ms = 50;
+    ops.usb_error_limit = 2;
+    ops.usb_max_resets = 3;
+    f.usb_ready_result = 1;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(f.usb_board_dev.board.acquire(&f.usb_board_dev, 1, 11) == 0);
+    assert(f.usb_board_dev.board.arm(&f.usb_board_dev) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    void *handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle && f.open_phone_calls == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    unsigned gen1 = jr_usbguard407_generation(&a.usbguard);
+    assert(gen1 > 0);
+
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    int closes = f.close_phone_calls;
+    int displays = f.display_restore_calls;
+    int pcm_closes = f.pcm_close_calls;
+    int mic_closes = f.mic_close_calls;
+    int pulls = f.usb_pulls;
+    int drains = f.usb_drains;
+    int restores = f.usb_restores;
+
+    /* Clean phone detach: bridge session closes and OEM state is restored. */
+    f.usb_ready_result = 0;
+    f.usb_now += 10;
+    assert(jr_assembly407_usb_guard_update(&a) == 0);
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_DETACHED);
+    assert(a.usbguard.detaches == 1);
+    assert(f.close_phone_calls == closes + 1 &&
+           f.pcm_close_calls == pcm_closes + 1 &&
+           f.mic_close_calls == mic_closes + 1 &&
+           f.display_restore_calls == displays + 1);
+    assert(!jr_bridge407_usb_open(&a.bridge));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.rear == 1 && bt_is(1, 1, 3));
+    assert(f.usb_pulls == pulls && f.usb_drains == drains &&
+           f.usb_restores == restores);
+    assert(jr_usbguard407_generation(&a.usbguard) == gen1);
+    assert(f.open_phone_calls == 1);
+
+    f.usb_now += 50;
+    assert(jr_assembly407_usb_guard_update(&a) == 0);
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_DETACHED);
+    assert(f.open_phone_calls == 1);
+
+    /* Re-entry starts a fresh stream generation without replaying old data. */
+    f.usb_ready_result = 1;
+    f.usb_now += 50;
+    assert(jr_assembly407_usb_guard_update(&a) == 1);
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_HEALTHY);
+    assert(f.open_phone_calls == 2 && a.usbguard.reconnects == 1 &&
+           a.usbguard.sessions_opened == 1);
+    assert(jr_usbguard407_generation(&a.usbguard) > gen1);
+    assert(jr_bridge407_usb_open(&a.bridge));
+    assert(f.usb_pulls == pulls && f.usb_drains == drains &&
+           f.usb_restores == restores);
+    uint8_t buf[4];
+    assert(base->usb_read(base->ctx, handle, buf, 4, 25) == 4 &&
+           !memcmp(buf, "PONG", 4));
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+
+    /* Long disconnect waits are bounded and stop in the failed state. */
+    f.usb_ready_result = 0;
+    f.usb_now += 10;
+    assert(jr_assembly407_usb_guard_update(&a) == 0);
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_DETACHED);
+    assert(a.usbguard.detaches == 2);
+    int opens = f.open_phone_calls;
+    int closes2 = f.close_phone_calls;
+    f.usb_now += 200;
+    assert(jr_assembly407_usb_guard_update(&a) == 0);
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_FAILED);
+    assert(a.usbguard.detach_failures == 1);
+    f.usb_now += 1000;
+    assert(jr_assembly407_usb_guard_update(&a) == 0);
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_FAILED);
+    assert(f.open_phone_calls == opens && f.close_phone_calls == closes2);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void test_mic_processing_wiring(void)
 {
     reset_env();
@@ -2481,6 +2582,7 @@ int main(void)
     test_usb_settings_backup_restore();
     test_thermal_safe_shutdown();
     test_usb_guard_recovery();
+    test_usb_guard_clean_detach();
     test_mic_processing_wiring();
     test_output_settings_persistence();
     test_display_idle_sleep();
