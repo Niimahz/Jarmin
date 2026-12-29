@@ -229,6 +229,76 @@ def build_html(report, source_path):
         lines.extend(render_table(
             ['Stage', 'Previous (s)', 'Current (s)', 'Delta (s)',
              'Change (%)', 'Budget (s)', 'Budget status', 'Result'], rows))
+    coverage_cells = report.get('coverage_matrix_comparison')
+    lines.append('<h2>Coverage Matrix Cell Changes</h2>')
+    coverage_documents = (coverage_cells.get('documents')
+                          if isinstance(coverage_cells, dict) else None)
+    if not isinstance(coverage_documents, list) or not coverage_documents:
+        lines.append('<p>No coverage matrix reports were found in the '
+                     'packages.</p>')
+    else:
+        rows = []
+        for document in coverage_documents:
+            if not isinstance(document, dict):
+                continue
+            doc_name = document.get('document', '')
+            if document.get('presence'):
+                rows.append([
+                    esc(doc_name), '<span class="warn">%s</span>' %
+                    esc(document.get('presence')),
+                    '<em>report</em>', '-', ''])
+            for item in document.get('added', []) or []:
+                if not isinstance(item, dict):
+                    continue
+                rows.append([
+                    esc(doc_name), '<span class="pass">ADDED</span>',
+                    esc(item.get('label', '')),
+                    '<code>%s</code>' % esc(fmt_value(item.get('provenance'))),
+                    esc(item.get('count', ''))])
+            for item in document.get('removed', []) or []:
+                if not isinstance(item, dict):
+                    continue
+                rows.append([
+                    esc(doc_name), '<span class="warn">REMOVED</span>',
+                    esc(item.get('label', '')),
+                    '<code>%s</code>' % esc(fmt_value(item.get('provenance'))),
+                    esc(item.get('count', ''))])
+            for item in document.get('changed', []) or []:
+                if not isinstance(item, dict):
+                    continue
+                fields = ', '.join(
+                    str(field.get('field')) for field in item.get('fields', [])
+                    if isinstance(field, dict))
+                rows.append([
+                    esc(doc_name), '<span class="warn">CHANGED</span>',
+                    esc(item.get('label', '')),
+                    '<code>%s</code>' % esc(fmt_value(item.get('provenance'))),
+                    esc(fields)])
+            for item in document.get('coverage_lost', []) or []:
+                if not isinstance(item, dict):
+                    continue
+                rows.append([
+                    esc(doc_name), '<span class="warn">COVERAGE LOST</span>',
+                    '%s/%s' % (esc(item.get('dimension', '')),
+                               esc(item.get('label', ''))),
+                    '<code>%s</code>' % esc(fmt_value(item.get('provenance'))),
+                    ''])
+            for item in document.get('coverage_gained', []) or []:
+                if not isinstance(item, dict):
+                    continue
+                rows.append([
+                    esc(doc_name), '<span class="pass">COVERAGE GAINED</span>',
+                    '%s/%s' % (esc(item.get('dimension', '')),
+                               esc(item.get('label', ''))),
+                    '<code>%s</code>' % esc(fmt_value(item.get('provenance'))),
+                    ''])
+        if not rows:
+            lines.append('<p>No coverage matrix cell changes between the '
+                         'packages.</p>')
+        else:
+            lines.extend(render_table(
+                ['Report', 'Change', 'Cell', 'First coverage provenance',
+                 'Details'], rows))
     for category in ('coverage', 'divergence', 'validation'):
         title = category.capitalize()
         entries = summary_differences.get(category, {})

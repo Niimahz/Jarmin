@@ -13,6 +13,8 @@ health=load('chain-health.json')
 recovery=load('chain-recovery.json')
 scenario_path=Path('coverage-scenario-replay.json')
 scenario=json.loads(scenario_path.read_text()) if scenario_path.exists() else None
+long_cycle_path=Path('long-cycle.json')
+long_cycle=json.loads(long_cycle_path.read_text()) if long_cycle_path.exists() else None
 
 cells={}
 error_causes=set()
@@ -73,6 +75,23 @@ def add_replay(report,source):
 add_replay(replay,'chain-replay.json')
 if scenario is not None:
     add_replay(scenario,'coverage-scenario-replay.json')
+
+# Long-cycle report rows record the cleaned OEM state after each complete
+# attach/service/auth/PND/disconnect cycle.
+if isinstance(long_cycle,dict):
+    for row in long_cycle.get('cases',[]):
+        if not isinstance(row,dict):
+            continue
+        observe(row.get('route','UNKNOWN'),row.get('auth','none'),
+                row.get('pnd_state','UNKNOWN'),row.get('capacity',0),
+                'none', 'none','long-cycle.json',
+                event=row.get('cycle'),timeline=None)
+        if row.get('lost_packets'):
+            error_causes.add('lost-packets')
+            observe(row.get('route','UNKNOWN'),row.get('auth','none'),
+                    row.get('pnd_state','UNKNOWN'),row.get('capacity',0),
+                    'none','lost-packets','long-cycle.json',
+                    event=row.get('cycle'),timeline=None)
 
 # Snapshot rows from the unified health and recovery reports.
 for name,report in (('chain-health.json',health),
@@ -148,6 +167,8 @@ summary=dict(cells_observed=len(matrix),
 sources=['chain-replay.json','chain-health.json','chain-recovery.json']
 if scenario is not None:
     sources.append('coverage-scenario-replay.json')
+if isinstance(long_cycle,dict):
+    sources.append('long-cycle.json')
 report=dict(sources=sources,
             matrix=matrix,coverage=coverage,uncovered=uncovered,
             summary=summary,physical=False)

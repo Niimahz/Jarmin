@@ -287,12 +287,15 @@ jobs:
             latest/*-divergence.json
             latest/*-coverage.json
             latest/budget-config-test.json
+            latest/long-cycle.json
             latest/report-schema-check.json
             latest/chain-package-signature-ci.json
             latest/chain-package-ci-diff.json
             latest/chain-package-ci-diff.html
             latest/chain-package-ci-diff.md
             latest/chain-package-ci-summary.json
+            latest/start407-comparison.json
+            latest/start407-comparison.html
           if-no-files-found: warn
 
   publish-html:
@@ -343,6 +346,10 @@ jobs:
               cp "$directory/chain-package-trend.html" \
                 "site/chain-package-trend-$cpu.html"
             fi
+            if [ -f "$directory/start407-comparison.html" ]; then
+              cp "$directory/start407-comparison.html" \
+                site/cpu0-comparison.html
+            fi
           done
           if [ "$found" -ne 1 ]; then
             echo "No chain-report.html was produced" >&2
@@ -356,7 +363,8 @@ jobs:
             --current-summary history-current/chain-run-summary.json \
             --limit 30 \
             --output-json site/chain-gate-history.json \
-            --output-html site/chain-gate-history.html
+            --output-html site/chain-gate-history.html \
+            --output-timings-html site/chain-stage-timings.html
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
         with:

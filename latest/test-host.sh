@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
-rm -f coverage-scenario.timeline coverage-scenario-replay.json coverage-scenario.json coverage-scenario-validation.json budget-config-test.json
+rm -f coverage-scenario.timeline coverage-scenario-replay.json coverage-scenario.json coverage-scenario-validation.json budget-config-test.json long-cycle.json
 cc -std=c11 -Wall -Wextra -Werror -Iusb usb/dual_role.c usb/radio_decode.c radio/snapshot.c test/test_dual_role.c -o "$build/dual"
 cc -std=c11 -Wall -Wextra -Werror -Iusb usb/radio_io.c usb/r8_role.c usb/ep0_descriptor.c radio/radio_io_dispatch.c test/radio_io_test.c -o "$build/io"
 cc -std=c11 -Wall -Wextra -Werror -Iusb -c usb/radio_receive.c -o "$build/receive.o"
@@ -57,6 +57,8 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/early_usb.c radio/chain_he
 "$build/chain_health" chain-health.json
 cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/early_usb.c radio/chain_health.c radio/chain_recover.c radio/front_bind.c radio/pnd_profile.c radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c usb/usb_probe.c test/chain_recover.c -o "$build/chain_recover"
 "$build/chain_recover" chain-recovery.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/early_usb.c radio/front_bind.c radio/pnd_profile.c radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c usb/usb_probe.c usb/usb_session.c test/long_cycle.c -o "$build/long_cycle"
+"$build/long_cycle" long-cycle.json
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_audio.c radio/front_audio_stream.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/front_audio_stream.c -o "$build/front_audio_stream"
 "$build/front_audio_stream" audio-stream.json
 cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio radio/pnd407.c radio/pnd_session.c radio/pnd_manager.c radio/oem_irq.c radio/pnd_timing.c test/pnd_timing.c -o "$build/pnd_timing"

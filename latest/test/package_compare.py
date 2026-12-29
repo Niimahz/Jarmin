@@ -328,6 +328,248 @@ def compare_timings(documents_first, documents_second):
     return result
 
 
+def canonical_cell_value(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    if value is None:
+        return ''
+    return str(value)
+
+
+def coverage_cell_label(cell):
+    if not isinstance(cell, dict):
+        return str(cell)
+    parts = []
+    for key in ('route', 'auth', 'pnd_state', 'capacity', 'ack',
+                'error_cause'):
+        if key in cell and cell.get(key) is not None:
+            parts.append('%s=%s' % (key, cell.get(key)))
+    return ' '.join(parts) if parts else json.dumps(cell, sort_keys=True)
+
+
+def coverage_cell_key(cell):
+    if not isinstance(cell, dict):
+        return tuple(str(cell))
+    try:
+        capacity = int(cell.get('capacity', 0) or 0)
+    except (TypeError, ValueError):
+        capacity = canonical_cell_value(cell.get('capacity'))
+    return (
+        canonical_cell_value(cell.get('route')),
+        canonical_cell_value(cell.get('auth')),
+        canonical_cell_value(cell.get('pnd_state')),
+        capacity,
+        canonical_cell_value(cell.get('ack')),
+        canonical_cell_value(cell.get('error_cause')))
+
+
+def coverage_matrix_map(report):
+    matrix = report.get('matrix') if isinstance(report, dict) else None
+    result = {}
+    if not isinstance(matrix, list):
+        return result
+    for entry in matrix:
+        if not isinstance(entry, dict):
+            continue
+        key = coverage_cell_key(entry)
+        result[key] = dict(
+            cell=dict(
+                route=entry.get('route'),
+                auth=entry.get('auth'),
+                pnd_state=entry.get('pnd_state'),
+                capacity=entry.get('capacity'),
+                ack=entry.get('ack'),
+                error_cause=entry.get('error_cause')),
+            label=coverage_cell_label(entry),
+            count=entry.get('count'),
+            sources=entry.get('sources'),
+            provenance=entry.get('first_covered_by'))
+    return result
+
+
+def coverage_section_cells(report):
+    coverage = report.get('coverage') if isinstance(report, dict) else None
+    result = {}
+    if not isinstance(coverage, dict):
+        return result
+    for dimension, section in coverage.items():
+        if not isinstance(section, dict):
+            continue
+        covered = section.get('covered')
+        if not isinstance(covered, list):
+            covered = []
+            uncovered = set()
+            for item in section.get('uncovered', []) or []:
+                if isinstance(item, dict) and 'cell' in item:
+                    item = item.get('cell')
+                uncovered.add(json.dumps(item, sort_keys=True))
+            for item in section.get('required', []) or []:
+                if json.dumps(item, sort_keys=True) not in uncovered:
+                    covered.append(item)
+        for item in covered:
+            key = json.dumps(item, sort_keys=True)
+            label = ('/'.join(str(x) for x in item)
+                     if isinstance(item, list) else str(item))
+            result[(str(dimension), key)] = dict(
+                dimension=str(dimension), cell=item, label=label)
+    return result
+
+
+def coverage_provenance(report, dimension, cell):
+    matrix = coverage_matrix_map(report)
+    if not isinstance(cell, list):
+        return None
+    fields = {
+        'route_auth': ('route', 'auth'),
+        'pnd_state_capacity': ('pnd_state', 'capacity'),
+        'ack': ('ack',),
+        'error_cause': ('error_cause',),
+    }.get(dimension)
+    if not fields or len(cell) != len(fields):
+        return None
+    for entry in matrix.values():
+        source_cell = entry.get('cell') or {}
+        matched = True
+        for field, value in zip(fields, cell):
+            expected = source_cell.get(field)
+            if field == 'capacity':
+                try:
+                    expected = int(expected or 0)
+                    value = int(value or 0)
+                except (TypeError, ValueError):
+                    pass
+            if expected != value:
+                matched = False
+                break
+        if matched:
+            return entry.get('provenance')
+    return None
+
+
+def compare_coverage_cells(documents_first, documents_second):
+    paths = sorted(set(documents_first) | set(documents_second))
+    documents = []
+    all_warnings = []
+    totals = dict(added=0, removed=0, changed=0,
+                  coverage_lost=0, coverage_gained=0)
+    for path in paths:
+        report_a = documents_first.get(path)
+        report_b = documents_second.get(path)
+        kind_a = classify_document(path, report_a) if report_a else None
+        kind_b = classify_document(path, report_b) if report_b else None
+        if kind_a != 'coverage' and kind_b != 'coverage':
+            continue
+        if report_a is not None and kind_a != 'coverage':
+            report_a = None
+        if report_b is not None and kind_b != 'coverage':
+            report_b = None
+        entry = dict(
+            document=path,
+            first_available=report_a is not None,
+            second_available=report_b is not None,
+            added=[], removed=[], changed=[],
+            coverage_lost=[], coverage_gained=[], warnings=[],
+            has_differences=False)
+        if report_a is None or report_b is None:
+            if report_a is not None or report_b is not None:
+                entry['presence'] = ('removed' if report_b is None
+                                     else 'added')
+                entry['has_differences'] = True
+            documents.append(entry)
+            continue
+        first_cells = coverage_matrix_map(report_a)
+        second_cells = coverage_matrix_map(report_b)
+        cell_sort = lambda item: tuple(str(part) for part in item)
+        for key in sorted(set(second_cells) - set(first_cells),
+                          key=cell_sort):
+            item = second_cells[key]
+            entry['added'].append(dict(
+                cell=item['cell'], label=item['label'],
+                provenance=item.get('provenance'),
+                count=item.get('count')))
+        for key in sorted(set(first_cells) - set(second_cells),
+                          key=cell_sort):
+            item = first_cells[key]
+            removed = dict(
+                cell=item['cell'], label=item['label'],
+                provenance=item.get('provenance'),
+                count=item.get('count'))
+            entry['removed'].append(removed)
+            warning = dict(
+                kind='coverage-cell-removed', document=path,
+                cell=item['label'], provenance=item.get('provenance'),
+                reason='coverage cell removed: %s (%s)' % (
+                    item['label'], path))
+            entry['warnings'].append(warning)
+            all_warnings.append(warning)
+        for key in sorted(set(first_cells) & set(second_cells),
+                          key=cell_sort):
+            first = first_cells[key]
+            second = second_cells[key]
+            fields = []
+            if first.get('count') != second.get('count'):
+                fields.append(dict(field='count',
+                                   first=first.get('count'),
+                                   second=second.get('count')))
+            if first.get('sources') != second.get('sources'):
+                fields.append(dict(field='sources',
+                                   first=first.get('sources'),
+                                   second=second.get('sources')))
+            if first.get('provenance') != second.get('provenance'):
+                fields.append(dict(
+                    field='first_covered_by',
+                    first=first.get('provenance'),
+                    second=second.get('provenance')))
+            if fields:
+                entry['changed'].append(dict(
+                    cell=first['cell'], label=first['label'],
+                    provenance=first.get('provenance'),
+                    second_provenance=second.get('provenance'),
+                    fields=fields))
+        first_sections = coverage_section_cells(report_a)
+        second_sections = coverage_section_cells(report_b)
+        for key in sorted(set(first_sections) - set(second_sections)):
+            section = first_sections[key]
+            provenance = coverage_provenance(
+                report_a, section['dimension'], section['cell'])
+            lost = dict(
+                dimension=section['dimension'], cell=section['cell'],
+                label=section['label'], provenance=provenance)
+            entry['coverage_lost'].append(lost)
+            warning = dict(
+                kind='coverage-cell-lost', document=path,
+                dimension=section['dimension'], cell=section['label'],
+                provenance=provenance,
+                reason='coverage lost for cell %s/%s (%s)' % (
+                    section['dimension'], section['label'], path))
+            entry['warnings'].append(warning)
+            all_warnings.append(warning)
+        for key in sorted(set(second_sections) - set(first_sections)):
+            section = second_sections[key]
+            provenance = coverage_provenance(
+                report_b, section['dimension'], section['cell'])
+            entry['coverage_gained'].append(dict(
+                dimension=section['dimension'], cell=section['cell'],
+                label=section['label'], provenance=provenance))
+        entry['has_differences'] = bool(
+            entry['added'] or entry['removed'] or entry['changed'] or
+            entry['coverage_lost'] or entry['coverage_gained'] or
+            entry.get('presence'))
+        totals['added'] += len(entry['added'])
+        totals['removed'] += len(entry['removed'])
+        totals['changed'] += len(entry['changed'])
+        totals['coverage_lost'] += len(entry['coverage_lost'])
+        totals['coverage_gained'] += len(entry['coverage_gained'])
+        documents.append(entry)
+    return dict(
+        available=any(item['first_available'] and item['second_available']
+                      for item in documents),
+        documents=documents,
+        warnings=all_warnings,
+        has_differences=any(item['has_differences'] for item in documents),
+        **totals)
+
+
 def main(argv):
     key_path = None
     trust_path = None
@@ -380,10 +622,14 @@ def main(argv):
                                     'validation'))
     timing_comparison = compare_timings(
         documents_first, documents_second)
+    coverage_matrix_comparison = compare_coverage_cells(
+        documents_first, documents_second)
     summary_changed = any(
         bool(entry['differences'])
         for category in summary_differences.values()
         for entry in category.values())
+    coverage_cell_changed = bool(
+        coverage_matrix_comparison.get('has_differences'))
     warnings = []
     for side, validation in (('first', validation_first),
                              ('second', validation_second)):
@@ -391,6 +637,8 @@ def main(argv):
             item = dict(warning)
             item['package'] = side
             warnings.append(item)
+    for warning in coverage_matrix_comparison.get('warnings', []):
+        warnings.append(dict(warning))
     compatible = bool(validation_first.get('compatible') and
                       validation_second.get('compatible'))
     has_file_changes = bool(added or removed or changed)
@@ -422,7 +670,9 @@ def main(argv):
         unchanged_files=unchanged,
         summary_differences=summary_differences,
         timing_comparison=timing_comparison,
-        has_differences=bool(has_file_changes or summary_changed),
+        coverage_matrix_comparison=coverage_matrix_comparison,
+        has_differences=bool(has_file_changes or summary_changed or
+                             coverage_cell_changed),
         physical=False)
     output_path.write_text(json.dumps(report, indent=2))
     html_path = output_path.with_suffix('.html')

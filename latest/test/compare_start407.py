@@ -53,5 +53,9 @@ report = dict(
         differences=differences),
     physical=False)
 Path('start407-comparison.json').write_text(json.dumps(report, indent=2))
+import cpu0_compare_html
+Path('start407-comparison.html').write_text(
+    cpu0_compare_html.build_html(report, Path('start407-comparison.json')))
 print('PASS jr_start407 startup compared for CPU0 50.00.07 and 50.01.01,',
       'differences:', sorted(differences))
+print('PASS CPU0 comparison HTML: start407-comparison.html')

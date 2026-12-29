@@ -24,7 +24,7 @@ USAGE = (
     'usage: run_history.py summary --reports DIR --arm-reports DIR '
     '--output FILE [--key-result R --chain-result R --arm-result R]\n'
     '       run_history.py history --output-json FILE --output-html FILE '
-    '[--limit N] [--current-summary FILE]\n'
+    '[--output-timings-html FILE] [--limit N] [--current-summary FILE]\n'
     '       run_history.py render --history FILE --output-html FILE')
 
 
@@ -87,6 +87,78 @@ def extract_coverage(reports_root):
     return None
 
 
+def extract_stage_timings(reports_root):
+    paths = pr_comment_ci.json_files(reports_root, 'chain-timings.json')
+    if not paths:
+        paths = pr_comment_ci.json_files(reports_root, '*-timings.json')
+    stages = {}
+    sources = []
+    for path in paths:
+        data = pr_comment_ci.load_json_file(path)
+        if not isinstance(data, dict) or \
+                not isinstance(data.get('stages'), list):
+            continue
+        relative = str(path)
+        try:
+            relative = str(Path(path).relative_to(Path(reports_root)))
+        except ValueError:
+            pass
+        sources.append(relative)
+        for item in data.get('stages') or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get('name')
+            if not isinstance(name, str) or not name:
+                continue
+            try:
+                seconds = max(0.0, float(item.get('duration_seconds', 0) or 0))
+            except (TypeError, ValueError):
+                seconds = 0.0
+            try:
+                budget = item.get('budget_seconds')
+                budget = None if budget is None else float(budget)
+            except (TypeError, ValueError):
+                budget = None
+            exceeded = item.get('budget_exceeded')
+            if not isinstance(exceeded, bool):
+                exceeded = (seconds > budget
+                            if budget is not None else False)
+            source = item.get('budget_source')
+            if source not in ('file', 'default'):
+                source = None
+            current = stages.get(name)
+            if current is None:
+                stages[name] = dict(
+                    name=name, duration_seconds=round(seconds, 3),
+                    budget_seconds=(None if budget is None
+                                    else round(budget, 3)),
+                    budget_exceeded=exceeded,
+                    budget_status='warning' if exceeded else 'ok',
+                    budget_source=source, samples=1)
+            else:
+                current['duration_seconds'] = round(
+                    max(current['duration_seconds'], seconds), 3)
+                current['samples'] += 1
+                if exceeded:
+                    current['budget_exceeded'] = True
+                    current['budget_status'] = 'warning'
+                if current.get('budget_seconds') is None and \
+                        budget is not None:
+                    current['budget_seconds'] = round(budget, 3)
+                if current.get('budget_source') is None and source:
+                    current['budget_source'] = source
+    ordered = [stages[name] for name in sorted(stages)]
+    total = sum(item['duration_seconds'] for item in ordered)
+    return dict(
+        format='chain-stage-timing-summary-v1',
+        sources=sources,
+        stages=ordered,
+        total_seconds=round(total, 3),
+        over_budget=[item['name'] for item in ordered
+                     if item['budget_exceeded']],
+        physical=False)
+
+
 def fallback_artifact_names(reports_root, arm_root):
     names = []
     for root in (reports_root, arm_root):
@@ -146,6 +218,7 @@ def build_summary(reports_root, arm_root, results):
     run_url = run_url_for(run_id)
     junit = extract_junit(reports_root)
     coverage = extract_coverage(reports_root)
+    stage_timings = extract_stage_timings(reports_root)
     artifacts = artifact_links(reports_root, arm_root, run_url)
     jobs = {}
     for name in ('package-key', 'chain-gate', 'arm-divergence'):
@@ -170,6 +243,7 @@ def build_summary(reports_root, arm_root, results):
         junit_failures=junit.get('failures'),
         junit_reports=junit.get('reports'),
         coverage=coverage,
+        stage_timings=stage_timings,
         artifacts=artifacts,
         physical=False)
 
@@ -245,6 +319,7 @@ def minimal_entry(run_item):
         junit_failures=None,
         junit_reports=0,
         coverage=None,
+        stage_timings=None,
         artifacts=[],
         summary_available=False,
         physical=False)
@@ -515,6 +590,349 @@ def build_history_html(history):
     return '\n'.join(lines) + '\n'
 
 
+def timing_runs(history):
+    runs = history.get('runs') if isinstance(history, dict) else []
+    if not isinstance(runs, list):
+        runs = []
+    result = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        timings = run.get('stage_timings')
+        if not isinstance(timings, dict):
+            continue
+        stages = timings.get('stages')
+        if not isinstance(stages, list):
+            continue
+        parsed = []
+        for item in stages:
+            if not isinstance(item, dict):
+                continue
+            name = item.get('name')
+            if not isinstance(name, str) or not name:
+                continue
+            try:
+                seconds = max(0.0, float(
+                    item.get('duration_seconds', 0) or 0))
+            except (TypeError, ValueError):
+                seconds = 0.0
+            try:
+                budget = item.get('budget_seconds')
+                budget = None if budget is None else float(budget)
+            except (TypeError, ValueError):
+                budget = None
+            exceeded = item.get('budget_exceeded')
+            if not isinstance(exceeded, bool):
+                exceeded = (seconds > budget
+                            if budget is not None else False)
+            parsed.append(dict(name=name, seconds=seconds, budget=budget,
+                               exceeded=exceeded))
+        if parsed:
+            result.append((run, parsed))
+    result.reverse()
+    return result
+
+
+def stage_timing_summary(timing_runs_list):
+    stages = {}
+    for run, items in timing_runs_list:
+        for item in items:
+            entry = stages.setdefault(item['name'], dict(
+                values=[], budgets=[], exceeded=0, latest_exceeded=False))
+            entry['values'].append(item['seconds'])
+            if item['budget'] is not None:
+                entry['budgets'].append(item['budget'])
+            if item['exceeded']:
+                entry['exceeded'] += 1
+            entry['latest_exceeded'] = item['exceeded']
+    rows = []
+    for name, entry in stages.items():
+        values = entry['values']
+        if not values:
+            continue
+        latest = values[-1]
+        budgets = entry['budgets']
+        budget = budgets[-1] if budgets else None
+        rows.append(dict(
+            name=name,
+            current=latest,
+            average=round(sum(values) / len(values), 3),
+            maximum=max(values),
+            budget=budget,
+            exceeded=bool(entry['latest_exceeded']),
+            over_budget_runs=entry['exceeded'],
+            runs=len(values)))
+    rows.sort(key=lambda item: (-item['current'], item['name']))
+    return rows
+
+
+def build_timing_trends_html(history):
+    timing_runs_list = timing_runs(history)
+    rows = stage_timing_summary(timing_runs_list)
+    runs = [run for run, _items in timing_runs_list]
+    latest = runs[-1] if runs else None
+    slowest = rows[0] if rows else None
+    latest_over = 0
+    if timing_runs_list:
+        latest_over = sum(
+            1 for item in timing_runs_list[-1][1] if item['exceeded'])
+    chart_runs = []
+    stage_names = [row['name'] for row in rows]
+    series = {}
+    for name in stage_names:
+        series[name] = [None] * len(timing_runs_list)
+    for index, (run, items) in enumerate(timing_runs_list):
+        label = ('run #%s' % run.get('run_number')
+                 if run.get('run_number') not in (None, '')
+                 else 'run %s' % (run.get('run_id') or index + 1))
+        chart_runs.append(dict(
+            label=label, time=str(run.get('time') or ''),
+            url=str(run.get('run_url') or '')))
+        for item in items:
+            if item['name'] in series:
+                series[item['name']][index] = round(item['seconds'], 3)
+    budgets = {}
+    for row in rows:
+        budgets[row['name']] = row.get('budget')
+    chart_data = dict(
+        runs=chart_runs,
+        stages=[dict(name=name, values=series[name],
+                     budget=budgets.get(name))
+                for name in stage_names])
+    data_json = json.dumps(chart_data, sort_keys=True,
+                           ensure_ascii=False).replace('</', '<\\/')
+    lines = [
+        '<!doctype html>',
+        '<html lang="en"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<title>Chain Stage Timing Trends</title>',
+        '<style>',
+        'body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;'
+        'margin:24px;color:#17202a;background:#f7f9fb}',
+        'h1{font-size:1.6rem;margin:0 0 12px}',
+        'h2{font-size:1.15rem;margin:26px 0 8px;border-bottom:1px solid #d5dbe2;'
+        'padding-bottom:4px}',
+        '.cards{display:grid;grid-template-columns:repeat(auto-fit,'
+        'minmax(220px,1fr));gap:12px;margin:12px 0 20px}',
+        '.card{background:#fff;border:1px solid #d5dbe2;border-radius:6px;'
+        'padding:12px 14px}',
+        '.card-title{font-size:.85rem;font-weight:700;text-transform:uppercase;'
+        'letter-spacing:.04em;color:#4a5560;margin-bottom:6px}',
+        '.metric{font-size:1.35rem;font-weight:700;margin:4px 0}',
+        '.meta{font-size:.82rem;color:#4a5560}',
+        '.pass{background:#1e7e34;color:#fff;padding:2px 6px;border-radius:3px;'
+        'font-weight:600}',
+        '.fail{background:#b02a37;color:#fff;padding:2px 6px;border-radius:3px;'
+        'font-weight:600}',
+        '.warn{background:#8a6d00;color:#fff;padding:2px 6px;border-radius:3px;'
+        'font-weight:700}',
+        '.slow{background:#4a5560;color:#fff;padding:2px 6px;border-radius:3px;'
+        'font-weight:600}',
+        'table{border-collapse:collapse;width:100%;background:#fff;'
+        'font-size:.88rem;margin:8px 0 18px}',
+        'th,td{border:1px solid #d5dbe2;padding:5px 7px;text-align:left;'
+        'vertical-align:top;word-break:break-word}',
+        'th{background:#eef2f6}',
+        'code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;'
+        'font-size:.84rem}',
+        '#timing-series{display:flex;flex-wrap:wrap;gap:10px 16px;'
+        'margin:10px 0;padding:10px;background:#fff;border:1px solid #d5dbe2;'
+        'border-radius:5px}',
+        '#timing-series label{font-size:.84rem;display:inline-flex;'
+        'align-items:center;gap:5px}',
+        '#timing-chart{background:#fff;border:1px solid #d5dbe2;border-radius:5px;'
+        'padding:10px;overflow-x:auto}',
+        '#timing-chart svg{display:block;max-width:100%;height:auto}',
+        '.chart-empty{color:#4a5560;font-size:.85rem;margin:8px}',
+        html_table_filter.STYLE,
+        '</style></head><body>',
+        '<h1>Chain Stage Timing Trends</h1>',
+        html_table_filter.TOOLBAR,
+        '<div class="cards">',
+    ]
+    if slowest is None:
+        lines.append(
+            '<div class="card"><div class="card-title">Slowest stage</div>'
+            '<p>No stage timing data recorded yet.</p></div>')
+    else:
+        lines.append(
+            '<div class="card"><div class="card-title">Slowest stage</div>'
+            '<div class="metric">%s</div>'
+            '<p class="meta">%.3f s in the latest run</p></div>' % (
+                esc(slowest['name']), slowest['current']))
+    lines.append(
+        '<div class="card"><div class="card-title">Over-budget stages</div>'
+        '<div class="metric">%d</div>'
+        '<p class="meta">in the latest run</p></div>' % latest_over)
+    lines.append(
+        '<div class="card"><div class="card-title">Runs tracked</div>'
+        '<div class="metric">%d</div>'
+        '<p class="meta">%s</p></div>' % (
+            len(timing_runs_list),
+            ('latest: ' + esc(latest.get('time') or '-'))
+            if latest else 'no run summaries with stage timings'))
+    lines.append('</div>')
+    lines.append(
+        '<div class="filter-bar"><strong>Stages on chart:</strong>'
+        '<div id="timing-series"></div></div>')
+    lines.append('<h2>Stage Trends</h2>')
+    lines.append(
+        '<div id="timing-chart" data-runs="%d"></div>' % len(timing_runs_list))
+    lines.append('<h2>Stage Summary</h2>')
+    if not rows:
+        lines.append('<p>No stage timing data recorded yet.</p>')
+    else:
+        lines.append(
+            '<table><thead><tr><th>Stage</th><th>Current (s)</th>'
+            '<th>Average (s)</th><th>Max (s)</th><th>Budget (s)</th>'
+            '<th>Status</th><th>Over budget runs</th></tr></thead><tbody>')
+        for row in rows:
+            budget = row.get('budget')
+            budget_text = '-' if budget is None else '%.3f' % budget
+            if row['exceeded']:
+                status = ('<span class="warn">WARNING: OVER BUDGET</span>')
+            else:
+                status = '<span class="pass">PASS</span>'
+            stage_cell = esc(row['name'])
+            if slowest is not None and row['name'] == slowest['name']:
+                stage_cell = ('<span class="slow">SLOWEST</span> ' +
+                              stage_cell)
+            lines.append(
+                '<tr><td>%s</td><td>%.3f</td><td>%.3f</td><td>%.3f</td>'
+                '<td>%s</td><td>%s</td><td>%d</td></tr>' % (
+                    stage_cell, row['current'], row['average'],
+                    row['maximum'], esc(budget_text), status,
+                    row['over_budget_runs']))
+        lines.append('</tbody></table>')
+    lines.append('<p class="meta">Generated %s from workflow run summaries.'
+                 '</p>' % esc(history.get('generated_at') or ''))
+    lines.append('<script>window.__STAGE_TIMING_DATA__ = %s;</script>' %
+                 data_json)
+    lines.append(r'''<script>
+(function(){
+  var data = window.__STAGE_TIMING_DATA__ || {runs:[], stages:[]};
+  var controls = document.getElementById('timing-series');
+  var container = document.getElementById('timing-chart');
+  if(!controls || !container) return;
+  var palette = ['#1f5fa8','#b03a2e','#1e7e34','#8a6d00','#6c3483',
+                 '#117a65','#a04000','#2e4053','#7d6608','#512e5f'];
+  function draw(){
+    container.innerHTML = '';
+    var selected = [];
+    Array.prototype.forEach.call(
+      controls.querySelectorAll('input[type=checkbox]'), function(box){
+        if(!box.checked) return;
+        var stage = data.stages[parseInt(box.value, 10)];
+        if(stage) selected.push(stage);
+      });
+    if(!data.runs.length || !selected.length){
+      var empty = document.createElement('div');
+      empty.className = 'chart-empty';
+      empty.textContent = data.runs.length
+        ? 'Select at least one stage to draw the trend chart.'
+        : 'No stage timing runs recorded yet.';
+      container.appendChild(empty);
+      return;
+    }
+    var width = Math.max(640, 120 + data.runs.length * 70);
+    var height = 320, left = 62, right = 24, top = 20, bottom = 68;
+    var plotW = width - left - right, plotH = height - top - bottom;
+    var maxValue = 1;
+    selected.forEach(function(stage){
+      stage.values.forEach(function(value){
+        if(typeof value === 'number' && value > maxValue) maxValue = value;
+      });
+      if(typeof stage.budget === 'number' && stage.budget > maxValue)
+        maxValue = stage.budget;
+    });
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+    svg.setAttribute('width', width);
+    svg.setAttribute('height', height);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Stage timing trends chart');
+    function add(name, attrs, text){
+      var node = document.createElementNS(ns, name);
+      Object.keys(attrs || {}).forEach(function(key){
+        node.setAttribute(key, attrs[key]);
+      });
+      if(text !== undefined) node.textContent = text;
+      svg.appendChild(node);
+      return node;
+    }
+    function xFor(index){
+      if(data.runs.length === 1) return left + plotW / 2;
+      return left + (plotW * index) / (data.runs.length - 1);
+    }
+    function yFor(value){
+      return top + plotH - (plotH * value / maxValue);
+    }
+    for(var g = 0; g <= 4; g += 1){
+      var value = maxValue * g / 4;
+      var y = yFor(value);
+      add('line', {x1: left, y1: y, x2: left + plotW, y2: y,
+                   stroke: '#e1e6eb', 'stroke-width': 1});
+      add('text', {x: left - 8, y: y + 4, 'text-anchor': 'end',
+                   'font-size': 11, fill: '#4a5560'}, value.toFixed(2));
+    }
+    add('line', {x1: left, y1: top, x2: left, y2: top + plotH,
+                 stroke: '#9aa7b4', 'stroke-width': 1});
+    add('line', {x1: left, y1: top + plotH, x2: left + plotW,
+                 y2: top + plotH, stroke: '#9aa7b4', 'stroke-width': 1});
+    data.runs.forEach(function(run, index){
+      var x = xFor(index);
+      var text = add('text', {x: x, y: top + plotH + 18,
+        'text-anchor': 'end', 'font-size': 10, fill: '#4a5560'},
+        run.label);
+      text.setAttribute('transform', 'rotate(-35 ' + x + ' ' +
+                        (top + plotH + 18) + ')');
+    });
+    selected.forEach(function(stage, index){
+      var color = palette[index % palette.length];
+      var points = [];
+      stage.values.forEach(function(value, runIndex){
+        if(typeof value !== 'number') return;
+        points.push([xFor(runIndex), yFor(value)]);
+      });
+      if(points.length > 1){
+        add('polyline', {
+          points: points.map(function(point){
+            return point[0].toFixed(1) + ',' + point[1].toFixed(1);
+          }).join(' '),
+          fill: 'none', stroke: color, 'stroke-width': 2.2});
+      }
+      points.forEach(function(point){
+        add('circle', {cx: point[0], cy: point[1], r: 3.2, fill: color});
+      });
+      var legendY = top + 14 + index * 18;
+      add('line', {x1: left + plotW - 150, y1: legendY - 4,
+                   x2: left + plotW - 122, y2: legendY - 4,
+                   stroke: color, 'stroke-width': 2.2});
+      add('text', {x: left + plotW - 116, y: legendY,
+                   'font-size': 11, fill: '#17202a'}, stage.name);
+    });
+    container.appendChild(svg);
+  }
+  data.stages.forEach(function(stage, index){
+    var label = document.createElement('label');
+    var box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = String(index);
+    box.checked = index < 3;
+    box.addEventListener('change', draw);
+    label.appendChild(box);
+    label.appendChild(document.createTextNode(stage.name));
+    controls.appendChild(label);
+  });
+  draw();
+})();
+</script>''')
+    lines.append(html_table_filter.SCRIPT)
+    lines.append('</body></html>')
+    return '\n'.join(lines) + '\n'
+
+
 def write_text(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -567,6 +985,7 @@ def command_summary(argv):
 def command_history(argv):
     output_json = Path('chain-gate-history.json')
     output_html = Path('chain-gate-history.html')
+    output_timings_html = Path('chain-stage-timings.html')
     limit = DEFAULT_HISTORY_LIMIT
     current_summary = None
     index = 0
@@ -577,6 +996,10 @@ def command_history(argv):
             index += 2
         elif arg in ('--output-html', '--html') and index + 1 < len(argv):
             output_html = Path(argv[index + 1])
+            index += 2
+        elif arg in ('--output-timings-html', '--timings-html') and \
+                index + 1 < len(argv):
+            output_timings_html = Path(argv[index + 1])
             index += 2
         elif arg == '--limit' and index + 1 < len(argv):
             limit = max(1, to_int(argv[index + 1], DEFAULT_HISTORY_LIMIT))
@@ -595,11 +1018,12 @@ def command_history(argv):
         physical=False)
     write_text(output_json, json.dumps(history, indent=2) + '\n')
     write_text(output_html, build_history_html(history))
+    write_text(output_timings_html, build_timing_trends_html(history))
     print('PASS run history: runs=%d passed=%d output_json=%s '
-          'output_html=%s' % (
+          'output_html=%s output_timings_html=%s' % (
               len(runs),
               sum(1 for item in runs if item.get('result') == 'success'),
-              output_json, output_html))
+              output_json, output_html, output_timings_html))
     return 0
 
 

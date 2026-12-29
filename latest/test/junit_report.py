@@ -171,7 +171,34 @@ def budget_config_cases(report):
     return cases
 
 
+def long_cycle_cases(report):
+    cases = []
+    for entry in report.get('cases', []) or []:
+        if not isinstance(entry, dict):
+            continue
+        name = 'cycle:%s' % entry.get('cycle', '?')
+        if entry.get('ok'):
+            cases.append(case(name))
+        else:
+            errors = entry.get('errors', [])
+            message = errors[0] if errors else 'long cycle failed'
+            cases.append(case(name, message, json.dumps(entry)))
+    if not cases:
+        cases.append(case('long-cycle', 'no cycles recorded',
+                          json.dumps(report.get('summary', {}))))
+        return cases
+    summary = report.get('summary', {})
+    failed = summary.get('failed')
+    if failed not in (None, 0):
+        cases.append(case('long-cycle:summary',
+                          'long cycle failures reported: %s' % failed,
+                          json.dumps(summary)))
+    return cases
+
+
 def report_cases(report, path):
+    if report.get('format') == 'chain-long-cycle-test-v1':
+        return long_cycle_cases(report)
     if report.get('format') == 'chain-budget-config-test-v1':
         return budget_config_cases(report)
     if ('valid' in report or 'valid_timelines' in report or
@@ -193,7 +220,8 @@ def report_cases(report, path):
 def discover_reports():
     paths = []
     for pattern in ('*-validation.json', '*-divergence.json',
-                    '*-coverage.json', 'budget-config-test.json'):
+                    '*-coverage.json', 'budget-config-test.json',
+                    'long-cycle.json'):
         for path in sorted(Path('.').glob(pattern)):
             if path not in paths:
                 paths.append(path)

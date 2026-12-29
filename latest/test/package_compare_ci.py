@@ -105,6 +105,41 @@ def fmt_percent(value):
     return '%+.1f%%' % float(item)
 
 
+def coverage_cell_changes(diff_report):
+    result = dict(available=False, added=0, removed=0, changed=0,
+                  coverage_lost=0, coverage_gained=0, documents=[],
+                  warnings=[])
+    if not isinstance(diff_report, dict):
+        return result
+    comparison = diff_report.get('coverage_matrix_comparison')
+    if not isinstance(comparison, dict):
+        return result
+    result['available'] = bool(comparison.get('available'))
+    for key in ('added', 'removed', 'changed', 'coverage_lost',
+                'coverage_gained'):
+        value = number(comparison.get(key))
+        result[key] = int(value) if value is not None else 0
+    documents = comparison.get('documents')
+    if isinstance(documents, list):
+        for document in documents:
+            if not isinstance(document, dict):
+                continue
+            entry = dict(document=document.get('document', ''))
+            for key in ('added', 'removed', 'changed', 'coverage_lost',
+                        'coverage_gained'):
+                items = document.get(key)
+                entry[key] = [item for item in (items or [])
+                              if isinstance(item, dict)]
+            if document.get('presence'):
+                entry['presence'] = document.get('presence')
+            result['documents'].append(entry)
+    warnings = comparison.get('warnings')
+    if isinstance(warnings, list):
+        result['warnings'] = [dict(item) for item in warnings
+                              if isinstance(item, dict)]
+    return result
+
+
 def timing_regressions(diff_report):
     result = []
     if not isinstance(diff_report, dict):
@@ -247,6 +282,56 @@ def build_summary(ci_report, diff_report):
                     md_escape(change.get('previous')),
                     md_escape(change.get('current'))))
         lines.append('')
+    coverage_rows = []
+    for document in (ci_report.get('coverage_cells') or {}).get(
+            'documents', []) or []:
+        if not isinstance(document, dict):
+            continue
+        doc_name = document.get('document', '')
+        for item in document.get('added', []) or []:
+            coverage_rows.append((
+                doc_name, 'added', item.get('label', ''),
+                item.get('provenance'), ''))
+        for item in document.get('removed', []) or []:
+            coverage_rows.append((
+                doc_name, 'removed', item.get('label', ''),
+                item.get('provenance'), ''))
+        for item in document.get('changed', []) or []:
+            fields = ', '.join(
+                str(field.get('field')) for field in item.get('fields', [])
+                if isinstance(field, dict))
+            coverage_rows.append((
+                doc_name, 'changed', item.get('label', ''),
+                item.get('provenance'), fields))
+        for item in document.get('coverage_lost', []) or []:
+            coverage_rows.append((
+                doc_name, 'coverage-lost',
+                '%s/%s' % (item.get('dimension', ''),
+                           item.get('label', '')),
+                item.get('provenance'), ''))
+        for item in document.get('coverage_gained', []) or []:
+            coverage_rows.append((
+                doc_name, 'coverage-gained',
+                '%s/%s' % (item.get('dimension', ''),
+                           item.get('label', '')),
+                item.get('provenance'), ''))
+        if document.get('presence'):
+            coverage_rows.append((
+                doc_name, str(document.get('presence')), 'report', None, ''))
+    if coverage_rows:
+        lines.extend([
+            '### Coverage matrix cell changes (%d)' % len(coverage_rows),
+            '',
+            '| Document | Change | Cell | First coverage provenance | '
+            'Fields |',
+            '| --- | --- | --- | --- | --- |'])
+        for doc_name, change, cell, provenance, fields in coverage_rows:
+            lines.append('| %s | %s | %s | %s | %s |' % (
+                md_escape(doc_name), md_escape(change), md_escape(cell),
+                md_escape(json.dumps(provenance, sort_keys=True)
+                          if provenance is not None else '-'),
+                md_escape(fields)))
+        lines.append('')
     timing_rows = ci_report.get('timing_regressions') or []
     if timing_rows:
         lines.extend([
@@ -278,7 +363,8 @@ def build_summary(ci_report, diff_report):
         lines.append('')
     other_warnings = [
         item for item in ci_report['warnings']
-        if not str(item.get('kind', '')).startswith('timing-')]
+        if not str(item.get('kind', '')).startswith(
+            ('timing-', 'coverage-cell-'))]
     if other_warnings:
         lines.extend(['### Warnings', ''])
         for item in other_warnings:
@@ -287,9 +373,11 @@ def build_summary(ci_report, diff_report):
                 md_escape(item.get('reason', ''))))
         lines.append('')
     if ci_report['valid'] and not ci_report['removed_files'] and \
-            not ci_report['coverage_decreases'] and not timing_rows:
-        lines.append('Package files, coverage summaries and stage timings '
-                     'did not regress against the previous successful run.')
+            not ci_report['coverage_decreases'] and not timing_rows and \
+            not coverage_rows:
+        lines.append('Package files, coverage summaries, coverage cells and '
+                     'stage timings did not regress against the previous '
+                     'successful run.')
     return '\n'.join(lines)
 
 
@@ -363,6 +451,7 @@ def main(argv):
     removed_files = []
     decreases = []
     timing_issues = timing_regressions(diff_report)
+    coverage_cells = coverage_cell_changes(diff_report)
     if isinstance(diff_report, dict):
         removed_files = [
             dict(path=item.get('path', ''), size=item.get('size'),
@@ -420,6 +509,7 @@ def main(argv):
         removed_files=removed_files,
         coverage_decreases=decreases,
         timing_regressions=timing_issues,
+        coverage_cells=coverage_cells,
         errors=errors,
         warnings=warnings,
         valid=not errors,
@@ -438,13 +528,18 @@ def main(argv):
             print('::warning title=Package compare::cannot write step '
                   'summary: %s' % escape_command(error))
     print('%s package CI comparison: previous=%s added=%d removed=%d '
-          'changed=%d coverage_decreases=%d timing_regressions=%d '
-          'report=%s' % (
+          'changed=%d coverage_decreases=%d coverage_cells=%d '
+          'timing_regressions=%d report=%s' % (
               'PASS' if ci_report['valid'] else 'FAIL',
               'available' if previous_available else 'none',
               ci_report['added'], ci_report['removed_count'],
-              ci_report['changed'], len(decreases), len(timing_issues),
-              report_path))
+              ci_report['changed'], len(decreases),
+              sum(len(document.get(key, []) or [])
+                  for document in (coverage_cells.get('documents') or [])
+                  for key in ('added', 'removed', 'changed',
+                              'coverage_lost', 'coverage_gained'))
+              if isinstance(coverage_cells, dict) else 0,
+              len(timing_issues), report_path))
     return 0 if ci_report['valid'] else 1
 
 

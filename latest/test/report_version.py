@@ -36,6 +36,7 @@ CHAIN_SCRIPTS = (
     'test/pr_comment_ci.py',
     'test/schedule_issue_ci.py',
     'test/run_history.py',
+    'test/cpu0_compare_html.py',
     'test/release_publish.py',
     'test/package_trust.py',
     'test/report_version.py',
@@ -53,6 +54,7 @@ CHAIN_SCRIPTS = (
     'test/divergence_reproducer.py',
     'test/record_chain.c',
     'test/replay_chain.c',
+    'test/long_cycle.c',
 )
 
 REPORT_SCHEMAS = {
