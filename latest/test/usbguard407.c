@@ -886,6 +886,9 @@ static void test_auto_restart_bounded_and_manual_reset(void)
     assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_WAIT_READY);
     assert(jr_usbguard407_update(&f.guard) == 1);
     assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_HEALTHY);
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 1);
+    assert(!f.guard.stabilizing && f.guard.recovery_attempts == 0);
 
     unsigned phones = 0;
     f.count_result = 0;
