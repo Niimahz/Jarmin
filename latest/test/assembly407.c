@@ -1383,8 +1383,9 @@ static void test_full_session(void)
     uint32_t mts = 0;
     assert(jr_assembly407_mic_read(&a, mic_samples, 2, &got, &mts) == 1);
     assert(got == 1 && mts == 100 && f.mic_read_calls == 1);
-    assert(mic_samples[0] == (int16_t)0x1234 &&
-           mic_samples[1] == (int16_t)0xabcd);
+    assert(a.media.mic_highpass_active && a.media.mic_highpass_hz == 120 &&
+           a.media.mic_filtered_frames == 1);
+    assert(mic_samples[0] == 4588 && mic_samples[1] == -21225);
 
     assert(base->video_config(base->ctx, 640, 480, 30, NULL, 0) == 1);
     assert(base->video_frame(base->ctx, frame_nal, sizeof frame_nal) == 1);
@@ -2324,6 +2325,11 @@ static void test_mic_processing_wiring(void)
            a.media.mic_gate_gain_q8 == 256 &&
            a.media.mic_agc_attack_shift == 0 &&
            a.media.mic_gate_release_shift == 0);
+    assert(!a.media.mic_highpass_active &&
+           a.media.mic_highpass_hz == 0 &&
+           a.media.mic_highpass_alpha_q14 == 0);
+    for (unsigned i = 0; i < 8; i++)
+        assert(a.media.mic_hp_x1[i] == 0 && a.media.mic_hp_y1[i] == 0);
 
     f.mic_cfg.gate_threshold = -1;
     assert(base->display_allowed(base->ctx) == 1);
@@ -2331,6 +2337,52 @@ static void test_mic_processing_wiring(void)
     assert(a.media.mic_cfg.gate_threshold == 300 &&
            a.media.mic_cfg.target_level == 6000 &&
            a.media.mic_cfg.limiter_threshold == 24000);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
+static void test_mic_highpass_wiring(void)
+{
+    reset_env();
+    ops.mic_config = mic_config;
+    f.mic_config_result = 1;
+    f.mic_cfg.gate_threshold = 0;
+    f.mic_cfg.target_level = 6000;
+    f.mic_cfg.limiter_threshold = 32767;
+    f.mic_cfg.agc_attack_ms = 1;
+    f.mic_cfg.agc_release_ms = 1;
+    f.mic_cfg.gate_attack_ms = 1;
+    f.mic_cfg.gate_release_ms = 1;
+    f.mic_cfg.min_gain_q8 = 256;
+    f.mic_cfg.max_gain_q8 = 256;
+    f.mic_cfg.highpass_hz = 120;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.mic_config_calls == 1 && a.media.mic_processing);
+    assert(a.media.mic_highpass_active && a.media.mic_highpass_hz == 120 &&
+           a.media.mic_highpass_alpha_q14 == 16133u);
+
+    const unsigned char wire[4] = {0x12, 0x34, 0xab, 0xcd};
+    memcpy(f.mic_data, wire, sizeof wire);
+    f.mic_data_bytes = sizeof wire;
+    f.mic_give = 1;
+    int16_t out[2] = {0, 0};
+    size_t got = 0;
+    uint32_t ts = 0;
+    assert(jr_assembly407_mic_read(&a, out, 2, &got, &ts) == 1);
+    assert(got == 1 && ts == 100 && out[0] == 4588 && out[1] == -21225);
+    assert(a.media.mic_filtered_frames == 1 &&
+           a.media.mic_filter_clipped_frames == 0);
+
+    base->display_restore(base->ctx);
+    assert(!a.media.mic_open && !a.media.mic_processing &&
+           !a.media.mic_highpass_active &&
+           a.media.mic_highpass_hz == 0 &&
+           a.media.mic_highpass_alpha_q14 == 0);
+    for (unsigned i = 0; i < 8; i++)
+        assert(a.media.mic_hp_x1[i] == 0 && a.media.mic_hp_y1[i] == 0);
+    assert(a.media.mic_filtered_frames == 1);
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
@@ -2810,6 +2862,7 @@ int main(void)
     test_usb_guard_recovery();
     test_usb_guard_clean_detach();
     test_mic_processing_wiring();
+    test_mic_highpass_wiring();
     test_output_settings_persistence();
     test_display_idle_sleep();
     test_audio_route_handoff();

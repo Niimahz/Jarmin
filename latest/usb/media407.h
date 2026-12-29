@@ -17,6 +17,7 @@ struct jr_media407_mic_config {
     uint16_t agc_attack_ms, agc_release_ms;
     uint16_t gate_attack_ms, gate_release_ms;
     uint16_t min_gain_q8, max_gain_q8;
+    uint16_t highpass_hz;
 };
 
 struct jr_media407_ops {
@@ -71,6 +72,11 @@ struct jr_media407 {
     unsigned mic_agc_attack_shift, mic_agc_release_shift;
     unsigned mic_gate_attack_shift, mic_gate_release_shift;
     unsigned mic_gated_frames, mic_limited_frames, mic_saturated_frames;
+    unsigned mic_filtered_frames, mic_filter_clipped_frames;
+    int mic_highpass_active;
+    unsigned mic_highpass_hz;
+    uint32_t mic_highpass_alpha_q14;
+    int32_t mic_hp_x1[8], mic_hp_y1[8];
     unsigned mic_config_errors;
     uint8_t *scratch;
     size_t scratch_size;

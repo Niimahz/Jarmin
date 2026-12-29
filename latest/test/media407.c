@@ -193,6 +193,54 @@ static void fill_mic_constant(struct fake *f, unsigned channels,
     f->mic_give_frames = frames;
 }
 
+static const int16_t sine32[32] = {
+    0, 1951, 3827, 5556, 7071, 8315, 9239, 9808,
+    10000, 9808, 9239, 8315, 7071, 5556, 3827, 1951,
+    0, -1951, -3827, -5556, -7071, -8315, -9239, -9808,
+    -10000, -9808, -9239, -8315, -7071, -5556, -3827, -1951
+};
+
+static void fill_mic_sine(struct fake *f, unsigned channels,
+                          uint32_t phase_inc, uint32_t *phase, size_t frames)
+{
+    size_t samples = frames * channels;
+    assert(samples * 2 <= sizeof f->mic_data);
+    for (size_t i = 0; i < frames; i++) {
+        uint32_t p = *phase;
+        unsigned idx = (p >> 27) & 31u;
+        int32_t frac = (int32_t)((p >> 11) & 0xFFFFu);
+        int32_t a = sine32[idx];
+        int32_t b = sine32[(idx + 1) & 31u];
+        int16_t v = (int16_t)(a + (((b - a) * frac) >> 16));
+        uint16_t u = (uint16_t)v;
+        for (unsigned c = 0; c < channels; c++) {
+            size_t pos = (i * channels + c) * 2;
+            f->mic_data[pos] = (unsigned char)(u & 0xff);
+            f->mic_data[pos + 1] = (unsigned char)(u >> 8);
+        }
+        *phase += phase_inc;
+    }
+    f->mic_data_bytes = samples * 2;
+    f->mic_give_frames = frames;
+}
+
+static void highpass_mic_config(struct jr_media407_mic_config *c,
+                                uint16_t hz)
+{
+    *c = (struct jr_media407_mic_config){
+        .gate_threshold = 0,
+        .target_level = 6000,
+        .limiter_threshold = 32767,
+        .agc_attack_ms = 1,
+        .agc_release_ms = 1,
+        .gate_attack_ms = 1,
+        .gate_release_ms = 1,
+        .min_gain_q8 = 256,
+        .max_gain_q8 = 256,
+        .highpass_hz = hz
+    };
+}
+
 static void test_init(void)
 {
     struct env v;
@@ -606,6 +654,212 @@ static void test_mic_processing(void)
     assert(jr_media407_configure_mic(&e.d, NULL) == 0);
 }
 
+static void test_mic_highpass(void)
+{
+    struct jr_media407_mic_config cfg;
+    struct jr_media407_mic_config bad;
+    int16_t out[512];
+    size_t got = 0;
+    uint32_t ts = 0;
+
+    /* Shape validation, disabled filter and defaults. */
+    highpass_mic_config(&cfg, 120);
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    bad = cfg;
+    bad.highpass_hz = 10;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    assert(e.d.mic_config_errors == 1 && e.d.mic_cfg.highpass_hz == 120);
+    bad.highpass_hz = 2001;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    assert(e.d.mic_config_errors == 2 && e.d.mic_cfg.highpass_hz == 120);
+    bad.highpass_hz = 20;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 1);
+    bad.highpass_hz = 2000;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 1);
+    assert(e.d.mic_cfg.highpass_hz == 2000);
+
+    highpass_mic_config(&cfg, 0);
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(jr_media407_mic_start(&e.d, 48000, 1, 30) == 1);
+    assert(!e.d.mic_highpass_active && e.d.mic_highpass_hz == 0 &&
+           e.d.mic_highpass_alpha_q14 == 0);
+    fill_mic_constant(&e.f, 1, 5000, 8);
+    assert(jr_media407_mic_read(&e.d, out, 8, &got, &ts) == 1);
+    assert(got == 8 && ts == 30);
+    for (unsigned i = 0; i < 8; i++) assert(out[i] == 5000);
+    assert(e.d.mic_filtered_frames == 0);
+    jr_media407_mic_stop(&e.d);
+
+    /* Callback configuration rejected by cutoff/rate ratio falls back. */
+    fill_ops(&e, 0, 0);
+    e.ops.mic_config = mic_config;
+    e.f.mic_config_result = 1;
+    highpass_mic_config(&cfg, 2000);
+    e.f.mic_config_value = cfg;
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_mic_start(&e.d, 8000, 1, 40) == 1);
+    assert(e.f.mic_config_calls == 1 && e.d.mic_config_errors == 1);
+    assert(e.d.mic_cfg.highpass_hz == 120 &&
+           e.d.mic_highpass_active && e.d.mic_highpass_hz == 120);
+    jr_media407_mic_stop(&e.d);
+    assert(jr_media407_mic_start(&e.d, 16000, 1, 40) == 1);
+    assert(e.f.mic_config_calls == 2 && e.d.mic_config_errors == 1);
+    assert(e.d.mic_cfg.highpass_hz == 2000 &&
+           e.d.mic_highpass_active && e.d.mic_highpass_hz == 2000);
+    jr_media407_mic_stop(&e.d);
+    assert(jr_media407_mic_start(&e.d, 8000, 1, 50) == 1);
+    assert(e.f.mic_config_calls == 3 && e.d.mic_config_errors == 2);
+    assert(e.d.mic_cfg.highpass_hz == 120 &&
+           e.d.mic_highpass_active && e.d.mic_highpass_hz == 120);
+    bad = cfg;
+    bad.highpass_hz = 2000;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    assert(e.d.mic_config_errors == 3 && e.d.mic_cfg.highpass_hz == 120 &&
+           e.d.mic_highpass_hz == 120 && e.d.mic_highpass_active);
+    highpass_mic_config(&cfg, 200);
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(e.d.mic_cfg.highpass_hz == 200 && e.d.mic_highpass_hz == 200 &&
+           e.d.mic_highpass_active);
+    jr_media407_mic_stop(&e.d);
+
+    /* DC offset removal and filter clipping counter. */
+    highpass_mic_config(&cfg, 120);
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(jr_media407_mic_start(&e.d, 48000, 1, 100) == 1);
+    assert(e.d.mic_highpass_active && e.d.mic_highpass_hz == 120 &&
+           e.d.mic_highpass_alpha_q14 == 16133u);
+    for (unsigned i = 0; i < 8; i++) {
+        assert(e.d.mic_hp_x1[i] == 0 && e.d.mic_hp_y1[i] == 0);
+    }
+    fill_mic_constant(&e.f, 1, 5000, 256);
+    assert(jr_media407_mic_read(&e.d, out, 256, &got, &ts) == 1);
+    assert(got == 256 && ts == 100);
+    assert(out[0] > 4000 && out[0] < 5000);
+    for (unsigned block = 0; block < 3; block++) {
+        fill_mic_constant(&e.f, 1, 5000, 256);
+        assert(jr_media407_mic_read(&e.d, out, 256, &got, &ts) == 1);
+        assert(got == 256 && ts == 100 + (block + 1) * 256);
+    }
+    assert(out[255] >= -20 && out[255] <= 20);
+    assert(e.d.mic_filtered_frames == 1024 &&
+           e.d.mic_filter_clipped_frames == 0 &&
+           e.d.mic_saturated_frames == 0 && e.d.mic_limited_frames == 0);
+    assert(e.d.mic_ts == 1124);
+
+    jr_media407_mic_stop(&e.d);
+    assert(!e.d.mic_highpass_active && e.d.mic_highpass_hz == 0 &&
+           e.d.mic_highpass_alpha_q14 == 0);
+    for (unsigned i = 0; i < 8; i++) {
+        assert(e.d.mic_hp_x1[i] == 0 && e.d.mic_hp_y1[i] == 0);
+    }
+    assert(e.d.mic_filtered_frames == 1024);
+    assert(jr_media407_mic_start(&e.d, 48000, 1, 200) == 1);
+    assert(e.d.mic_highpass_active && e.d.mic_highpass_hz == 120);
+    assert(e.d.mic_filtered_frames == 1024);
+    for (unsigned i = 0; i < 8; i++) {
+        assert(e.d.mic_hp_x1[i] == 0 && e.d.mic_hp_y1[i] == 0);
+    }
+    fill_mic_constant(&e.f, 1, 5000, 1);
+    assert(jr_media407_mic_read(&e.d, out, 1, &got, &ts) == 1);
+    assert(got == 1 && ts == 200 && out[0] > 4000 && out[0] < 5000);
+    jr_media407_mic_stop(&e.d);
+
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(jr_media407_mic_start(&e.d, 48000, 1, 300) == 1);
+    fill_mic_constant(&e.f, 1, 32767, 8);
+    assert(jr_media407_mic_read(&e.d, out, 8, &got, &ts) == 1);
+    assert(e.d.mic_filter_clipped_frames == 0);
+    fill_mic_constant(&e.f, 1, (int16_t)-32768, 1);
+    assert(jr_media407_mic_read(&e.d, out, 1, &got, &ts) == 1);
+    assert(got == 1 && out[0] == -32767);
+    assert(e.d.mic_filter_clipped_frames == 1 &&
+           e.d.mic_filtered_frames == 9 &&
+           e.d.mic_limited_frames == 1);
+    jr_media407_mic_stop(&e.d);
+
+    /* 50 Hz hum attenuation and normal voice pass. */
+    highpass_mic_config(&cfg, 200);
+    cfg.gate_threshold = 0;
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(jr_media407_mic_start(&e.d, 48000, 1, 500) == 1);
+    uint32_t phase = 0;
+    int32_t hum_max = 0;
+    for (unsigned block = 0; block < 8; block++) {
+        fill_mic_sine(&e.f, 1, 4473924u, &phase, 512);
+        assert(jr_media407_mic_read(&e.d, out, 512, &got, &ts) == 1);
+        assert(got == 512);
+        if (block == 7) {
+            for (unsigned i = 0; i < 512; i++) {
+                int32_t m = out[i] < 0 ? -out[i] : out[i];
+                if (m > hum_max) hum_max = m;
+            }
+        }
+    }
+    assert(hum_max < 5000);
+    jr_media407_mic_stop(&e.d);
+
+    phase = 0;
+    int32_t voice_max = 0;
+    assert(jr_media407_mic_start(&e.d, 48000, 1, 900) == 1);
+    for (unsigned block = 0; block < 4; block++) {
+        fill_mic_sine(&e.f, 1, 89478485u, &phase, 512);
+        assert(jr_media407_mic_read(&e.d, out, 512, &got, &ts) == 1);
+        assert(got == 512);
+        if (block == 3) {
+            for (unsigned i = 0; i < 512; i++) {
+                int32_t m = out[i] < 0 ? -out[i] : out[i];
+                if (m > voice_max) voice_max = m;
+            }
+        }
+    }
+    assert(voice_max > 8000 && hum_max * 2 < voice_max);
+    jr_media407_mic_stop(&e.d);
+
+    /* Byte order and RTP timestamp preserved with filter active. */
+    highpass_mic_config(&cfg, 120);
+    fill_ops(&e, 1, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 700) == 1);
+    assert(e.f.mic_be == 1 && e.d.mic_highpass_active);
+    const unsigned char be_wire[4] = {0x12, 0x34, 0xab, 0xcd};
+    memcpy(e.f.mic_data, be_wire, sizeof be_wire);
+    e.f.mic_data_bytes = sizeof be_wire;
+    e.f.mic_give_frames = 1;
+    assert(jr_media407_mic_read(&e.d, out, 1, &got, &ts) == 1);
+    assert(got == 1 && ts == 700 && e.d.mic_ts == 701);
+    assert(out[0] == 4588 && out[1] == -21225);
+    unsigned filtered = e.d.mic_filtered_frames;
+    jr_media407_mic_stop(&e.d);
+    assert(!e.d.mic_open && !e.d.mic_processing &&
+           !e.d.mic_highpass_active && e.d.mic_highpass_hz == 0 &&
+           e.d.mic_highpass_alpha_q14 == 0);
+    for (unsigned i = 0; i < 8; i++) {
+        assert(e.d.mic_hp_x1[i] == 0 && e.d.mic_hp_y1[i] == 0);
+    }
+    assert(e.d.mic_filtered_frames == filtered &&
+           e.d.mic_filter_clipped_frames == 0);
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 700) == 1);
+    assert(e.d.mic_filtered_frames == filtered);
+    for (unsigned i = 0; i < 8; i++) {
+        assert(e.d.mic_hp_x1[i] == 0 && e.d.mic_hp_y1[i] == 0);
+    }
+    memcpy(e.f.mic_data, be_wire, sizeof be_wire);
+    e.f.mic_data_bytes = sizeof be_wire;
+    e.f.mic_give_frames = 1;
+    assert(jr_media407_mic_read(&e.d, out, 1, &got, &ts) == 1);
+    assert(got == 1 && ts == 700 && out[0] == 4588 && out[1] == -21225);
+    jr_media407_mic_stop(&e.d);
+}
+
 static void test_pop_suppression(void)
 {
     fill_ops(&e, 0, 0);
@@ -753,6 +1007,7 @@ int main(void)
     test_endian_and_rtp();
     test_mic();
     test_mic_processing();
+    test_mic_highpass();
     test_pop_suppression();
     test_default_format_config();
     test_output_configuration();

@@ -21,7 +21,8 @@ enum {
     MIC_DEFAULT_GATE_ATTACK_MS = 5,
     MIC_DEFAULT_GATE_RELEASE_MS = 150,
     MIC_DEFAULT_MIN_GAIN_Q8 = 128,
-    MIC_DEFAULT_MAX_GAIN_Q8 = 2048
+    MIC_DEFAULT_MAX_GAIN_Q8 = 2048,
+    MIC_DEFAULT_HIGHPASS_HZ = 120
 };
 
 static void default_mic_config(struct jr_media407_mic_config *c)
@@ -35,6 +36,7 @@ static void default_mic_config(struct jr_media407_mic_config *c)
     c->gate_release_ms = MIC_DEFAULT_GATE_RELEASE_MS;
     c->min_gain_q8 = MIC_DEFAULT_MIN_GAIN_Q8;
     c->max_gain_q8 = MIC_DEFAULT_MAX_GAIN_Q8;
+    c->highpass_hz = MIC_DEFAULT_HIGHPASS_HZ;
 }
 
 static void copy_mic_config(struct jr_media407_mic_config *dst,
@@ -49,6 +51,7 @@ static void copy_mic_config(struct jr_media407_mic_config *dst,
     dst->gate_release_ms = src->gate_release_ms;
     dst->min_gain_q8 = src->min_gain_q8;
     dst->max_gain_q8 = src->max_gain_q8;
+    dst->highpass_hz = src->highpass_hz;
 }
 
 static int valid_mic_config(const struct jr_media407_mic_config *c)
@@ -67,7 +70,17 @@ static int valid_mic_config(const struct jr_media407_mic_config *c)
     if (c->min_gain_q8 < 16 || c->min_gain_q8 > 4096 ||
         c->max_gain_q8 < 16 || c->max_gain_q8 > 4096 ||
         c->min_gain_q8 > c->max_gain_q8) return 0;
+    if (c->highpass_hz && (c->highpass_hz < 20 || c->highpass_hz > 2000))
+        return 0;
     return 1;
+}
+
+static int valid_mic_highpass_rate(const struct jr_media407_mic_config *c,
+                                   unsigned rate)
+{
+    if (!c || !rate) return 0;
+    if (!c->highpass_hz) return 1;
+    return (uint32_t)c->highpass_hz * 8u <= rate;
 }
 
 static unsigned time_shift(uint32_t rate, uint16_t ms)
@@ -99,6 +112,51 @@ static unsigned clamp_mic_gain(const struct jr_media407_mic_config *c,
     return gain;
 }
 
+static unsigned ratio_q12(unsigned num, unsigned den)
+{
+    if (!den) return 0;
+    unsigned q = 0;
+    for (int i = 0; i < 12; i++) {
+        num <<= 1;
+        q <<= 1;
+        if (num >= den) {
+            num -= den;
+            q |= 1;
+        }
+    }
+    return q;
+}
+
+static void reset_mic_highpass_state(struct jr_media407 *d)
+{
+    for (unsigned i = 0; i < 8; i++) {
+        d->mic_hp_x1[i] = 0;
+        d->mic_hp_y1[i] = 0;
+    }
+}
+
+static void update_mic_highpass(struct jr_media407 *d)
+{
+    unsigned hz = d->mic_cfg.highpass_hz;
+    if (!hz || !d->mic_rate) {
+        d->mic_highpass_active = 0;
+        d->mic_highpass_hz = 0;
+        d->mic_highpass_alpha_q14 = 0;
+        return;
+    }
+    unsigned ratio = ratio_q12(hz, d->mic_rate);
+    uint32_t delta_q14 = (ratio * 102943u) >> 12;
+    if (delta_q14 >= 16384u) {
+        d->mic_highpass_active = 0;
+        d->mic_highpass_hz = 0;
+        d->mic_highpass_alpha_q14 = 0;
+        return;
+    }
+    d->mic_highpass_hz = hz;
+    d->mic_highpass_alpha_q14 = 16384u - delta_q14;
+    d->mic_highpass_active = 1;
+}
+
 static void reset_mic_processing(struct jr_media407 *d)
 {
     d->mic_agc_gain_q8 = clamp_mic_gain(&d->mic_cfg, 256);
@@ -110,6 +168,8 @@ static void reset_mic_processing(struct jr_media407 *d)
         d->mic_gate_attack_shift = 0;
         d->mic_gate_release_shift = 0;
     }
+    update_mic_highpass(d);
+    reset_mic_highpass_state(d);
 }
 
 static void load_mic_config(struct jr_media407 *d)
@@ -118,7 +178,8 @@ static void load_mic_config(struct jr_media407 *d)
         struct jr_media407_mic_config cfg;
         default_mic_config(&cfg);
         if (d->ops->mic_config(d->ops->ctx, &cfg) &&
-            valid_mic_config(&cfg)) {
+            valid_mic_config(&cfg) &&
+            valid_mic_highpass_rate(&cfg, d->mic_rate)) {
             copy_mic_config(&d->mic_cfg, &cfg);
             return;
         }
@@ -126,7 +187,8 @@ static void load_mic_config(struct jr_media407 *d)
         default_mic_config(&d->mic_cfg);
         return;
     }
-    if (!valid_mic_config(&d->mic_cfg))
+    if (!valid_mic_config(&d->mic_cfg) ||
+        !valid_mic_highpass_rate(&d->mic_cfg, d->mic_rate))
         default_mic_config(&d->mic_cfg);
 }
 
@@ -197,11 +259,41 @@ static int16_t mic_limit_sample(struct jr_media407 *d, int32_t v,
     return (int16_t)v;
 }
 
+static void mic_filter_frames(struct jr_media407 *d, int16_t *samples,
+                              size_t frames)
+{
+    unsigned channels = d->mic_channels;
+    if (!d->mic_highpass_active || !channels) return;
+    int32_t alpha = (int32_t)d->mic_highpass_alpha_q14;
+    for (size_t frame = 0; frame < frames; frame++) {
+        size_t base = frame * channels;
+        int clipped = 0;
+        for (unsigned c = 0; c < channels; c++) {
+            int32_t x = samples[base + c];
+            int32_t acc = d->mic_hp_y1[c] + x - d->mic_hp_x1[c];
+            int32_t y = (acc * alpha) >> 14;
+            if (y > 32767) {
+                y = 32767;
+                clipped = 1;
+            } else if (y < -32768) {
+                y = -32768;
+                clipped = 1;
+            }
+            d->mic_hp_x1[c] = x;
+            d->mic_hp_y1[c] = y;
+            samples[base + c] = (int16_t)y;
+        }
+        d->mic_filtered_frames++;
+        if (clipped) d->mic_filter_clipped_frames++;
+    }
+}
+
 static void process_mic_frames(struct jr_media407 *d, int16_t *samples,
                                size_t frames)
 {
     unsigned channels = d->mic_channels;
     if (!channels) return;
+    mic_filter_frames(d, samples, frames);
     for (size_t frame = 0; frame < frames; frame++) {
         size_t base = frame * channels;
         int32_t level = 0;
@@ -326,9 +418,16 @@ int jr_media407_configure_mic(struct jr_media407 *d,
         d->mic_config_errors++;
         return 0;
     }
+    if (d->mic_open &&
+        !valid_mic_highpass_rate(cfg, d->mic_rate)) {
+        d->mic_config_errors++;
+        return 0;
+    }
     copy_mic_config(&d->mic_cfg, cfg);
     if (d->mic_open) {
         update_mic_shifts(d);
+        update_mic_highpass(d);
+        reset_mic_highpass_state(d);
         d->mic_agc_gain_q8 =
             clamp_mic_gain(&d->mic_cfg, d->mic_agc_gain_q8);
     }
@@ -553,4 +652,8 @@ void jr_media407_mic_stop(void *ctx)
     d->mic_agc_release_shift = 0;
     d->mic_gate_attack_shift = 0;
     d->mic_gate_release_shift = 0;
+    d->mic_highpass_active = 0;
+    d->mic_highpass_hz = 0;
+    d->mic_highpass_alpha_q14 = 0;
+    reset_mic_highpass_state(d);
 }
