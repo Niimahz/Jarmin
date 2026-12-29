@@ -11,6 +11,7 @@
 #include "identity407.h"
 #include "button407.h"
 #include "settings407.h"
+#include "calibration407.h"
 
 /* Production assembly of the receiver modules. The platform supplies the
  * physical phone stream, display/video/touch, PCM/microphone, network,
@@ -28,7 +29,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_OEM = -6,
     JR_ASSEMBLY407_ERR_BRIDGE = -7,
     JR_ASSEMBLY407_ERR_BUTTON = -8,
-    JR_ASSEMBLY407_ERR_SETTINGS = -9
+    JR_ASSEMBLY407_ERR_SETTINGS = -9,
+    JR_ASSEMBLY407_ERR_CALIBRATION = -20
 };
 
 struct jr_assembly407_ops {
@@ -90,13 +92,24 @@ struct jr_assembly407_ops {
     /* Optional persistent device settings storage callbacks. */
     int (*settings_read)(void *, uint8_t *, size_t cap, size_t *length);
     int (*settings_write)(void *, const uint8_t *, size_t length);
+    /* Optional LCD drawing callbacks for the touch calibration screen. */
+    void (*screen_clear)(void *, uint32_t color);
+    void (*screen_fill)(void *, int x, int y, int w, int h, uint32_t color);
+    void (*screen_line)(void *, int x1, int y1, int x2, int y2,
+                        int thickness, uint32_t color);
+    void (*screen_circle)(void *, int cx, int cy, int radius, int thickness,
+                          int filled, uint32_t color);
+    void (*screen_text)(void *, int x, int y, const char *text,
+                        uint32_t color, int scale);
+    int (*screen_present)(void *);
+    uint32_t calibration_timeout_ms, calibration_success_ms;
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
 };
 
 struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
-    int active, booted, button_enabled, settings_enabled;
+    int active, booted, button_enabled, settings_enabled, calibration_enabled;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
     struct jr_media407 media;
@@ -105,6 +118,7 @@ struct jr_assembly407 {
     struct jr_identity407 identity;
     struct jr_button407 button;
     struct jr_settings407 settings;
+    struct jr_calibration407 calibration;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -112,6 +126,7 @@ struct jr_assembly407 {
     struct jr_oem407_ops oem_ops;
     struct jr_button407_ops button_ops;
     struct jr_settings407_ops settings_ops;
+    struct jr_calibration407_ops calibration_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -142,4 +157,11 @@ int jr_assembly407_set_audio_settings(struct jr_assembly407 *, int big_endian,
                                       unsigned rate, unsigned channels);
 const struct jr_settings407_data *jr_assembly407_settings(
     const struct jr_assembly407 *);
+int jr_assembly407_touch_calibration_start(struct jr_assembly407 *,
+                                           uint32_t now_ms);
+int jr_assembly407_touch_calibration_update(struct jr_assembly407 *,
+                                            uint32_t now_ms);
+int jr_assembly407_touch_calibration_running(const struct jr_assembly407 *);
+int jr_assembly407_touch_calibration_state(const struct jr_assembly407 *);
+int jr_assembly407_touch_calibration_result(const struct jr_assembly407 *);
 #endif

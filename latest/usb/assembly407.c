@@ -192,6 +192,62 @@ static int platform_settings_write(void *ctx, const uint8_t *buf,
     return a->ops->settings_write(a->ops->ctx, buf, length) ? 1 : 0;
 }
 
+static void platform_screen_clear(void *ctx, uint32_t color)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->screen_clear)
+        a->ops->screen_clear(a->ops->ctx, color);
+}
+
+static void platform_screen_fill(void *ctx, int x, int y, int w, int h,
+                                 uint32_t color)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->screen_fill)
+        a->ops->screen_fill(a->ops->ctx, x, y, w, h, color);
+}
+
+static void platform_screen_line(void *ctx, int x1, int y1, int x2, int y2,
+                                 int thickness, uint32_t color)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->screen_line)
+        a->ops->screen_line(a->ops->ctx, x1, y1, x2, y2, thickness, color);
+}
+
+static void platform_screen_circle(void *ctx, int cx, int cy, int radius,
+                                   int thickness, int filled, uint32_t color)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->screen_circle)
+        a->ops->screen_circle(a->ops->ctx, cx, cy, radius, thickness,
+                              filled, color);
+}
+
+static void platform_screen_text(void *ctx, int x, int y, const char *text,
+                                 uint32_t color, int scale)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->screen_text)
+        a->ops->screen_text(a->ops->ctx, x, y, text, color, scale);
+}
+
+static int platform_screen_present(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->screen_present) return 0;
+    return a->ops->screen_present(a->ops->ctx) ? 1 : 0;
+}
+
+static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
+                            uint16_t y_min, uint16_t y_max, int swap_xy,
+                            int invert_x, int invert_y)
+{
+    struct jr_assembly407 *a = ctx;
+    return jr_assembly407_set_touch_settings(a, x_min, x_max, y_min, y_max,
+                                             swap_xy, invert_x, invert_y);
+}
+
 /* Platform OEM adapters. Display restore is driven by display407 during the
  * coordinated session restore unless display ownership is already released. */
 static int platform_bluetooth_get(void *ctx, struct jr_oem407_bluetooth *out)
@@ -581,6 +637,39 @@ static int prepare_settings(struct jr_assembly407 *a,
     return 1;
 }
 
+static int screen_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops->screen_clear || ops->screen_fill || ops->screen_line ||
+        ops->screen_circle || ops->screen_text || ops->screen_present;
+}
+
+static int prepare_calibration(struct jr_assembly407 *a,
+                               const struct jr_assembly407_ops *ops)
+{
+    if (!screen_configured(ops)) return 1;
+    if (!ops->screen_clear || !ops->screen_fill || !ops->screen_line ||
+        !ops->screen_circle || !ops->screen_text || !ops->screen_present ||
+        !a->settings_enabled || !ops->calibration_timeout_ms ||
+        !ops->calibration_success_ms || !ops->touch_read) return 0;
+    struct jr_calibration407_ops *o = &a->calibration_ops;
+    o->ctx = a;
+    o->width = (unsigned)ops->width;
+    o->height = (unsigned)ops->height;
+    o->clear = platform_screen_clear;
+    o->fill_rect = platform_screen_fill;
+    o->draw_line = platform_screen_line;
+    o->draw_circle = platform_screen_circle;
+    o->draw_text = platform_screen_text;
+    o->present = platform_screen_present;
+    o->touch_read = platform_touch_read;
+    o->save_touch = calibration_save;
+    o->timeout_ms = ops->calibration_timeout_ms;
+    o->success_ms = ops->calibration_success_ms;
+    if (jr_calibration407_init(&a->calibration, o) != 0) return 0;
+    a->calibration_enabled = 1;
+    return 1;
+}
+
 static int prepare_bridge(struct jr_assembly407 *a,
                           const struct jr_assembly407_ops *ops)
 {
@@ -652,6 +741,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_settings(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_SETTINGS,
                     "assembly-settings");
+    if (!prepare_calibration(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_CALIBRATION,
+                    "assembly-calibration");
     if (!prepare_bridge(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
     if (!prepare_button(a, ops))
@@ -773,4 +865,38 @@ const struct jr_settings407_data *jr_assembly407_settings(
 {
     if (!a || !a->active || !a->settings_enabled) return NULL;
     return jr_settings407_data(&a->settings);
+}
+
+int jr_assembly407_touch_calibration_start(struct jr_assembly407 *a,
+                                           uint32_t now_ms)
+{
+    if (!a || !a->active || !a->calibration_enabled) return 0;
+    return jr_calibration407_start(&a->calibration, now_ms);
+}
+
+int jr_assembly407_touch_calibration_update(struct jr_assembly407 *a,
+                                            uint32_t now_ms)
+{
+    if (!a || !a->active || !a->calibration_enabled) return -1;
+    return jr_calibration407_update(&a->calibration, now_ms);
+}
+
+int jr_assembly407_touch_calibration_running(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->calibration_enabled) return 0;
+    return jr_calibration407_running(&a->calibration);
+}
+
+int jr_assembly407_touch_calibration_state(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->calibration_enabled)
+        return JR_CALIBRATION407_IDLE;
+    return jr_calibration407_state(&a->calibration);
+}
+
+int jr_assembly407_touch_calibration_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->calibration_enabled)
+        return JR_CALIBRATION407_RESULT_NONE;
+    return jr_calibration407_result(&a->calibration);
 }

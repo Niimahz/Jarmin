@@ -54,6 +54,10 @@ struct fake {
     size_t settings_length;
     int settings_present, settings_read_fail, settings_write_fail;
     int settings_read_calls, settings_write_calls;
+    int screen_clear_calls, screen_fill_calls, screen_line_calls;
+    int screen_circle_calls, screen_text_calls, screen_present_calls;
+    int screen_header_seen, screen_hint_seen, screen_success_seen;
+    int screen_green_lines, screen_orange_fills;
 };
 
 static struct fake f;
@@ -462,6 +466,65 @@ static int settings_write(void *ctx, const uint8_t *buf, size_t length)
     return 1;
 }
 
+static void screen_clear(void *ctx, uint32_t color)
+{
+    assert(ctx == &f && color == JR_CALIBRATION407_BG);
+    f.screen_clear_calls++;
+}
+
+static void screen_fill(void *ctx, int x, int y, int w, int h, uint32_t color)
+{
+    assert(ctx == &f && w > 0 && h > 0);
+    (void)x;
+    (void)y;
+    f.screen_fill_calls++;
+    if (color == JR_CALIBRATION407_ORANGE) f.screen_orange_fills++;
+}
+
+static void screen_line(void *ctx, int x1, int y1, int x2, int y2,
+                        int thickness, uint32_t color)
+{
+    assert(ctx == &f && thickness > 0);
+    (void)x1;
+    (void)y1;
+    (void)x2;
+    (void)y2;
+    f.screen_line_calls++;
+    if (color == JR_CALIBRATION407_GREEN) f.screen_green_lines++;
+}
+
+static void screen_circle(void *ctx, int cx, int cy, int radius, int thickness,
+                          int filled, uint32_t color)
+{
+    assert(ctx == &f && radius > 0);
+    (void)cx;
+    (void)cy;
+    (void)thickness;
+    f.screen_circle_calls++;
+    if (filled && color == JR_CALIBRATION407_ORANGE)
+        f.screen_orange_fills++;
+}
+
+static void screen_text(void *ctx, int x, int y, const char *text,
+                        uint32_t color, int scale)
+{
+    assert(ctx == &f && text && scale >= 1 && x >= 0 && y >= 0);
+    f.screen_text_calls++;
+    if (color == JR_CALIBRATION407_WHITE &&
+        !strcmp(text, "TOUCH CALIBRATION")) f.screen_header_seen = 1;
+    if (color == JR_CALIBRATION407_WHITE &&
+        !strcmp(text, "TOUCH EACH TARGET")) f.screen_hint_seen = 1;
+    if (color == JR_CALIBRATION407_WHITE &&
+        !strcmp(text, "CALIBRATION SAVED")) f.screen_success_seen = 1;
+}
+
+static int screen_present(void *ctx)
+{
+    assert(ctx == &f);
+    f.screen_present_calls++;
+    return 1;
+}
+
 static int admit(void *ctx)
 {
     assert(ctx == &f);
@@ -819,6 +882,12 @@ static void test_prep_errors(void)
     bad = ops;
     bad.settings_write = settings_write;
     expect_error(&bad, JR_ASSEMBLY407_ERR_SETTINGS, "assembly-settings");
+
+    reset_env();
+    bad = ops;
+    bad.screen_clear = screen_clear;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_CALIBRATION,
+                 "assembly-calibration");
 }
 
 static void test_boot_failure_and_retry(void)
@@ -1395,6 +1464,105 @@ static void test_settings_persistence(void)
     assert(jr_assembly407_set_audio_settings(NULL, 0, 48000, 2) == 0);
 }
 
+static void test_touch_calibration_screen(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.screen_clear = screen_clear;
+    ops.screen_fill = screen_fill;
+    ops.screen_line = screen_line;
+    ops.screen_circle = screen_circle;
+    ops.screen_text = screen_text;
+    ops.screen_present = screen_present;
+    ops.calibration_timeout_ms = 1000;
+    ops.calibration_success_ms = 200;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.calibration_enabled && a.settings_enabled);
+    assert(jr_assembly407_touch_calibration_state(&a) ==
+           JR_CALIBRATION407_IDLE);
+    assert(jr_assembly407_touch_calibration_update(&a, 0) == 0);
+    assert(jr_assembly407_touch_calibration_start(&a, 100) == 1);
+    assert(jr_assembly407_touch_calibration_state(&a) ==
+           JR_CALIBRATION407_ACTIVE);
+    assert(jr_assembly407_touch_calibration_running(&a));
+    assert(f.screen_clear_calls == 1 && f.screen_header_seen &&
+           f.screen_hint_seen && f.screen_present_calls == 1);
+    assert(f.screen_circle_calls == 8 && f.screen_orange_fills >= 1);
+
+    const uint16_t xs[4] = {100, 900, 110, 890};
+    const uint16_t ys[4] = {200, 210, 1800, 1790};
+    for (unsigned i = 0; i < 3; i++) {
+        f.touch_available = 1;
+        f.touch_x = xs[i];
+        f.touch_y = ys[i];
+        f.touch_pressed = 1;
+        assert(jr_assembly407_touch_calibration_update(
+            &a, 200 + i * 10) == 1);
+        f.touch_available = 1;
+        f.touch_x = xs[i];
+        f.touch_y = ys[i];
+        f.touch_pressed = 0;
+        assert(jr_assembly407_touch_calibration_update(
+            &a, 205 + i * 10) == 1);
+        assert(jr_assembly407_touch_calibration_state(&a) ==
+               JR_CALIBRATION407_ACTIVE);
+    }
+    f.touch_available = 1;
+    f.touch_x = xs[3];
+    f.touch_y = ys[3];
+    f.touch_pressed = 1;
+    assert(jr_assembly407_touch_calibration_update(&a, 300) == 1);
+    assert(jr_assembly407_touch_calibration_state(&a) ==
+           JR_CALIBRATION407_SUCCESS);
+    assert(jr_assembly407_touch_calibration_result(&a) ==
+           JR_CALIBRATION407_RESULT_SAVED);
+    assert(jr_assembly407_touch_calibration_running(&a));
+    assert(f.settings_write_calls == 1 && f.settings_present &&
+           f.screen_success_seen && f.screen_green_lines >= 2);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 105 && d->touch_x_max == 895 &&
+           d->touch_y_min == 205 && d->touch_y_max == 1795 &&
+           d->swap_xy == 0 && d->invert_x == 0 && d->invert_y == 0);
+    assert(a.display.touch_x_min == 105 && a.display.touch_x_max == 895 &&
+           a.display.touch_y_min == 205 && a.display.touch_y_max == 1795);
+    assert(jr_assembly407_touch_calibration_update(&a, 499) == 1);
+    assert(jr_assembly407_touch_calibration_update(&a, 500) == 0);
+    assert(jr_assembly407_touch_calibration_state(&a) ==
+           JR_CALIBRATION407_DONE);
+    assert(!jr_assembly407_touch_calibration_running(&a));
+    assert(jr_assembly407_touch_calibration_result(&a) ==
+           JR_CALIBRATION407_RESULT_SAVED);
+
+    int clears = f.screen_clear_calls;
+    assert(jr_assembly407_touch_calibration_start(&a, 1000) == 1);
+    assert(f.screen_clear_calls == clears + 1);
+    assert(jr_assembly407_touch_calibration_update(&a, 1999) == 1);
+    assert(jr_assembly407_touch_calibration_update(&a, 2000) == 0);
+    assert(jr_assembly407_touch_calibration_state(&a) ==
+           JR_CALIBRATION407_DONE);
+    assert(jr_assembly407_touch_calibration_result(&a) ==
+           JR_CALIBRATION407_RESULT_FALLBACK);
+    assert(f.settings_write_calls == 2);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 0 &&
+           d->touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           d->touch_y_min == 0 &&
+           d->touch_y_max == JR_SETTINGS407_DEFAULT_Y_MAX &&
+           d->swap_xy == 0 && d->invert_x == 0 && d->invert_y == 0);
+    assert(a.display.touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           a.display.touch_y_max == JR_SETTINGS407_DEFAULT_Y_MAX);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_touch_calibration_start(NULL, 0) == 0);
+    assert(jr_assembly407_touch_calibration_update(NULL, 0) == -1);
+    assert(jr_assembly407_touch_calibration_running(NULL) == 0);
+    assert(jr_assembly407_touch_calibration_state(NULL) ==
+           JR_CALIBRATION407_IDLE);
+    assert(jr_assembly407_touch_calibration_result(NULL) ==
+           JR_CALIBRATION407_RESULT_NONE);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -1405,6 +1573,7 @@ int main(void)
     test_button_integration();
     test_audio_pop_suppression();
     test_settings_persistence();
+    test_touch_calibration_screen();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;
