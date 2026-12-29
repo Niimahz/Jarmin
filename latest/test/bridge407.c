@@ -359,9 +359,11 @@ static void fill_ops(struct jr_bridge407_ops *ops, struct fake *f)
     ops->net.udp_recv = udp_recv;
     ops->net.udp_reply = udp_reply;
     ops->net.udp_close = udp_close;
+    ops->net.ctx = f;
     ops->identity.protocol_major = protocol_major;
     ops->identity.certificate = certificate;
     ops->identity.sign_digest = sign_digest;
+    ops->identity.ctx = f;
     ops->present_rgb565 = present_rgb565;
     ops->open_pcm16 = open_pcm16;
     ops->write_pcm16 = write_pcm16;
