@@ -14,6 +14,7 @@
 #include "calibration407.h"
 #include "backup407.h"
 #include "thermal407.h"
+#include "usbguard407.h"
 
 /* Production assembly of the receiver modules. The platform supplies the
  * physical phone stream, display/video/touch, PCM/microphone, network,
@@ -34,7 +35,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_SETTINGS = -9,
     JR_ASSEMBLY407_ERR_CALIBRATION = -20,
     JR_ASSEMBLY407_ERR_BACKUP = -21,
-    JR_ASSEMBLY407_ERR_THERMAL = -22
+    JR_ASSEMBLY407_ERR_THERMAL = -22,
+    JR_ASSEMBLY407_ERR_USBGUARD = -23
 };
 
 struct jr_assembly407_ops {
@@ -121,6 +123,15 @@ struct jr_assembly407_ops {
     int32_t thermal_warning_mc, thermal_critical_mc, thermal_hysteresis_mc;
     unsigned thermal_confirm_samples;
     uint32_t thermal_interval_ms;
+    /* Optional USB link guard callbacks and R8 board identity. */
+    uint32_t (*usb_time_ms)(void *);
+    int (*usb_count)(void *, unsigned *count);
+    int (*usb_ready)(void *);
+    struct jr_r8_board_device *usb_board;
+    unsigned usb_slot;
+    uint32_t usb_generation;
+    uint32_t usb_stall_ms, usb_retry_ms;
+    unsigned usb_error_limit, usb_max_resets;
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
 };
@@ -128,7 +139,8 @@ struct jr_assembly407_ops {
 struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
-    int backup_enabled, thermal_enabled;
+    int backup_enabled, thermal_enabled, usbguard_enabled;
+    unsigned usb_phone_address, usb_phone_config;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
     struct jr_media407 media;
@@ -140,6 +152,7 @@ struct jr_assembly407 {
     struct jr_calibration407 calibration;
     struct jr_backup407 backup;
     struct jr_thermal407 thermal;
+    struct jr_usbguard407 usbguard;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -150,6 +163,7 @@ struct jr_assembly407 {
     struct jr_calibration407_ops calibration_ops;
     struct jr_backup407_ops backup_ops;
     struct jr_thermal407_ops thermal_ops;
+    struct jr_usbguard407_ops usbguard_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -194,4 +208,7 @@ const char *jr_assembly407_backup_message(const struct jr_assembly407 *);
 int jr_assembly407_thermal_update(struct jr_assembly407 *);
 int jr_assembly407_thermal_state(const struct jr_assembly407 *);
 int jr_assembly407_thermal_fault(const struct jr_assembly407 *);
+int jr_assembly407_usb_guard_update(struct jr_assembly407 *);
+int jr_assembly407_usb_guard_count(struct jr_assembly407 *, unsigned *count);
+int jr_assembly407_usb_guard_state(const struct jr_assembly407 *);
 #endif

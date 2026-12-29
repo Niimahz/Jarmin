@@ -70,6 +70,16 @@ struct fake {
     int thermal_fail;
     uint32_t thermal_now;
     int thermal_read_calls, thermal_time_calls, thermal_shutdown_calls;
+    uint32_t usb_now;
+    unsigned usb_count;
+    int usb_count_result, usb_count_calls;
+    uint32_t usb_count_advance, usb_read_advance, usb_send_advance;
+    int usb_ready_result, usb_ready_calls;
+    uint16_t usb_cfg, usb_status;
+    int usb_pulled, usb_pulls, usb_drains, usb_restores;
+    struct rhb_bridge_v1 usb_bridge;
+    struct jr_r8_board_hw usb_hw;
+    struct jr_r8_board_device usb_board_dev;
 };
 
 static struct fake f;
@@ -94,6 +104,7 @@ static int stream_receive(void *ctx, uint8_t *buf, size_t n, int timeout,
 {
     assert(ctx == &f && timeout == 25 && used);
     f.stream_read_calls++;
+    f.usb_now += f.usb_read_advance;
     if (n < 4) return -1;
     memcpy(buf, "PONG", 4);
     *used = 4;
@@ -104,6 +115,7 @@ static int stream_send(void *ctx, const uint8_t *data, size_t n, size_t *done)
 {
     assert(ctx == &f && done && n == 4 && !memcmp(data, "PING", 4));
     f.stream_send_calls++;
+    f.usb_now += f.usb_send_advance;
     *done = n;
     return 1;
 }
@@ -619,6 +631,94 @@ static void thermal_shutdown(void *ctx)
     f.thermal_shutdown_calls++;
 }
 
+static uint32_t usb_time_ms(void *ctx)
+{
+    assert(ctx == &f);
+    return f.usb_now;
+}
+
+static int usb_count(void *ctx, unsigned *count)
+{
+    assert(ctx == &f && count);
+    f.usb_count_calls++;
+    f.usb_now += f.usb_count_advance;
+    if (!f.usb_count_result) return 0;
+    *count = f.usb_count;
+    return 1;
+}
+
+static int usb_ready(void *ctx)
+{
+    assert(ctx == &f);
+    f.usb_ready_calls++;
+    return f.usb_ready_result;
+}
+
+static int usb_hw_read16(void *ctx, unsigned offset, uint16_t *value)
+{
+    assert(ctx == &f && value);
+    if (offset == JR_R8_BOARD_REG_CFG) {
+        *value = f.usb_cfg;
+        return 0;
+    }
+    if (offset == JR_R8_BOARD_REG_STATUS) {
+        *value = f.usb_status;
+        return 0;
+    }
+    return -1;
+}
+
+static int usb_hw_write16(void *ctx, unsigned offset, uint16_t value)
+{
+    assert(ctx == &f);
+    if (offset == JR_R8_BOARD_REG_CFG) {
+        f.usb_cfg = value;
+        return 0;
+    }
+    if (offset == JR_R8_BOARD_REG_STATUS) {
+        f.usb_status = value;
+        return 0;
+    }
+    return -1;
+}
+
+static int usb_hw_route(void *ctx, uint32_t generation)
+{
+    assert(ctx == &f);
+    return generation == 11 ? 1 : 0;
+}
+
+static int usb_hw_ep0(void *ctx, const struct jr_descriptor_set *set,
+                      jr_r8_ep0_handler handler)
+{
+    assert(ctx == &f && set && set->entries && set->count && handler);
+    return 1;
+}
+
+static int usb_hw_pull_up(void *ctx, int enable)
+{
+    assert(ctx == &f);
+    f.usb_pulls++;
+    f.usb_pulled = enable ? 1 : 0;
+    return 1;
+}
+
+static int usb_hw_drain(void *ctx)
+{
+    assert(ctx == &f);
+    f.usb_drains++;
+    return 1;
+}
+
+static int usb_hw_restore(void *ctx)
+{
+    assert(ctx == &f);
+    f.usb_restores++;
+    f.usb_cfg = JR_R8_BOARD_CFG_CLOCK | JR_R8_BOARD_CFG_HOST;
+    f.usb_status = 0;
+    return 1;
+}
+
 static int admit(void *ctx)
 {
     assert(ctx == &f);
@@ -746,6 +846,22 @@ static void reset_env(void)
     f.bt.connected = 1;
     f.bt.profile = 3;
     f.rear = 1;
+    f.usb_now = 1000;
+    f.usb_count = 1;
+    f.usb_count_result = 1;
+    f.usb_ready_result = 1;
+    f.usb_cfg = JR_R8_BOARD_CFG_CLOCK | JR_R8_BOARD_CFG_HOST;
+    memset(&f.usb_bridge, 0, sizeof f.usb_bridge);
+    memset(&f.usb_hw, 0, sizeof f.usb_hw);
+    f.usb_hw.ctx = &f;
+    f.usb_hw.read16 = usb_hw_read16;
+    f.usb_hw.write16 = usb_hw_write16;
+    f.usb_hw.port0_route = usb_hw_route;
+    f.usb_hw.ep0_install = usb_hw_ep0;
+    f.usb_hw.pull_up = usb_hw_pull_up;
+    f.usb_hw.drain = usb_hw_drain;
+    f.usb_hw.host_restore = usb_hw_restore;
+    assert(jr_r8_board_init(&f.usb_board_dev, &f.usb_hw, &f.usb_bridge) == 0);
 
     ops.ctx = &f;
     ops.state_dir = "/tmp/jarmin-assembly";
@@ -1002,6 +1118,12 @@ static void test_prep_errors(void)
     bad.thermal_hysteresis_mc = 5000;
     bad.thermal_confirm_samples = 0;
     expect_error(&bad, JR_ASSEMBLY407_ERR_THERMAL, "assembly-thermal");
+
+    reset_env();
+    bad = ops;
+    bad.usb_time_ms = usb_time_ms;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_USBGUARD,
+                 "assembly-usbguard");
 }
 
 static void test_boot_failure_and_retry(void)
@@ -1881,6 +2003,100 @@ static void test_thermal_safe_shutdown(void)
     assert(jr_assembly407_thermal_fault(NULL) == 0);
 }
 
+static void test_usb_guard_recovery(void)
+{
+    reset_env();
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.usbguard_enabled);
+    assert(jr_assembly407_usb_guard_update(&a) == 0);
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_IDLE);
+    unsigned count = 0;
+    assert(jr_assembly407_usb_guard_count(&a, &count) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    ops.usb_time_ms = usb_time_ms;
+    ops.usb_count = usb_count;
+    ops.usb_ready = usb_ready;
+    ops.usb_board = &f.usb_board_dev;
+    ops.usb_slot = 1;
+    ops.usb_generation = 11;
+    ops.usb_stall_ms = 100;
+    ops.usb_retry_ms = 50;
+    ops.usb_error_limit = 2;
+    ops.usb_max_resets = 2;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usbguard_enabled);
+    assert(f.usb_board_dev.board.acquire(&f.usb_board_dev, 1, 11) == 0);
+    assert(f.usb_board_dev.board.arm(&f.usb_board_dev) == 0);
+    assert(f.usb_board_dev.owned && f.usb_pulled);
+
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    void *handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle && f.open_phone_calls == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(jr_assembly407_usb_guard_count(&a, &count) == 1 &&
+           count == 1 && f.usb_count_calls == 1);
+    uint8_t buf[4];
+    assert(base->usb_read(base->ctx, handle, buf, 4, 25) == 4 &&
+           !memcmp(buf, "PONG", 4));
+    assert(jr_assembly407_usb_guard_state(&a) ==
+           JR_USBGUARD407_HEALTHY);
+    assert(jr_assembly407_usb_guard_update(&a) == 1);
+
+    /* A stalled read callback triggers the link guard. */
+    f.usb_read_advance = 101;
+    assert(base->usb_read(base->ctx, handle, buf, 4, 25) == -1);
+    f.usb_read_advance = 0;
+    assert(jr_assembly407_usb_guard_state(&a) == JR_USBGUARD407_FAULT);
+    assert(a.usbguard.stalls == 1 && a.usbguard.faults == 1);
+
+    int closes = f.close_phone_calls;
+    int displays = f.display_restore_calls;
+    int pcm_closes = f.pcm_close_calls;
+    int mic_closes = f.mic_close_calls;
+    int pulls = f.usb_pulls;
+    int drains = f.usb_drains;
+    int restores = f.usb_restores;
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    assert(jr_assembly407_usb_guard_update(&a) == 0);
+    assert(jr_assembly407_usb_guard_state(&a) ==
+           JR_USBGUARD407_WAIT_READY);
+    assert(f.usb_pulls == pulls + 2 && f.usb_pulled &&
+           f.usb_drains == drains + 1 && f.usb_restores == restores + 1);
+    assert(f.close_phone_calls == closes + 1 &&
+           f.pcm_close_calls == pcm_closes + 1 &&
+           f.mic_close_calls == mic_closes + 1 &&
+           f.display_restore_calls == displays + 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.rear == 1 && bt_is(1, 1, 3));
+    assert(a.usbguard.board_resets == 1 && a.usbguard.resets == 1);
+    assert(f.open_phone_calls == 1);
+
+    assert(jr_assembly407_usb_guard_update(&a) == 1);
+    assert(jr_assembly407_usb_guard_state(&a) ==
+           JR_USBGUARD407_HEALTHY);
+    assert(f.usb_ready_calls >= 1 && f.open_phone_calls == 2);
+    assert(jr_bridge407_usb_open(&a.bridge));
+    assert(base->usb_read(base->ctx, handle, buf, 4, 25) == 4 &&
+           !memcmp(buf, "PONG", 4));
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_usb_guard_update(&a) == -1);
+    assert(jr_assembly407_usb_guard_count(&a, &count) == 0);
+    assert(jr_assembly407_usb_guard_state(NULL) == JR_USBGUARD407_IDLE);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -1894,6 +2110,7 @@ int main(void)
     test_touch_calibration_screen();
     test_usb_settings_backup_restore();
     test_thermal_safe_shutdown();
+    test_usb_guard_recovery();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

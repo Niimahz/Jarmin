@@ -498,6 +498,66 @@ static int thermal_critical(void *ctx)
     return 1;
 }
 
+static uint32_t platform_usb_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->usb_time_ms) return 0;
+    return a->ops->usb_time_ms(a->ops->ctx);
+}
+
+static int platform_usb_count(void *ctx, unsigned *count)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->usb_count) return 0;
+    return a->ops->usb_count(a->ops->ctx, count) ? 1 : 0;
+}
+
+static int platform_usb_ready(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->usb_ready) return 0;
+    return a->ops->usb_ready(a->ops->ctx);
+}
+
+static int guard_session_close(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return 0;
+    end_carplay_session(a);
+    return 1;
+}
+
+static int guard_session_open(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return 0;
+    const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
+    if (!base || !base->usb_open) return 0;
+    struct rhb_phone phone;
+    clear_bytes(&phone, sizeof phone);
+    return base->usb_open(base->ctx, a->usb_phone_address,
+                          (int)a->usb_phone_config, &phone) ? 1 : 0;
+}
+
+static int guard_oem_keep(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return 0;
+    if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
+        (void)jr_oem407_guard(&a->oem);
+    return 1;
+}
+
+static int guard_oem_restore(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return 0;
+    if (a->display.display_owned ||
+        jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
+        session_display_restore(a);
+    return 1;
+}
+
 static int platform_button_read(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -512,8 +572,17 @@ static int bridge_open_phone(void *ctx, unsigned address, int config,
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops || !a->ops->open_phone) return 0;
-    return a->ops->open_phone(a->ops->ctx, address, config, phone, stream)
-        ? 1 : 0;
+    if (!a->ops->open_phone(a->ops->ctx, address, config, phone, stream))
+        return 0;
+    if (a->usbguard_enabled) {
+        a->usb_phone_address = address;
+        a->usb_phone_config = (unsigned)config;
+        if (!jr_usbguard407_bind_stream(&a->usbguard, stream)) {
+            if (a->ops->close_phone) a->ops->close_phone(a->ops->ctx);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static void bridge_close_phone(void *ctx)
@@ -859,6 +928,39 @@ static int prepare_thermal(struct jr_assembly407 *a,
     return 1;
 }
 
+static int usbguard_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops->usb_time_ms || ops->usb_count || ops->usb_ready ||
+        ops->usb_board || ops->usb_slot || ops->usb_generation ||
+        ops->usb_stall_ms || ops->usb_retry_ms || ops->usb_error_limit ||
+        ops->usb_max_resets;
+}
+
+static int prepare_usbguard(struct jr_assembly407 *a,
+                            const struct jr_assembly407_ops *ops)
+{
+    if (!usbguard_configured(ops)) return 1;
+    struct jr_usbguard407_ops *o = &a->usbguard_ops;
+    o->ctx = a;
+    o->time_ms = platform_usb_time_ms;
+    o->count_phones = platform_usb_count;
+    o->board = ops->usb_board;
+    o->slot = ops->usb_slot;
+    o->generation = ops->usb_generation;
+    o->session_close = guard_session_close;
+    o->session_open = guard_session_open;
+    o->session_ready = platform_usb_ready;
+    o->oem_keep = guard_oem_keep;
+    o->oem_restore = guard_oem_restore;
+    o->stall_ms = ops->usb_stall_ms;
+    o->retry_ms = ops->usb_retry_ms;
+    o->error_limit = ops->usb_error_limit;
+    o->max_resets = ops->usb_max_resets;
+    if (jr_usbguard407_init(&a->usbguard, o) != 0) return 0;
+    a->usbguard_enabled = 1;
+    return 1;
+}
+
 static int prepare_bridge(struct jr_assembly407 *a,
                           const struct jr_assembly407_ops *ops)
 {
@@ -937,6 +1039,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_THERMAL, "assembly-thermal");
+    if (!prepare_usbguard(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_USBGUARD,
+                    "assembly-usbguard");
     if (!prepare_bridge(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
     if (!prepare_button(a, ops))
@@ -1139,4 +1244,24 @@ int jr_assembly407_thermal_fault(const struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->thermal_enabled) return 0;
     return jr_thermal407_fault(&a->thermal);
+}
+
+int jr_assembly407_usb_guard_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->usbguard_enabled) return 0;
+    return jr_usbguard407_update(&a->usbguard);
+}
+
+int jr_assembly407_usb_guard_count(struct jr_assembly407 *a, unsigned *count)
+{
+    if (!a || !a->active || !a->usbguard_enabled || !count) return 0;
+    return jr_usbguard407_count(&a->usbguard, count);
+}
+
+int jr_assembly407_usb_guard_state(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->usbguard_enabled)
+        return JR_USBGUARD407_IDLE;
+    return jr_usbguard407_state(&a->usbguard);
 }
