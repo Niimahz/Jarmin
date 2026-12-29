@@ -44,6 +44,7 @@ struct fake {
     int order[32];
     unsigned order_count;
     int tokens;
+    int button_raw, button_read_calls, button_error;
 };
 
 static struct fake f;
@@ -403,6 +404,14 @@ static int rear_camera_set(void *ctx, int active)
     return 1;
 }
 
+static int button_read(void *ctx)
+{
+    assert(ctx == &f);
+    f.button_read_calls++;
+    if (f.button_error) return -1;
+    return f.button_raw;
+}
+
 static int admit(void *ctx)
 {
     assert(ctx == &f);
@@ -724,6 +733,19 @@ static void test_prep_errors(void)
     bad = ops;
     bad.close_phone = NULL;
     expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+
+    reset_env();
+    bad = ops;
+    bad.button_read = button_read;
+    bad.button_debounce_ms = 0;
+    bad.button_long_ms = 500;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BUTTON, "assembly-button");
+    reset_env();
+    bad = ops;
+    bad.button_read = button_read;
+    bad.button_debounce_ms = 30;
+    bad.button_long_ms = 30;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BUTTON, "assembly-button");
 }
 
 static void test_boot_failure_and_retry(void)
@@ -1022,6 +1044,125 @@ static void test_boot_only_shutdown(void)
            f.video_reset_calls == 0 && f.video_flush_calls == 0);
 }
 
+static void test_button_integration(void)
+{
+    reset_env();
+    ops.button_read = button_read;
+    ops.button_debounce_ms = 30;
+    ops.button_long_ms = 500;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    struct jr_button407_event ev[8];
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 0);
+
+    assert(base->display_allowed(base->ctx) == 1);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(f.rear == 1);
+
+    /* Short press: debounced press and release before the long threshold;
+     * DOWN, SHORT and UP events are emitted and the OEM/rear-camera input
+     * toggles without ending the CarPlay session. */
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 100) == 1);
+    assert(jr_assembly407_button_update(&a, 129) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 0);
+    assert(jr_assembly407_button_update(&a, 130) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 1);
+    assert(ev[0].code == JR_BUTTON407_CODE_OEM &&
+           ev[0].phase == JR_BUTTON407_PHASE_DOWN &&
+           ev[0].time_ms == 130);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 200) == 1);
+    assert(jr_assembly407_button_update(&a, 229) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 0);
+    assert(jr_assembly407_button_update(&a, 230) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 2);
+    assert(ev[0].code == JR_BUTTON407_CODE_OEM &&
+           ev[0].phase == JR_BUTTON407_PHASE_SHORT &&
+           ev[0].time_ms == 230);
+    assert(ev[1].code == JR_BUTTON407_CODE_OEM &&
+           ev[1].phase == JR_BUTTON407_PHASE_UP &&
+           ev[1].time_ms == 230);
+    assert(f.rear == 0 && f.rear_set_calls == 1);
+    assert(jr_bridge407_display_owned(&a.bridge) &&
+           a.display.display_owned &&
+           jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    assert(jr_bridge407_usb_open(&a.bridge) && a.media.pcm_open &&
+           a.media.mic_open);
+    assert(a.button.presses == 1 && a.button.shorts == 1 &&
+           a.button.longs == 0);
+
+    /* Long press: fires once at the hold threshold, ends the CarPlay
+     * session, closes the phone/audio and restores display, rear camera and
+     * factory Bluetooth through oem407; held repeats and the release edge
+     * add no extra long/short action. */
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 1000) == 1);
+    assert(jr_assembly407_button_update(&a, 1029) == 1);
+    assert(jr_assembly407_button_update(&a, 1030) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 1);
+    assert(ev[0].phase == JR_BUTTON407_PHASE_DOWN &&
+           ev[0].time_ms == 1030);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    assert(jr_assembly407_button_update(&a, 1100) == 1);
+    assert(jr_assembly407_button_update(&a, 1200) == 1);
+    assert(jr_assembly407_button_update(&a, 1400) == 1);
+    assert(jr_assembly407_button_update(&a, 1529) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 0);
+    assert(a.button.longs == 0 && f.display_restore_calls == 0);
+    assert(jr_assembly407_button_update(&a, 1530) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 1);
+    assert(ev[0].code == JR_BUTTON407_CODE_OEM &&
+           ev[0].phase == JR_BUTTON407_PHASE_LONG &&
+           ev[0].time_ms == 1530);
+    assert(a.button.longs == 1);
+    assert(!jr_bridge407_usb_open(&a.bridge) &&
+           !jr_bridge407_display_owned(&a.bridge) &&
+           !a.display.display_owned);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!a.media.pcm_open && !a.media.mic_open);
+    assert(f.close_phone_calls == 1 && f.pcm_close_calls == 1 &&
+           f.mic_close_calls == 1 && f.display_restore_calls == 1);
+    assert(f.rear == 1 && f.rear_set_calls == 2);
+    assert(bt_is(1, 1, 3) && f.bluetooth_set_calls == 2);
+
+    assert(jr_assembly407_button_update(&a, 1540) == 1);
+    assert(jr_assembly407_button_update(&a, 1600) == 1);
+    assert(jr_assembly407_button_update(&a, 2000) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 0);
+    assert(a.button.longs == 1 && f.rear_set_calls == 2 &&
+           f.display_restore_calls == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == 1);
+    assert(ev[0].code == JR_BUTTON407_CODE_OEM &&
+           ev[0].phase == JR_BUTTON407_PHASE_UP &&
+           ev[0].time_ms == 3030);
+    assert(a.button.presses == 2 && a.button.shorts == 1 &&
+           a.button.longs == 1 && a.button.releases == 2);
+    assert(f.rear == 1 && f.rear_set_calls == 2);
+
+    f.button_error = 1;
+    assert(jr_assembly407_button_update(&a, 3050) == -1);
+    assert(a.button.errors == 1);
+    f.button_error = 0;
+    assert(jr_assembly407_button_update(&a, 3060) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(f.close_phone_calls == 1 && f.display_restore_calls == 1);
+    assert(jr_assembly407_button_update(&a, 3070) == -1);
+    assert(jr_assembly407_button_poll(&a, ev, 8) == -1);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -1029,6 +1170,7 @@ int main(void)
     test_full_session();
     test_mic_failure_rollback();
     test_boot_only_shutdown();
+    test_button_integration();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

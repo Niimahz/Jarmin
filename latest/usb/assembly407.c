@@ -251,6 +251,48 @@ static void session_display_restore(void *ctx)
         jr_display407_display_restore(&a->display);
 }
 
+/* Physical OEM/rear-camera key actions. A short press toggles the OEM/rear
+ * camera input; a long press ends the CarPlay session and restores display,
+ * rear camera and factory Bluetooth through oem407. */
+static void end_carplay_session(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->ops) return;
+    if (a->bridge.active) {
+        const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
+        if (jr_bridge407_usb_open(&a->bridge) && base && base->usb_close)
+            base->usb_close(base->ctx, &a->bridge.usb);
+        if (jr_bridge407_display_owned(&a->bridge) && base &&
+            base->display_restore)
+            base->display_restore(base->ctx);
+        else if (a->display.display_owned ||
+                 jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
+            session_display_restore(a);
+    } else {
+        session_display_restore(a);
+    }
+}
+
+static void button_short_press(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return;
+    int current = 0;
+    if (!platform_rear_camera_get(a, &current)) return;
+    platform_rear_camera_set(a, current ? 0 : 1);
+}
+
+static void button_long_press(void *ctx)
+{
+    end_carplay_session(ctx);
+}
+
+static int platform_button_read(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->button_read) return -1;
+    return a->ops->button_read(a->ops->ctx);
+}
+
 /* Bridge407 provider callbacks. */
 static int bridge_open_phone(void *ctx, unsigned address, int config,
                              struct rhb_phone *phone,
@@ -470,6 +512,24 @@ static int prepare_oem(struct jr_assembly407 *a,
     return jr_oem407_init(&a->oem, o) == 0;
 }
 
+static int prepare_button(struct jr_assembly407 *a,
+                          const struct jr_assembly407_ops *ops)
+{
+    if (!ops->button_read) return 1;
+    if (!ops->button_debounce_ms ||
+        ops->button_long_ms <= ops->button_debounce_ms) return 0;
+    struct jr_button407_ops *o = &a->button_ops;
+    o->ctx = a;
+    o->read_pressed = platform_button_read;
+    o->short_press = button_short_press;
+    o->long_press = button_long_press;
+    o->debounce_ms = ops->button_debounce_ms;
+    o->long_press_ms = ops->button_long_ms;
+    if (jr_button407_init(&a->button, o) != 0) return 0;
+    a->button_enabled = 1;
+    return 1;
+}
+
 static int prepare_bridge(struct jr_assembly407 *a,
                           const struct jr_assembly407_ops *ops)
 {
@@ -540,6 +600,8 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_OEM, "assembly-oem");
     if (!prepare_bridge(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    if (!prepare_button(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BUTTON, "assembly-button");
     a->active = 1;
     copy_boot_interface(&a->boot_interface, &ops->boot);
     a->boot_interface.bridge = jr_bridge407_bridge(&a->bridge);
@@ -599,4 +661,19 @@ int jr_assembly407_mic_read(struct jr_assembly407 *a, int16_t *samples,
     if (!a || !a->active) return 0;
     return jr_media407_mic_read(&a->media, samples, cap_frames, frames,
                                 timestamp);
+}
+
+int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
+{
+    if (!a || !a->active) return -1;
+    if (!a->button_enabled) return 0;
+    return jr_button407_update(&a->button, now_ms);
+}
+
+int jr_assembly407_button_poll(struct jr_assembly407 *a,
+                               struct jr_button407_event *events,
+                               unsigned count)
+{
+    if (!a || !a->active || !a->button_enabled) return -1;
+    return jr_button407_poll(&a->button, events, count);
 }

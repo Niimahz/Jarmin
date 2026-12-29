@@ -9,6 +9,7 @@
 #include "oem407.h"
 #include "net407.h"
 #include "identity407.h"
+#include "button407.h"
 
 /* Production assembly of the receiver modules. The platform supplies the
  * physical phone stream, display/video/touch, PCM/microphone, network,
@@ -24,7 +25,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_DISPLAY = -4,
     JR_ASSEMBLY407_ERR_MEDIA = -5,
     JR_ASSEMBLY407_ERR_OEM = -6,
-    JR_ASSEMBLY407_ERR_BRIDGE = -7
+    JR_ASSEMBLY407_ERR_BRIDGE = -7,
+    JR_ASSEMBLY407_ERR_BUTTON = -8
 };
 
 struct jr_assembly407_ops {
@@ -78,24 +80,29 @@ struct jr_assembly407_ops {
     int (*bluetooth_set)(void *, const struct jr_oem407_bluetooth *);
     int (*rear_camera_get)(void *, int *);
     int (*rear_camera_set)(void *, int);
+    /* Optional physical OEM/rear-camera key input. */
+    int (*button_read)(void *);
+    uint32_t button_debounce_ms, button_long_ms;
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
 };
 
 struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
-    int active, booted;
+    int active, booted, button_enabled;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
     struct jr_media407 media;
     struct jr_oem407 oem;
     struct jr_net407 net;
     struct jr_identity407 identity;
+    struct jr_button407 button;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
     struct jr_media407_ops media_ops;
     struct jr_oem407_ops oem_ops;
+    struct jr_button407_ops button_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -115,4 +122,7 @@ const struct rhb_bridge_v1 *jr_assembly407_bridge(const struct jr_assembly407 *)
 int jr_assembly407_booted(const struct jr_assembly407 *);
 int jr_assembly407_mic_read(struct jr_assembly407 *, int16_t *, size_t,
                             size_t *, uint32_t *);
+int jr_assembly407_button_update(struct jr_assembly407 *, uint32_t now_ms);
+int jr_assembly407_button_poll(struct jr_assembly407 *,
+                               struct jr_button407_event *, unsigned count);
 #endif
