@@ -50,6 +50,10 @@ struct fake {
     unsigned order_count;
     int tokens;
     int button_raw, button_read_calls, button_error;
+    uint8_t settings_data[64];
+    size_t settings_length;
+    int settings_present, settings_read_fail, settings_write_fail;
+    int settings_read_calls, settings_write_calls;
 };
 
 static struct fake f;
@@ -432,6 +436,32 @@ static int button_read(void *ctx)
     return f.button_raw;
 }
 
+static int settings_read(void *ctx, uint8_t *buf, size_t cap, size_t *length)
+{
+    assert(ctx == &f && buf && length && cap >= JR_SETTINGS407_BLOB_SIZE);
+    f.settings_read_calls++;
+    if (f.settings_read_fail) return 0;
+    if (!f.settings_present) {
+        *length = 0;
+        return 1;
+    }
+    size_t copy = f.settings_length < cap ? f.settings_length : cap;
+    memcpy(buf, f.settings_data, copy);
+    *length = f.settings_length;
+    return 1;
+}
+
+static int settings_write(void *ctx, const uint8_t *buf, size_t length)
+{
+    assert(ctx == &f && buf && length == JR_SETTINGS407_BLOB_SIZE);
+    f.settings_write_calls++;
+    if (f.settings_write_fail) return 0;
+    memcpy(f.settings_data, buf, length);
+    f.settings_length = length;
+    f.settings_present = 1;
+    return 1;
+}
+
 static int admit(void *ctx)
 {
     assert(ctx == &f);
@@ -780,6 +810,15 @@ static void test_prep_errors(void)
     bad.button_debounce_ms = 30;
     bad.button_long_ms = 30;
     expect_error(&bad, JR_ASSEMBLY407_ERR_BUTTON, "assembly-button");
+
+    reset_env();
+    bad = ops;
+    bad.settings_read = settings_read;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_SETTINGS, "assembly-settings");
+    reset_env();
+    bad = ops;
+    bad.settings_write = settings_write;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_SETTINGS, "assembly-settings");
 }
 
 static void test_boot_failure_and_retry(void)
@@ -1257,6 +1296,105 @@ static void test_audio_pop_suppression(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_settings_persistence(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.settings.loaded_valid == 0 &&
+           a.settings.corrupt == 0);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           d->touch_y_max == JR_SETTINGS407_DEFAULT_Y_MAX &&
+           d->pcm_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           d->pcm_channels == JR_SETTINGS407_DEFAULT_CHANNELS &&
+           d->pcm_big_endian == 0);
+    assert(a.display.touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           a.display.touch_y_max == JR_SETTINGS407_DEFAULT_Y_MAX);
+    assert(a.media.pcm_big_endian == 0 &&
+           a.media.default_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           a.media.default_channels == JR_SETTINGS407_DEFAULT_CHANNELS);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(v2->media.pcm_big_endian == 0);
+
+    assert(jr_assembly407_set_touch_settings(&a, 0, 1000, 0, 2000,
+                                             0, 1, 0) == 1);
+    assert(f.settings_present && f.settings_length == 32 &&
+           f.settings_write_calls == 1 && a.settings.writes == 1);
+    assert(a.display.touch_x_min == 0 && a.display.touch_x_max == 1000 &&
+           a.display.touch_y_max == 2000 && a.display.invert_x == 1);
+    assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    assert(a.settings.writes == 2 && f.settings_write_calls == 2);
+    assert(a.media.pcm_big_endian == 1 && a.media.default_rate == 44100 &&
+           a.media.default_channels == 1);
+    assert(v2->media.pcm_big_endian == 1);
+
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(base->video_config(base->ctx, 640, 480, 30, NULL, 0) == 1);
+    f.touch_available = 1;
+    f.touch_x = 250;
+    f.touch_y = 500;
+    f.touch_pressed = 1;
+    struct rhb_event ev;
+    memset(&ev, 0, sizeof ev);
+    assert(base->poll(base->ctx, &ev, 1) == 1);
+    assert(ev.x == 0.75f && ev.y == 0.25f);
+
+    const int16_t pcm[2] = {(int16_t)0x1234, (int16_t)0xabcd};
+    assert(jr_media407_open_pcm16(&a.media, 0, 0) == 1);
+    assert(f.pcm_rate == 44100 && f.pcm_channels == 1 && f.pcm_be == 1);
+    assert(jr_media407_write_pcm16(&a.media, pcm, 2, 0) == 1);
+    assert(f.pcm_last_bytes == 4 &&
+           !memcmp(f.pcm_last, "\x12\x34\xab\xcd", 4));
+    jr_media407_stop_pcm(&a.media);
+
+    int writes = f.settings_write_calls;
+    assert(jr_assembly407_set_touch_settings(&a, 0, 0, 0, 2000,
+                                             0, 0, 0) == 0);
+    assert(f.settings_write_calls == writes && a.settings.rejected == 1 &&
+           a.display.touch_x_max == 1000 && a.display.invert_x == 1);
+
+    assert(jr_assembly407_shutdown(&a) == 0);
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.settings.loaded_valid &&
+           a.settings.corrupt == 0 && a.settings.rejected == 0);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 1000 && d->invert_x == 1 &&
+           d->pcm_big_endian == 1 && d->pcm_rate == 44100 &&
+           d->pcm_channels == 1);
+    assert(a.display.touch_x_max == 1000 && a.display.invert_x == 1);
+    assert(a.media.pcm_big_endian == 1 && a.media.default_rate == 44100 &&
+           a.media.default_channels == 1);
+    base = jr_assembly407_bridge(&a);
+    v2 = (const struct rhb_bridge_v2 *)base;
+    assert(v2->media.pcm_big_endian == 1);
+
+    f.settings_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    assert(jr_assembly407_shutdown(&a) == 0);
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && !a.settings.loaded_valid &&
+           a.settings.corrupt == 1);
+    assert(a.display.touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           a.display.invert_x == 0);
+    assert(a.media.pcm_big_endian == 0 &&
+           a.media.default_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           a.media.default_channels == JR_SETTINGS407_DEFAULT_CHANNELS);
+    base = jr_assembly407_bridge(&a);
+    v2 = (const struct rhb_bridge_v2 *)base;
+    assert(v2->media.pcm_big_endian == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_settings(NULL) == NULL);
+    assert(jr_assembly407_set_touch_settings(NULL, 0, 1, 0, 1,
+                                             0, 0, 0) == 0);
+    assert(jr_assembly407_set_audio_settings(NULL, 0, 48000, 2) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -1266,6 +1404,7 @@ int main(void)
     test_boot_only_shutdown();
     test_button_integration();
     test_audio_pop_suppression();
+    test_settings_persistence();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

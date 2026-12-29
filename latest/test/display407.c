@@ -524,6 +524,34 @@ static void test_touch_queue_and_errors(void)
     assert(ev[0].phase == JR_DISPLAY407_PHASE_DOWN);
 }
 
+static void test_calibration_update(void)
+{
+    setup(&e);
+    assert(e.d.touch_x_min == 0 && e.d.touch_x_max == 1000 &&
+           e.d.touch_y_min == 0 && e.d.touch_y_max == 2000 &&
+           !e.d.swap_xy && !e.d.invert_x && !e.d.invert_y);
+    assert(jr_display407_calibrate(&e.d, 0, 0, 0, 2000, 0, 0, 0) == 0);
+    assert(jr_display407_calibrate(&e.d, 0, 1000, 100, 100, 0, 0, 0) == 0);
+    assert(e.d.touch_x_max == 1000 && e.d.touch_y_max == 2000);
+    assert(jr_display407_calibrate(&e.d, 0, 1000, 0, 2000,
+                                   0, 1, 0) == 1);
+    assert(e.d.invert_x == 1 && !e.d.swap_xy && !e.d.invert_y);
+    add_sample(&e, 250, 500, 1);
+    struct rhb_event ev;
+    memset(&ev, 0, sizeof ev);
+    assert(jr_display407_poll(&e.d, &ev, 1) == 1);
+    assert(ev.x == 0.75f && ev.y == 0.25f);
+    assert(jr_display407_calibrate(&e.d, 0, 1000, 0, 2000,
+                                   1, 0, 0) == 1);
+    add_sample(&e, 500, 500, 0);
+    assert(jr_display407_poll(&e.d, &ev, 1) == 1);
+    assert(ev.phase == JR_DISPLAY407_PHASE_UP);
+    add_sample(&e, 500, 500, 1);
+    assert(jr_display407_poll(&e.d, &ev, 1) == 1);
+    assert(ev.x == 0.25f && ev.y == 0.5f);
+    assert(jr_display407_calibrate(NULL, 0, 1, 0, 1, 0, 0, 0) == 0);
+}
+
 int main(void)
 {
     test_init();
@@ -534,6 +562,7 @@ int main(void)
     test_flush_restore_reset();
     test_touch_calibration();
     test_touch_queue_and_errors();
+    test_calibration_update();
     puts("PASS display407: Annex-B video presentation and calibrated touch events");
     return 0;
 }

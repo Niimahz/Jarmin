@@ -1,0 +1,233 @@
+#include "settings407.h"
+
+static void clear_bytes(void *p, size_t n)
+{
+    unsigned char *b = (unsigned char *)p;
+    for (size_t i = 0; i < n; i++) b[i] = 0;
+}
+
+static void copy_data(struct jr_settings407_data *dst,
+                      const struct jr_settings407_data *src)
+{
+    dst->touch_x_min = src->touch_x_min;
+    dst->touch_x_max = src->touch_x_max;
+    dst->touch_y_min = src->touch_y_min;
+    dst->touch_y_max = src->touch_y_max;
+    dst->swap_xy = src->swap_xy;
+    dst->invert_x = src->invert_x;
+    dst->invert_y = src->invert_y;
+    dst->pcm_big_endian = src->pcm_big_endian;
+    dst->pcm_rate = src->pcm_rate;
+    dst->pcm_channels = src->pcm_channels;
+}
+
+static int valid_flag(int value)
+{
+    return value == 0 || value == 1;
+}
+
+static int valid_touch(const struct jr_settings407_data *d)
+{
+    return d->touch_x_max > d->touch_x_min &&
+        d->touch_y_max > d->touch_y_min && valid_flag(d->swap_xy) &&
+        valid_flag(d->invert_x) && valid_flag(d->invert_y);
+}
+
+static int valid_audio(const struct jr_settings407_data *d)
+{
+    return valid_flag(d->pcm_big_endian) &&
+        d->pcm_rate >= 8000 && d->pcm_rate <= 192000 &&
+        d->pcm_channels >= 1 && d->pcm_channels <= 8;
+}
+
+static void set_defaults(struct jr_settings407_data *d)
+{
+    d->touch_x_min = 0;
+    d->touch_x_max = JR_SETTINGS407_DEFAULT_X_MAX;
+    d->touch_y_min = 0;
+    d->touch_y_max = JR_SETTINGS407_DEFAULT_Y_MAX;
+    d->swap_xy = d->invert_x = d->invert_y = 0;
+    d->pcm_big_endian = 0;
+    d->pcm_rate = JR_SETTINGS407_DEFAULT_RATE;
+    d->pcm_channels = JR_SETTINGS407_DEFAULT_CHANNELS;
+}
+
+static uint32_t crc32(const uint8_t *p, size_t n)
+{
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (unsigned bit = 0; bit < 8; bit++) {
+            uint32_t mask = 0u - (c & 1u);
+            c = (c >> 1) ^ (0xedb88320u & mask);
+        }
+    }
+    return c ^ 0xffffffffu;
+}
+
+static void put_u16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static uint16_t get_u16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+    p[2] = (uint8_t)((v >> 16) & 0xff);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void encode_blob(const struct jr_settings407_data *d, uint8_t *blob)
+{
+    clear_bytes(blob, JR_SETTINGS407_BLOB_SIZE);
+    blob[0] = 'J';
+    blob[1] = 'S';
+    blob[2] = '4';
+    blob[3] = '7';
+    blob[4] = JR_SETTINGS407_VERSION;
+    blob[5] = (uint8_t)d->swap_xy;
+    blob[6] = (uint8_t)d->invert_x;
+    blob[7] = (uint8_t)d->invert_y;
+    blob[8] = (uint8_t)d->pcm_big_endian;
+    put_u16(blob + 10, d->touch_x_min);
+    put_u16(blob + 12, d->touch_x_max);
+    put_u16(blob + 14, d->touch_y_min);
+    put_u16(blob + 16, d->touch_y_max);
+    put_u32(blob + 18, d->pcm_rate);
+    put_u32(blob + 22, d->pcm_channels);
+    uint32_t sum = crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4);
+    put_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4, sum);
+}
+
+static void load(struct jr_settings407 *s)
+{
+    uint8_t blob[JR_SETTINGS407_BLOB_SIZE];
+    size_t length = 0;
+    clear_bytes(blob, sizeof blob);
+    set_defaults(&s->data);
+    s->loaded_valid = 0;
+    if (!s->ops->read(s->ops->ctx, blob, sizeof blob, &length)) {
+        s->load_errors++;
+        return;
+    }
+    if (length == 0) return;
+    if (length != JR_SETTINGS407_BLOB_SIZE ||
+        blob[0] != 'J' || blob[1] != 'S' || blob[2] != '4' ||
+        blob[3] != '7' || blob[4] != JR_SETTINGS407_VERSION ||
+        get_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4) !=
+            crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4)) {
+        s->corrupt++;
+        return;
+    }
+    struct jr_settings407_data d;
+    d.touch_x_min = get_u16(blob + 10);
+    d.touch_x_max = get_u16(blob + 12);
+    d.touch_y_min = get_u16(blob + 14);
+    d.touch_y_max = get_u16(blob + 16);
+    d.swap_xy = blob[5];
+    d.invert_x = blob[6];
+    d.invert_y = blob[7];
+    d.pcm_big_endian = blob[8];
+    d.pcm_rate = get_u32(blob + 18);
+    d.pcm_channels = get_u32(blob + 22);
+    if (!valid_touch(&d) || !valid_audio(&d)) {
+        s->rejected++;
+        return;
+    }
+    copy_data(&s->data, &d);
+    s->loaded_valid = 1;
+}
+
+int jr_settings407_init(struct jr_settings407 *s,
+                        const struct jr_settings407_ops *ops)
+{
+    if (!s || !ops || !ops->read || !ops->write) return -1;
+    clear_bytes(s, sizeof *s);
+    s->ops = ops;
+    s->active = 1;
+    load(s);
+    return 0;
+}
+
+const struct jr_settings407_data *jr_settings407_data(
+    const struct jr_settings407 *s)
+{
+    return s && s->active ? &s->data : NULL;
+}
+
+int jr_settings407_save(struct jr_settings407 *s)
+{
+    if (!s || !s->active || !s->ops || !s->ops->write) return 0;
+    uint8_t blob[JR_SETTINGS407_BLOB_SIZE];
+    encode_blob(&s->data, blob);
+    if (!s->ops->write(s->ops->ctx, blob, sizeof blob)) {
+        s->write_errors++;
+        return 0;
+    }
+    s->writes++;
+    return 1;
+}
+
+int jr_settings407_set_touch(struct jr_settings407 *s, uint16_t x_min,
+                             uint16_t x_max, uint16_t y_min, uint16_t y_max,
+                             int swap_xy, int invert_x, int invert_y)
+{
+    if (!s || !s->active) return 0;
+    struct jr_settings407_data next;
+    copy_data(&next, &s->data);
+    next.touch_x_min = x_min;
+    next.touch_x_max = x_max;
+    next.touch_y_min = y_min;
+    next.touch_y_max = y_max;
+    next.swap_xy = swap_xy;
+    next.invert_x = invert_x;
+    next.invert_y = invert_y;
+    if (!valid_touch(&next)) {
+        s->rejected++;
+        return 0;
+    }
+    struct jr_settings407_data old;
+    copy_data(&old, &s->data);
+    copy_data(&s->data, &next);
+    if (!jr_settings407_save(s)) {
+        copy_data(&s->data, &old);
+        return 0;
+    }
+    return 1;
+}
+
+int jr_settings407_set_audio(struct jr_settings407 *s, int big_endian,
+                             unsigned rate, unsigned channels)
+{
+    if (!s || !s->active) return 0;
+    struct jr_settings407_data next;
+    copy_data(&next, &s->data);
+    next.pcm_big_endian = big_endian;
+    next.pcm_rate = rate;
+    next.pcm_channels = channels;
+    if (!valid_audio(&next)) {
+        s->rejected++;
+        return 0;
+    }
+    struct jr_settings407_data old;
+    copy_data(&old, &s->data);
+    copy_data(&s->data, &next);
+    if (!jr_settings407_save(s)) {
+        copy_data(&s->data, &old);
+        return 0;
+    }
+    return 1;
+}

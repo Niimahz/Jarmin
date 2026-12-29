@@ -77,6 +77,8 @@ int jr_media407_init(struct jr_media407 *d,
     d->initial_gain = ops->initial_gain;
     d->current_gain = ops->initial_gain;
     d->output_muted = 1;
+    d->default_rate = 48000;
+    d->default_channels = 2;
     d->scratch = ops->pcm_scratch;
     d->scratch_size = ops->pcm_scratch_size;
     d->active = 1;
@@ -88,11 +90,26 @@ int jr_media407_pcm_big_endian(const struct jr_media407 *d)
     return d && d->active ? big_endian(d) : 0;
 }
 
+int jr_media407_configure(struct jr_media407 *d, int big_endian,
+                          unsigned default_rate, unsigned default_channels)
+{
+    if (!d || !d->active || !d->ops ||
+        !valid_format((int)default_rate, (int)default_channels)) return 0;
+    d->pcm_big_endian = big_endian ? 1 : 0;
+    d->default_rate = default_rate;
+    d->default_channels = default_channels;
+    return 1;
+}
+
 int jr_media407_open_pcm16(void *ctx, int rate, int channels)
 {
     struct jr_media407 *d = ctx;
-    if (!d || !d->active || !d->ops || !valid_format(rate, channels))
-        return 0;
+    if (!d || !d->active || !d->ops) return 0;
+    if (rate == 0 && channels == 0) {
+        rate = (int)d->default_rate;
+        channels = (int)d->default_channels;
+    }
+    if (!valid_format(rate, channels)) return 0;
     if (d->pcm_open) jr_media407_stop_pcm(d);
     if (!d->ops->sink_open(d->ops->ctx, rate, channels, big_endian(d)))
         return 0;

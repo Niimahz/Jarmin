@@ -1,0 +1,51 @@
+#ifndef JR_SETTINGS407_H
+#define JR_SETTINGS407_H
+#include <stddef.h>
+#include <stdint.h>
+
+/* Persistent device settings with versioned blob and CRC32 checksum. Touch
+ * calibration and default audio path settings are loaded through the storage
+ * callbacks at init; corrupt or out-of-range blobs are rejected and safe
+ * defaults are used. Valid changes are written back with a fresh checksum. */
+enum { JR_SETTINGS407_VERSION = 1 };
+enum { JR_SETTINGS407_BLOB_SIZE = 32 };
+enum {
+    JR_SETTINGS407_DEFAULT_X_MAX = 4095,
+    JR_SETTINGS407_DEFAULT_Y_MAX = 4095,
+    JR_SETTINGS407_DEFAULT_RATE = 48000,
+    JR_SETTINGS407_DEFAULT_CHANNELS = 2
+};
+
+struct jr_settings407_data {
+    uint16_t touch_x_min, touch_x_max;
+    uint16_t touch_y_min, touch_y_max;
+    int swap_xy, invert_x, invert_y;
+    int pcm_big_endian;
+    unsigned pcm_rate, pcm_channels;
+};
+
+struct jr_settings407_ops {
+    void *ctx;
+    /* Return 1 with *length set (0 means no stored blob), 0 on failure. */
+    int (*read)(void *, uint8_t *, size_t cap, size_t *length);
+    int (*write)(void *, const uint8_t *, size_t length);
+};
+
+struct jr_settings407 {
+    const struct jr_settings407_ops *ops;
+    int active, loaded_valid;
+    struct jr_settings407_data data;
+    unsigned writes, load_errors, corrupt, rejected, write_errors;
+};
+
+int jr_settings407_init(struct jr_settings407 *,
+                        const struct jr_settings407_ops *);
+const struct jr_settings407_data *jr_settings407_data(
+    const struct jr_settings407 *);
+int jr_settings407_set_touch(struct jr_settings407 *, uint16_t x_min,
+                             uint16_t x_max, uint16_t y_min, uint16_t y_max,
+                             int swap_xy, int invert_x, int invert_y);
+int jr_settings407_set_audio(struct jr_settings407 *, int big_endian,
+                             unsigned rate, unsigned channels);
+int jr_settings407_save(struct jr_settings407 *);
+#endif

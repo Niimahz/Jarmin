@@ -176,6 +176,22 @@ static int platform_pcm_control(void *ctx, int muted, unsigned gain)
     return a->ops->pcm_control(a->ops->ctx, muted, gain) ? 1 : 0;
 }
 
+static int platform_settings_read(void *ctx, uint8_t *buf, size_t cap,
+                                  size_t *length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->settings_read) return 0;
+    return a->ops->settings_read(a->ops->ctx, buf, cap, length) ? 1 : 0;
+}
+
+static int platform_settings_write(void *ctx, const uint8_t *buf,
+                                   size_t length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->settings_write) return 0;
+    return a->ops->settings_write(a->ops->ctx, buf, length) ? 1 : 0;
+}
+
 /* Platform OEM adapters. Display restore is driven by display407 during the
  * coordinated session restore unless display ownership is already released. */
 static int platform_bluetooth_get(void *ctx, struct jr_oem407_bluetooth *out)
@@ -542,6 +558,29 @@ static int prepare_button(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_settings(struct jr_assembly407 *a,
+                            const struct jr_assembly407_ops *ops)
+{
+    if (!ops->settings_read && !ops->settings_write) return 1;
+    if (!ops->settings_read || !ops->settings_write) return 0;
+    a->settings_ops.ctx = a;
+    a->settings_ops.read = platform_settings_read;
+    a->settings_ops.write = platform_settings_write;
+    if (jr_settings407_init(&a->settings, &a->settings_ops) != 0) return 0;
+    const struct jr_settings407_data *data =
+        jr_settings407_data(&a->settings);
+    if (!data) return 0;
+    if (!jr_display407_calibrate(&a->display, data->touch_x_min,
+                                 data->touch_x_max, data->touch_y_min,
+                                 data->touch_y_max, data->swap_xy,
+                                 data->invert_x, data->invert_y) ||
+        !jr_media407_configure(&a->media, data->pcm_big_endian,
+                               data->pcm_rate, data->pcm_channels))
+        return 0;
+    a->settings_enabled = 1;
+    return 1;
+}
+
 static int prepare_bridge(struct jr_assembly407 *a,
                           const struct jr_assembly407_ops *ops)
 {
@@ -610,6 +649,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
     if (!prepare_oem(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_OEM, "assembly-oem");
+    if (!prepare_settings(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_SETTINGS,
+                    "assembly-settings");
     if (!prepare_bridge(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
     if (!prepare_button(a, ops))
@@ -688,4 +730,47 @@ int jr_assembly407_button_poll(struct jr_assembly407 *a,
 {
     if (!a || !a->active || !a->button_enabled) return -1;
     return jr_button407_poll(&a->button, events, count);
+}
+
+int jr_assembly407_set_touch_settings(struct jr_assembly407 *a,
+                                      uint16_t x_min, uint16_t x_max,
+                                      uint16_t y_min, uint16_t y_max,
+                                      int swap_xy, int invert_x, int invert_y)
+{
+    if (!a || !a->active || !a->settings_enabled) return 0;
+    if (!jr_settings407_set_touch(&a->settings, x_min, x_max, y_min, y_max,
+                                  swap_xy, invert_x, invert_y)) return 0;
+    const struct jr_settings407_data *data =
+        jr_settings407_data(&a->settings);
+    if (!data) return 0;
+    return jr_display407_calibrate(&a->display, data->touch_x_min,
+                                   data->touch_x_max, data->touch_y_min,
+                                   data->touch_y_max, data->swap_xy,
+                                   data->invert_x, data->invert_y);
+}
+
+int jr_assembly407_set_audio_settings(struct jr_assembly407 *a, int big_endian,
+                                      unsigned rate, unsigned channels)
+{
+    if (!a || !a->active || !a->settings_enabled) return 0;
+    if (!jr_settings407_set_audio(&a->settings, big_endian, rate, channels))
+        return 0;
+    const struct jr_settings407_data *data =
+        jr_settings407_data(&a->settings);
+    if (!data) return 0;
+    if (!jr_media407_configure(&a->media, data->pcm_big_endian,
+                               data->pcm_rate, data->pcm_channels))
+        return 0;
+    int be = jr_media407_pcm_big_endian(&a->media);
+    a->media_ops.pcm_big_endian = be;
+    a->bridge_ops.pcm_big_endian = be;
+    a->bridge.table.media.pcm_big_endian = be;
+    return 1;
+}
+
+const struct jr_settings407_data *jr_assembly407_settings(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->settings_enabled) return NULL;
+    return jr_settings407_data(&a->settings);
 }

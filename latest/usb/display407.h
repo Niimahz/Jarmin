@@ -39,6 +39,9 @@ struct jr_display407_ops {
 struct jr_display407 {
     const struct jr_display407_ops *ops;
     int active, display_owned;
+    uint16_t touch_x_min, touch_x_max;
+    uint16_t touch_y_min, touch_y_max;
+    int swap_xy, invert_x, invert_y;
     unsigned width, height, fps;
     uint32_t generation;
     uint8_t *scratch;
@@ -54,6 +57,9 @@ struct jr_display407 {
 
 int jr_display407_init(struct jr_display407 *,
                        const struct jr_display407_ops *);
+int jr_display407_calibrate(struct jr_display407 *, uint16_t x_min,
+                            uint16_t x_max, uint16_t y_min, uint16_t y_max,
+                            int swap_xy, int invert_x, int invert_y);
 int jr_display407_display_allowed(void *);
 void jr_display407_display_restore(void *);
 int jr_display407_video_config(void *, int, int, int, const uint8_t *,

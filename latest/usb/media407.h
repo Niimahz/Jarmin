@@ -38,6 +38,7 @@ struct jr_media407 {
     int output_muted;
     unsigned initial_gain, current_gain;
     unsigned mutes, unmutes, backend_errors;
+    unsigned default_rate, default_channels;
     unsigned rate, channels;
     uint32_t expected_ts;
     int have_ts;
@@ -55,6 +56,9 @@ struct jr_media407 {
 
 int jr_media407_init(struct jr_media407 *,
                      const struct jr_media407_ops *);
+/* Update PCM byte order and fallback format used when open gets 0/0. */
+int jr_media407_configure(struct jr_media407 *, int big_endian,
+                          unsigned default_rate, unsigned default_channels);
 /* Bridge media callbacks: open/write/stop PCM16 output. */
 int jr_media407_open_pcm16(void *, int rate, int channels);
 int jr_media407_write_pcm16(void *, const int16_t *, size_t frames,

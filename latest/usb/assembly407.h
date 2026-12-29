@@ -10,6 +10,7 @@
 #include "net407.h"
 #include "identity407.h"
 #include "button407.h"
+#include "settings407.h"
 
 /* Production assembly of the receiver modules. The platform supplies the
  * physical phone stream, display/video/touch, PCM/microphone, network,
@@ -26,7 +27,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_MEDIA = -5,
     JR_ASSEMBLY407_ERR_OEM = -6,
     JR_ASSEMBLY407_ERR_BRIDGE = -7,
-    JR_ASSEMBLY407_ERR_BUTTON = -8
+    JR_ASSEMBLY407_ERR_BUTTON = -8,
+    JR_ASSEMBLY407_ERR_SETTINGS = -9
 };
 
 struct jr_assembly407_ops {
@@ -85,13 +87,16 @@ struct jr_assembly407_ops {
     /* Optional physical OEM/rear-camera key input. */
     int (*button_read)(void *);
     uint32_t button_debounce_ms, button_long_ms;
+    /* Optional persistent device settings storage callbacks. */
+    int (*settings_read)(void *, uint8_t *, size_t cap, size_t *length);
+    int (*settings_write)(void *, const uint8_t *, size_t length);
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
 };
 
 struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
-    int active, booted, button_enabled;
+    int active, booted, button_enabled, settings_enabled;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
     struct jr_media407 media;
@@ -99,12 +104,14 @@ struct jr_assembly407 {
     struct jr_net407 net;
     struct jr_identity407 identity;
     struct jr_button407 button;
+    struct jr_settings407 settings;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
     struct jr_media407_ops media_ops;
     struct jr_oem407_ops oem_ops;
     struct jr_button407_ops button_ops;
+    struct jr_settings407_ops settings_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -127,4 +134,12 @@ int jr_assembly407_mic_read(struct jr_assembly407 *, int16_t *, size_t,
 int jr_assembly407_button_update(struct jr_assembly407 *, uint32_t now_ms);
 int jr_assembly407_button_poll(struct jr_assembly407 *,
                                struct jr_button407_event *, unsigned count);
+int jr_assembly407_set_touch_settings(struct jr_assembly407 *, uint16_t x_min,
+                                      uint16_t x_max, uint16_t y_min,
+                                      uint16_t y_max, int swap_xy,
+                                      int invert_x, int invert_y);
+int jr_assembly407_set_audio_settings(struct jr_assembly407 *, int big_endian,
+                                      unsigned rate, unsigned channels);
+const struct jr_settings407_data *jr_assembly407_settings(
+    const struct jr_assembly407 *);
 #endif

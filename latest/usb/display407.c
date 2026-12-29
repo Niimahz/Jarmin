@@ -91,11 +91,11 @@ static void push_event(struct jr_display407 *d, unsigned phase,
 static void process_touch(struct jr_display407 *d, uint16_t raw_x,
                           uint16_t raw_y, int pressed)
 {
-    uint32_t x = normalize_coord(raw_x, d->ops->touch_x_min,
-                                 d->ops->touch_x_max, d->ops->invert_x);
-    uint32_t y = normalize_coord(raw_y, d->ops->touch_y_min,
-                                 d->ops->touch_y_max, d->ops->invert_y);
-    if (d->ops->swap_xy) {
+    uint32_t x = normalize_coord(raw_x, d->touch_x_min, d->touch_x_max,
+                                 d->invert_x);
+    uint32_t y = normalize_coord(raw_y, d->touch_y_min, d->touch_y_max,
+                                 d->invert_y);
+    if (d->swap_xy) {
         uint32_t t = x;
         x = y;
         y = t;
@@ -238,10 +238,32 @@ int jr_display407_init(struct jr_display407 *d,
         ops->touch_y_max <= ops->touch_y_min) return -1;
     clear_bytes(d, sizeof *d);
     d->ops = ops;
+    d->touch_x_min = ops->touch_x_min;
+    d->touch_x_max = ops->touch_x_max;
+    d->touch_y_min = ops->touch_y_min;
+    d->touch_y_max = ops->touch_y_max;
+    d->swap_xy = ops->swap_xy ? 1 : 0;
+    d->invert_x = ops->invert_x ? 1 : 0;
+    d->invert_y = ops->invert_y ? 1 : 0;
     d->scratch = ops->au_scratch;
     d->scratch_capacity = ops->au_scratch_size;
     d->active = 1;
     return 0;
+}
+
+int jr_display407_calibrate(struct jr_display407 *d, uint16_t x_min,
+                            uint16_t x_max, uint16_t y_min, uint16_t y_max,
+                            int swap_xy, int invert_x, int invert_y)
+{
+    if (!d || !d->active || x_max <= x_min || y_max <= y_min) return 0;
+    d->touch_x_min = x_min;
+    d->touch_x_max = x_max;
+    d->touch_y_min = y_min;
+    d->touch_y_max = y_max;
+    d->swap_xy = swap_xy ? 1 : 0;
+    d->invert_x = invert_x ? 1 : 0;
+    d->invert_y = invert_y ? 1 : 0;
+    return 1;
 }
 
 int jr_display407_display_allowed(void *ctx)

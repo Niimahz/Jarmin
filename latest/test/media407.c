@@ -455,6 +455,31 @@ static void test_pop_suppression(void)
     assert(e.d.pcm_open && !e.d.output_muted && e.d.unmutes == 5);
 }
 
+static void test_default_format_config(void)
+{
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(e.d.default_rate == 48000 && e.d.default_channels == 2);
+    assert(jr_media407_configure(&e.d, 1, 7999, 2) == 0);
+    assert(jr_media407_configure(&e.d, 1, 44100, 0) == 0);
+    assert(e.d.pcm_big_endian == 0 && e.d.default_rate == 48000 &&
+           e.d.default_channels == 2);
+    assert(jr_media407_configure(&e.d, 1, 44100, 1) == 1);
+    assert(e.d.pcm_big_endian == 1 && e.d.default_rate == 44100 &&
+           e.d.default_channels == 1);
+    assert(jr_media407_open_pcm16(&e.d, 0, 0) == 1);
+    assert(e.f.sink_rate == 44100 && e.f.sink_channels == 1 &&
+           e.f.sink_be == 1);
+    const int16_t sample[1] = {(int16_t)0x1234};
+    assert(jr_media407_write_pcm16(&e.d, sample, 1, 10) == 1);
+    assert(e.f.sink_last_bytes == 2 &&
+           !memcmp(e.f.sink_last, "\x12\x34", 2));
+    jr_media407_stop_pcm(&e.d);
+    assert(jr_media407_open_pcm16(&e.d, 48000, 0) == 0);
+    assert(jr_media407_open_pcm16(&e.d, 0, 2) == 0);
+    assert(jr_media407_configure(NULL, 0, 48000, 2) == 0);
+}
+
 int main(void)
 {
     test_init();
@@ -462,6 +487,7 @@ int main(void)
     test_endian_and_rtp();
     test_mic();
     test_pop_suppression();
+    test_default_format_config();
     puts("PASS media407: PCM16 endian conversion, RTP timing, microphone capture");
     return 0;
 }
