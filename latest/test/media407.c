@@ -22,6 +22,14 @@ struct fake {
     size_t mic_give_frames;
     int mic_override;
     size_t mic_got_frames;
+    int output_control_calls, output_fail_remaining;
+    int output_muted;
+    unsigned output_gain;
+    int muted_at_close;
+    unsigned gain_at_close;
+    int log_muted[32];
+    unsigned log_gain[32];
+    unsigned log_count;
 };
 
 struct env {
@@ -61,6 +69,8 @@ static void sink_close(void *ctx)
 {
     struct fake *f = ctx;
     f->sink_close_calls++;
+    f->muted_at_close = f->output_muted;
+    f->gain_at_close = f->output_gain;
 }
 
 static int mic_open(void *ctx, int rate, int channels, int be)
@@ -94,6 +104,24 @@ static void mic_close(void *ctx)
     f->mic_close_calls++;
 }
 
+static int output_control(void *ctx, int muted, unsigned gain)
+{
+    struct fake *f = ctx;
+    f->output_control_calls++;
+    if (f->output_fail_remaining > 0) {
+        f->output_fail_remaining--;
+        return 0;
+    }
+    f->output_muted = muted ? 1 : 0;
+    f->output_gain = gain;
+    if (f->log_count < 32) {
+        f->log_muted[f->log_count] = muted ? 1 : 0;
+        f->log_gain[f->log_count] = gain;
+        f->log_count++;
+    }
+    return 1;
+}
+
 static void fill_ops(struct env *v, int big_endian, size_t scratch_size)
 {
     memset(v, 0, sizeof *v);
@@ -105,6 +133,8 @@ static void fill_ops(struct env *v, int big_endian, size_t scratch_size)
     o->mic_open = mic_open;
     o->mic_read = mic_read;
     o->mic_close = mic_close;
+    o->output_control = output_control;
+    o->initial_gain = 800;
     o->pcm_big_endian = big_endian;
     o->pcm_scratch = v->scratch;
     o->pcm_scratch_size = scratch_size ? scratch_size : sizeof v->scratch;
@@ -146,6 +176,15 @@ static void test_init(void)
     bad.mic_close = NULL;
     assert(jr_media407_init(&v.d, &bad) < 0);
     bad = v.ops;
+    bad.output_control = NULL;
+    assert(jr_media407_init(&v.d, &bad) < 0);
+    bad = v.ops;
+    bad.initial_gain = 0;
+    assert(jr_media407_init(&v.d, &bad) < 0);
+    bad = v.ops;
+    bad.initial_gain = 1001;
+    assert(jr_media407_init(&v.d, &bad) < 0);
+    bad = v.ops;
     bad.pcm_scratch = NULL;
     assert(jr_media407_init(&v.d, &bad) < 0);
     bad = v.ops;
@@ -155,6 +194,9 @@ static void test_init(void)
     assert(v.d.active && v.d.ops == &v.ops &&
            v.d.scratch == v.scratch && v.d.scratch_size == sizeof v.scratch);
     assert(!v.d.pcm_open && !v.d.mic_open);
+    assert(v.d.initial_gain == 800 && v.d.current_gain == 800 &&
+           v.d.output_muted && v.d.mutes == 0 && v.d.unmutes == 0 &&
+           v.d.backend_errors == 0);
     assert(jr_media407_pcm_big_endian(&v.d) == 0);
     fill_ops(&v, 1, 0);
     assert(jr_media407_init(&v.d, &v.ops) == 0);
@@ -339,12 +381,87 @@ static void test_mic(void)
            out[1] == (int16_t)0xabcd && e.d.mic_ts == 101);
 }
 
+static void test_pop_suppression(void)
+{
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    jr_media407_mute_output(NULL);
+    jr_media407_mute_output(&e.d);
+    assert(jr_media407_unmute_output(&e.d) == 0);
+    assert(e.f.output_control_calls == 0);
+
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 1);
+    assert(e.d.output_muted == 0 && e.d.current_gain == 800 &&
+           e.d.unmutes == 1 && e.d.mutes == 0);
+    assert(e.f.output_control_calls == 4 && e.f.output_muted == 0 &&
+           e.f.output_gain == 800 && e.f.log_count == 4);
+    for (unsigned i = 0; i < 4; i++) {
+        assert(e.f.log_muted[i] == 0);
+        assert(e.f.log_gain[i] == 200u * (i + 1));
+    }
+
+    const int16_t pcm[2] = {(int16_t)0x1234, (int16_t)0xabcd};
+    assert(jr_media407_write_pcm16(&e.d, pcm, 1, 1000) == 1);
+    assert(e.f.sink_write_calls == 1 && e.f.sink_last_ts == 1000);
+    jr_media407_stop_pcm(&e.d);
+    assert(!e.d.pcm_open && e.f.sink_close_calls == 1);
+    assert(e.f.muted_at_close == 1 && e.f.gain_at_close == 800);
+    assert(e.f.output_muted == 1 && e.f.output_gain == 800);
+    assert(e.f.output_control_calls == 8 && e.f.log_count == 8);
+    assert(e.f.log_muted[4] == 0 && e.f.log_gain[4] == 600);
+    assert(e.f.log_muted[5] == 0 && e.f.log_gain[5] == 400);
+    assert(e.f.log_muted[6] == 0 && e.f.log_gain[6] == 200);
+    assert(e.f.log_muted[7] == 1 && e.f.log_gain[7] == 800);
+    assert(e.d.mutes == 1 && e.d.unmutes == 1 &&
+           e.d.backend_errors == 0);
+    assert(jr_media407_write_pcm16(&e.d, pcm, 1, 1001) == 0);
+    assert(e.f.sink_write_calls == 1);
+
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 1);
+    assert(e.f.sink_write_calls == 1);
+    assert(e.d.unmutes == 2 && e.d.mutes == 1);
+    assert(e.f.output_control_calls == 12 &&
+           e.f.output_muted == 0 && e.f.output_gain == 800);
+    assert(e.f.log_muted[11] == 0 && e.f.log_gain[11] == 800);
+    assert(jr_media407_write_pcm16(&e.d, pcm, 1, 0) == 1);
+    assert(e.f.sink_write_calls == 2 && e.f.sink_last_ts == 0);
+
+    jr_media407_mute_output(&e.d);
+    assert(e.d.pcm_open && e.d.output_muted &&
+           e.d.current_gain == 800 && e.d.mutes == 2);
+    assert(e.f.output_control_calls == 16 && e.f.output_muted == 1 &&
+           e.f.output_gain == 800 && e.f.sink_close_calls == 1);
+    jr_media407_mute_output(&e.d);
+    assert(e.f.output_control_calls == 16 && e.d.mutes == 2);
+    assert(jr_media407_unmute_output(&e.d) == 1);
+    assert(!e.d.output_muted && e.d.unmutes == 3 &&
+           e.f.output_control_calls == 20 && e.f.output_gain == 800);
+    assert(jr_media407_unmute_output(&e.d) == 1);
+    assert(e.f.output_control_calls == 20 && e.d.unmutes == 3);
+
+    e.f.output_fail_remaining = 1;
+    jr_media407_stop_pcm(&e.d);
+    assert(!e.d.pcm_open && e.f.sink_close_calls == 2);
+    assert(e.d.backend_errors == 1 && e.d.mutes == 3);
+    assert(e.f.output_muted == 1 && e.f.output_gain == 800);
+    assert(e.f.muted_at_close == 1 && e.f.gain_at_close == 800);
+
+    e.f.output_fail_remaining = 1;
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 0);
+    assert(!e.d.pcm_open && e.d.backend_errors == 2 && e.d.unmutes == 4);
+    assert(e.f.sink_close_calls == 3 && e.f.output_muted == 1 &&
+           e.f.output_gain == 800 && e.f.muted_at_close == 1);
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 1);
+    assert(e.d.pcm_open && !e.d.output_muted && e.d.unmutes == 5);
+}
+
 int main(void)
 {
     test_init();
     test_pcm_open_stop();
     test_endian_and_rtp();
     test_mic();
+    test_pop_suppression();
     puts("PASS media407: PCM16 endian conversion, RTP timing, microphone capture");
     return 0;
 }

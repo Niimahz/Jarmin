@@ -169,6 +169,13 @@ static void platform_mic_close(void *ctx)
         a->ops->mic_close(a->ops->ctx);
 }
 
+static int platform_pcm_control(void *ctx, int muted, unsigned gain)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->pcm_control) return 0;
+    return a->ops->pcm_control(a->ops->ctx, muted, gain) ? 1 : 0;
+}
+
 /* Platform OEM adapters. Display restore is driven by display407 during the
  * coordinated session restore unless display ownership is already released. */
 static int platform_bluetooth_get(void *ctx, struct jr_oem407_bluetooth *out)
@@ -237,6 +244,7 @@ static int session_display_allowed(void *ctx)
             return 0;
         }
     }
+    (void)jr_media407_unmute_output(&a->media);
     return 1;
 }
 
@@ -478,7 +486,9 @@ static int prepare_media(struct jr_assembly407 *a,
 {
     if (!ops->pcm_open || !ops->pcm_write || !ops->pcm_close ||
         !ops->mic_open || !ops->mic_read || !ops->mic_close ||
-        !ops->pcm_scratch || !ops->pcm_scratch_size) return 0;
+        !ops->pcm_control || !ops->pcm_initial_gain ||
+        ops->pcm_initial_gain > 1000 || !ops->pcm_scratch ||
+        !ops->pcm_scratch_size) return 0;
     if (ops->mic_rate != 0 || ops->mic_channels != 0) {
         if (ops->mic_rate < 8000 || ops->mic_rate > 192000 ||
             ops->mic_channels < 1 || ops->mic_channels > 8) return 0;
@@ -491,6 +501,8 @@ static int prepare_media(struct jr_assembly407 *a,
     o->mic_open = platform_mic_open;
     o->mic_read = platform_mic_read;
     o->mic_close = platform_mic_close;
+    o->output_control = platform_pcm_control;
+    o->initial_gain = ops->pcm_initial_gain;
     o->pcm_big_endian = ops->pcm_big_endian;
     o->pcm_scratch = ops->pcm_scratch;
     o->pcm_scratch_size = ops->pcm_scratch_size;

@@ -64,6 +64,8 @@ struct jr_assembly407_ops {
     int (*mic_open)(void *, int, int, int);
     int (*mic_read)(void *, uint8_t *, size_t, size_t *);
     void (*mic_close)(void *);
+    int (*pcm_control)(void *, int muted, unsigned gain);
+    unsigned pcm_initial_gain;
     int pcm_big_endian;
     uint8_t *pcm_scratch;
     size_t pcm_scratch_size;

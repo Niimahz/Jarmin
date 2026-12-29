@@ -21,6 +21,10 @@ struct jr_media407_ops {
     int (*mic_open)(void *, int rate, int channels, int big_endian);
     int (*mic_read)(void *, uint8_t *, size_t cap_frames, size_t *frames);
     void (*mic_close)(void *);
+    /* Output stage mute/gain control. gain is per-mille (1..1000); muted
+     * silences the DAC before the sink is stopped. 1 on success. */
+    int (*output_control)(void *, int muted, unsigned gain);
+    unsigned initial_gain;
     /* 1 when the hardware PCM path uses big-endian 16-bit samples. */
     int pcm_big_endian;
     uint8_t *pcm_scratch;
@@ -31,6 +35,9 @@ struct jr_media407 {
     const struct jr_media407_ops *ops;
     int active, pcm_open, mic_open;
     int pcm_big_endian;
+    int output_muted;
+    unsigned initial_gain, current_gain;
+    unsigned mutes, unmutes, backend_errors;
     unsigned rate, channels;
     uint32_t expected_ts;
     int have_ts;
@@ -53,6 +60,9 @@ int jr_media407_open_pcm16(void *, int rate, int channels);
 int jr_media407_write_pcm16(void *, const int16_t *, size_t frames,
                             uint32_t timestamp);
 void jr_media407_stop_pcm(void *);
+/* Fade down and mute/resume the open PCM output without closing the sink. */
+void jr_media407_mute_output(void *);
+int jr_media407_unmute_output(void *);
 /* Microphone capture with its own RTP timestamp. */
 int jr_media407_mic_start(void *, int rate, int channels, uint32_t timestamp);
 int jr_media407_mic_read(void *, int16_t *, size_t cap_frames, size_t *frames,

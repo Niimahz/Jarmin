@@ -19,6 +19,11 @@ struct fake {
     uint16_t touch_x, touch_y;
     int pcm_open_calls, pcm_write_calls, pcm_close_calls;
     int pcm_open_result, pcm_write_result;
+    int pcm_control_calls, pcm_control_fail_remaining;
+    int pcm_muted;
+    unsigned pcm_gain;
+    int muted_at_close;
+    unsigned gain_at_close;
     unsigned pcm_rate, pcm_channels;
     int pcm_be;
     unsigned char pcm_last[32];
@@ -231,6 +236,21 @@ static void pcm_close(void *ctx)
 {
     assert(ctx == &f);
     f.pcm_close_calls++;
+    f.muted_at_close = f.pcm_muted;
+    f.gain_at_close = f.pcm_gain;
+}
+
+static int pcm_control(void *ctx, int muted, unsigned gain)
+{
+    assert(ctx == &f);
+    f.pcm_control_calls++;
+    if (f.pcm_control_fail_remaining > 0) {
+        f.pcm_control_fail_remaining--;
+        return 0;
+    }
+    f.pcm_muted = muted ? 1 : 0;
+    f.pcm_gain = gain;
+    return 1;
 }
 
 static int mic_open(void *ctx, int rate, int channels, int big_endian)
@@ -571,6 +591,8 @@ static void reset_env(void)
     ops.mic_open = mic_open;
     ops.mic_read = mic_read;
     ops.mic_close = mic_close;
+    ops.pcm_control = pcm_control;
+    ops.pcm_initial_gain = 800;
     ops.pcm_big_endian = 1;
     ops.pcm_scratch = pcm_scratch;
     ops.pcm_scratch_size = sizeof pcm_scratch;
@@ -694,6 +716,18 @@ static void test_prep_errors(void)
     reset_env();
     bad = ops;
     bad.pcm_scratch = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    reset_env();
+    bad = ops;
+    bad.pcm_control = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    reset_env();
+    bad = ops;
+    bad.pcm_initial_gain = 0;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    reset_env();
+    bad = ops;
+    bad.pcm_initial_gain = 1001;
     expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
     reset_env();
     bad = ops;
@@ -1163,6 +1197,66 @@ static void test_button_integration(void)
     assert(jr_assembly407_button_poll(&a, ev, 8) == -1);
 }
 
+static void test_audio_pop_suppression(void)
+{
+    reset_env();
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    void *handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle);
+    const int16_t pcm[2] = {(int16_t)0x1234, (int16_t)0xabcd};
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(a.media.pcm_open && !a.media.output_muted &&
+           a.media.current_gain == 800 && a.media.unmutes == 1 &&
+           a.media.mutes == 0 && a.media.backend_errors == 0);
+    assert(f.pcm_control_calls == 4 && f.pcm_muted == 0 &&
+           f.pcm_gain == 800);
+    assert(v2->media.write_pcm16(v2->media.ctx, pcm, 1, 1000) == 1);
+    assert(f.pcm_write_calls == 1);
+
+    /* Sudden disconnect: output fades and mutes before the sink closes. */
+    base->usb_close(base->ctx, handle);
+    assert(!a.media.pcm_open && f.pcm_close_calls == 1);
+    assert(f.muted_at_close == 1 && f.gain_at_close == 800);
+    assert(a.media.mutes == 1 && a.media.unmutes == 1 &&
+           a.media.output_muted && a.media.current_gain == 800 &&
+           a.media.backend_errors == 0);
+    assert(f.pcm_control_calls == 8 && f.pcm_muted == 1 &&
+           f.pcm_gain == 800);
+    assert(!a.media.mic_open);
+
+    /* CarPlay re-entry unmutes at the initial gain without replaying the
+     * old packet, and the RTP stream restarts cleanly. */
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(f.pcm_write_calls == 1);
+    assert(a.media.unmutes == 2 && a.media.mutes == 1 &&
+           a.media.backend_errors == 0 && f.pcm_control_calls == 12 &&
+           f.pcm_muted == 0 && f.pcm_gain == 800);
+    assert(v2->media.write_pcm16(v2->media.ctx, pcm, 1, 0) == 1);
+    assert(f.pcm_write_calls == 2 && f.pcm_last_ts == 0);
+
+    /* Backend failure during the fade/mute still closes the output muted
+     * at the initial gain, and OEM return closes output/microphone. */
+    f.pcm_control_fail_remaining = 1;
+    base->display_restore(base->ctx);
+    assert(!a.media.pcm_open && f.pcm_close_calls == 2);
+    assert(f.muted_at_close == 1 && f.gain_at_close == 800);
+    assert(a.media.mutes == 2 && a.media.backend_errors == 1 &&
+           a.media.output_muted && a.media.current_gain == 800);
+    assert(!a.media.mic_open && f.mic_close_calls >= 1);
+    assert(!jr_bridge407_display_owned(&a.bridge) &&
+           jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.display_restore_calls >= 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -1171,6 +1265,7 @@ int main(void)
     test_mic_failure_rollback();
     test_boot_only_shutdown();
     test_button_integration();
+    test_audio_pop_suppression();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;
