@@ -334,7 +334,13 @@ int jr_display407_poll(void *ctx, struct rhb_event *events, unsigned count)
     }
     unsigned out = 0;
     while (out < count && d->touch_count) {
-        events[out++] = d->touch_queue[d->touch_head];
+        const struct rhb_event *src = &d->touch_queue[d->touch_head];
+        struct rhb_event *dst = &events[out++];
+        dst->kind = src->kind;
+        dst->phase = src->phase;
+        dst->pointer = src->pointer;
+        dst->x = src->x;
+        dst->y = src->y;
         d->touch_head = (d->touch_head + 1) % JR_DISPLAY407_TOUCH_QUEUE;
         d->touch_count--;
     }
