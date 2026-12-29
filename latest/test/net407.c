@@ -438,7 +438,7 @@ int main(void)
     assert(jr_net407_mdns_handle(&d3, query, qlen, answer,
                                  sizeof answer, &used) == 1);
     assert(contains(answer, used, "\x0cmodel=Jarmin", 13));
-    assert(contains(answer, used, "\x07fw=4.07", 8));
+    assert(contains(answer, used, "\x07" "fw=4.07", 8));
     qlen = build_query(query, 0x4444, 28, "jarmin.local");
     assert(jr_net407_mdns_handle(&d3, query, qlen, answer,
                                  sizeof answer, &used) == 1);
