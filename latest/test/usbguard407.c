@@ -435,7 +435,7 @@ static void test_repeated_errors_bounded_retries(void)
     f.now += 100;
     assert(jr_usbguard407_update(&f.guard) == 0);
     assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_RETRY_WAIT);
-    assert(f.open_failures == 1 && f.open_calls == 1);
+    assert(f.guard.open_failures == 1 && f.open_calls == 1);
     int closes = f.close_calls;
     assert(jr_usbguard407_update(&f.guard) == 0);
     assert(f.close_calls == closes);
@@ -447,10 +447,10 @@ static void test_repeated_errors_bounded_retries(void)
     f.now += 100;
     assert(jr_usbguard407_update(&f.guard) == 0);
     assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
-    assert(f.open_failures == 2);
+    assert(f.guard.open_failures == 2);
 
     closes = f.close_calls;
-    int resets = f.guard.board_resets;
+    unsigned resets = f.guard.board_resets;
     int opens = f.open_calls;
     for (unsigned i = 0; i < 20; i++) {
         f.now += 1000;
