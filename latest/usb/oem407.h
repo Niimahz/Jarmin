@@ -19,6 +19,9 @@ struct jr_oem407_ops {
     int (*rear_camera_get)(void *, int *);
     int (*rear_camera_set)(void *, int);
     void (*display_restore)(void *);
+    /* Optional platform handoff back to the factory radio/Bluetooth audio
+     * route. 1 on success, 0 on failure. */
+    int (*audio_route_oem)(void *);
 };
 
 enum jr_oem407_stage {
@@ -33,6 +36,7 @@ struct jr_oem407 {
     struct jr_oem407_bluetooth initial, current;
     int rear_initial;
     unsigned entries, guards, restores, errors;
+    unsigned audio_routes, audio_route_errors;
 };
 
 int jr_oem407_init(struct jr_oem407 *, const struct jr_oem407_ops *);
@@ -44,7 +48,9 @@ int jr_oem407_disconnected(void *);
 /* Re-check and restore factory Bluetooth during CarPlay or fallback. 1 ok,
  * 0 when idle, inactive or the provider failed. */
 int jr_oem407_guard(void *);
-/* Return to OEM: restore Bluetooth, rear camera and display to initial. */
+/* Return to OEM: restore audio routing back to factory radio/BT, rear camera,
+ * factory Bluetooth and display to initial. Rear camera and display are still
+ * restored when the route or Bluetooth restore fails. */
 int jr_oem407_return_oem(void *);
 int jr_oem407_stage(const struct jr_oem407 *);
 #endif

@@ -48,6 +48,9 @@ struct fake {
     int rear_get_calls, rear_set_calls;
     int bluetooth_get_result, bluetooth_set_result;
     int rear_get_result, rear_set_result;
+    int audio_route_calls, audio_route_result;
+    int audio_route_seen_muted, audio_route_seen_pcm_closed;
+    int audio_route_seen_bt_sets;
     int order[32];
     unsigned order_count;
     int tokens;
@@ -468,6 +471,16 @@ static int rear_camera_set(void *ctx, int active)
     f.rear = active ? 1 : 0;
     record(&f, 1);
     return 1;
+}
+
+static int audio_route_oem(void *ctx)
+{
+    assert(ctx == &f);
+    f.audio_route_calls++;
+    f.audio_route_seen_muted = f.pcm_muted;
+    f.audio_route_seen_pcm_closed = f.pcm_close_calls;
+    f.audio_route_seen_bt_sets = f.bluetooth_set_calls;
+    return f.audio_route_result ? 1 : 0;
 }
 
 static int button_read(void *ctx)
@@ -2373,6 +2386,87 @@ static void test_display_idle_sleep(void)
            JR_DISPLAY407_IDLE_AWAKE);
 }
 
+static void test_audio_route_handoff(void)
+{
+    reset_env();
+    ops.audio_route_oem = audio_route_oem;
+    f.audio_route_result = 1;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(!f.pcm_muted);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    base->display_restore(base->ctx);
+    assert(f.audio_route_calls == 1);
+    assert(f.audio_route_seen_muted == 1);
+    assert(f.audio_route_seen_pcm_closed == 1);
+    assert(f.audio_route_seen_bt_sets == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.rear == 1 && bt_is(1, 1, 3));
+    assert(f.display_restore_calls == 1);
+    assert(jr_oem407_return_oem(&a.oem) == 0);
+    assert(f.audio_route_calls == 1);
+    base->display_restore(base->ctx);
+    assert(f.audio_route_calls == 1);
+
+    /* A route failure still restores display, rear camera and BT. */
+    reset_env();
+    ops.audio_route_oem = audio_route_oem;
+    f.audio_route_result = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    base->display_restore(base->ctx);
+    assert(f.audio_route_calls == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+    assert(a.oem.audio_route_errors == 1 && a.oem.audio_routes == 0);
+    assert(f.rear == 1 && bt_is(1, 1, 3));
+    assert(f.display_restore_calls == 1);
+    f.audio_route_result = 1;
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.audio_route_calls == 2 && a.oem.audio_routes == 1);
+    assert(f.display_restore_calls == 2);
+    assert(f.rear == 1 && bt_is(1, 1, 3));
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* A BT restore failure still restores display and rear camera. */
+    reset_env();
+    ops.audio_route_oem = audio_route_oem;
+    f.audio_route_result = 1;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    f.bluetooth_set_result = 0;
+    base->display_restore(base->ctx);
+    assert(f.audio_route_calls == 1 && a.oem.audio_routes == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+    assert(f.rear == 1 && !bt_is(1, 1, 3));
+    assert(f.display_restore_calls == 1);
+    f.bluetooth_set_result = 1;
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.audio_route_calls == 2 && a.oem.audio_routes == 2);
+    assert(bt_is(1, 1, 3));
+    assert(f.display_restore_calls == 2);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -2390,6 +2484,7 @@ int main(void)
     test_mic_processing_wiring();
     test_output_settings_persistence();
     test_display_idle_sleep();
+    test_audio_route_handoff();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

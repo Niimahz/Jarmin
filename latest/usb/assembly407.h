@@ -98,6 +98,7 @@ struct jr_assembly407_ops {
     int (*bluetooth_set)(void *, const struct jr_oem407_bluetooth *);
     int (*rear_camera_get)(void *, int *);
     int (*rear_camera_set)(void *, int);
+    int (*audio_route_oem)(void *);
     /* Optional physical OEM/rear-camera key input. */
     int (*button_read)(void *);
     uint32_t button_debounce_ms, button_long_ms;

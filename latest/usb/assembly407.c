@@ -412,6 +412,13 @@ static int platform_rear_camera_set(void *ctx, int active)
     return a->ops->rear_camera_set(a->ops->ctx, active) ? 1 : 0;
 }
 
+static int platform_audio_route_oem(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->audio_route_oem) return 0;
+    return a->ops->audio_route_oem(a->ops->ctx) ? 1 : 0;
+}
+
 static void oem_display_restore(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -839,6 +846,8 @@ static int prepare_oem(struct jr_assembly407 *a,
     o->rear_camera_get = platform_rear_camera_get;
     o->rear_camera_set = platform_rear_camera_set;
     o->display_restore = oem_display_restore;
+    o->audio_route_oem =
+        ops->audio_route_oem ? platform_audio_route_oem : NULL;
     return jr_oem407_init(&a->oem, o) == 0;
 }
 

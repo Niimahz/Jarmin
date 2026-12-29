@@ -98,6 +98,15 @@ int jr_oem407_return_oem(void *ctx)
         d->errors++;
         ok = 0;
     }
+    if (d->ops->audio_route_oem) {
+        if (!d->ops->audio_route_oem(d->ops->ctx)) {
+            d->errors++;
+            d->audio_route_errors++;
+            ok = 0;
+        } else {
+            d->audio_routes++;
+        }
+    }
     if (!d->ops->bluetooth_set(d->ops->ctx, &d->initial)) {
         d->errors++;
         ok = 0;

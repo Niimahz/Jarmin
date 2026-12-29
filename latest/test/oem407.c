@@ -12,6 +12,7 @@ struct fake {
     int rear_get_calls, rear_set_calls, display_calls;
     struct jr_oem407_bluetooth last_set;
     int last_rear_set;
+    int audio_route_calls, audio_route_result;
     int order[16];
     unsigned order_count;
 };
@@ -81,6 +82,15 @@ static void display_restore(void *ctx)
     struct fake *f = ctx;
     f->display_calls++;
     record(f, 3);
+}
+
+static int audio_route_oem(void *ctx)
+{
+    struct fake *f = ctx;
+    f->audio_route_calls++;
+    if (!f->audio_route_result) return 0;
+    record(f, 4);
+    return 1;
 }
 
 static void fill_ops(struct env *v)
@@ -330,6 +340,71 @@ static void test_return_failures(void)
            bt_is(&e.f, 1, 1, 3) && e.f.display_calls == 2);
 }
 
+static void test_audio_route_handoff(void)
+{
+    setup(&e, 1, 1, 3, 1);
+    e.ops.audio_route_oem = audio_route_oem;
+    e.f.audio_route_result = 1;
+    assert(jr_oem407_carplay(&e.d) == 1);
+    e.f.bt.enabled = 0;
+    e.f.bt.connected = 0;
+    e.f.bt.profile = 0;
+    e.f.rear = 0;
+    e.f.order_count = 0;
+    assert(jr_oem407_return_oem(&e.d) == 1);
+    assert(e.f.audio_route_calls == 1 && e.d.audio_routes == 1 &&
+           e.d.audio_route_errors == 0);
+    assert(e.f.order_count == 4 && e.f.order[0] == 1 &&
+           e.f.order[1] == 4 && e.f.order[2] == 2 &&
+           e.f.order[3] == 3);
+    assert(bt_is(&e.f, 1, 1, 3) && e.f.rear == 1 &&
+           e.f.display_calls == 1 && e.d.stage == JR_OEM407_OEM);
+    assert(jr_oem407_return_oem(&e.d) == 0);
+    assert(e.f.audio_route_calls == 1 && e.f.bt_set_calls == 1 &&
+           e.f.rear_set_calls == 1 && e.f.display_calls == 1);
+
+    setup(&e, 1, 1, 3, 1);
+    e.ops.audio_route_oem = audio_route_oem;
+    e.f.audio_route_result = 0;
+    assert(jr_oem407_carplay(&e.d) == 1);
+    e.f.bt.enabled = 0;
+    e.f.bt.connected = 0;
+    e.f.bt.profile = 0;
+    e.f.rear = 0;
+    assert(jr_oem407_return_oem(&e.d) == 0);
+    assert(e.d.stage == JR_OEM407_FALLBACK && e.d.errors == 1 &&
+           e.d.audio_route_errors == 1 && e.d.audio_routes == 0);
+    assert(e.f.audio_route_calls == 1);
+    assert(e.f.rear == 1 && bt_is(&e.f, 1, 1, 3) &&
+           e.f.display_calls == 1);
+    e.f.audio_route_result = 1;
+    assert(jr_oem407_return_oem(&e.d) == 1);
+    assert(e.d.stage == JR_OEM407_OEM && e.d.restores == 1 &&
+           e.d.audio_routes == 1 && e.d.audio_route_errors == 1);
+    assert(e.f.audio_route_calls == 2 && e.f.display_calls == 2);
+    assert(jr_oem407_return_oem(&e.d) == 0 &&
+           e.f.audio_route_calls == 2);
+
+    setup(&e, 1, 1, 3, 1);
+    e.ops.audio_route_oem = audio_route_oem;
+    e.f.audio_route_result = 1;
+    assert(jr_oem407_carplay(&e.d) == 1);
+    e.f.bt.enabled = 0;
+    e.f.bt.connected = 0;
+    e.f.bt.profile = 0;
+    e.f.bt_set_result = 0;
+    assert(jr_oem407_return_oem(&e.d) == 0);
+    assert(e.d.stage == JR_OEM407_FALLBACK && e.d.errors == 1 &&
+           e.d.audio_routes == 1 && e.d.audio_route_errors == 0);
+    assert(e.f.audio_route_calls == 1 && e.f.rear == 1 &&
+           e.f.display_calls == 1);
+    e.f.bt_set_result = 1;
+    assert(jr_oem407_return_oem(&e.d) == 1);
+    assert(e.d.stage == JR_OEM407_OEM && e.d.restores == 1 &&
+           bt_is(&e.f, 1, 1, 3) && e.f.display_calls == 2);
+    assert(e.f.audio_route_calls == 2 && e.d.audio_routes == 2);
+}
+
 int main(void)
 {
     test_init();
@@ -337,6 +412,7 @@ int main(void)
     test_disconnect_fallback();
     test_return_oem();
     test_return_failures();
+    test_audio_route_handoff();
     puts("PASS oem407: factory Bluetooth guarded through CarPlay/disconnect, "
          "OEM restore with rear camera and display");
     return 0;
