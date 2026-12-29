@@ -38,6 +38,8 @@ struct jr_boot407_interface {
     jr_native407_entropy entropy;
     void *entropy_ctx;
     uint32_t tick_hz;
+    /* Published receiver bridge table handed to rhb_prepare_runtime. */
+    const void *bridge;
 };
 
 struct jr_boot407_device {

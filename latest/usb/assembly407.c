@@ -1,0 +1,602 @@
+#include "assembly407.h"
+
+static void clear_bytes(void *p, size_t n)
+{
+    unsigned char *b = (unsigned char *)p;
+    for (size_t i = 0; i < n; i++) b[i] = 0;
+}
+
+static int text_present(const char *s)
+{
+    return s && s[0];
+}
+
+static int fail(struct jr_boot407_status *status, int error, const char *name)
+{
+    if (status) {
+        status->result = error;
+        status->stage = JR_BOOT407_STAGE_NONE;
+        status->stage_name = name;
+    }
+    return error;
+}
+
+static void copy_net(struct rhb_net *dst, const struct rhb_net *src)
+{
+    dst->ctx = src->ctx;
+    dst->tcp_listen = src->tcp_listen;
+    dst->tcp_accept = src->tcp_accept;
+    dst->tcp_read = src->tcp_read;
+    dst->tcp_write = src->tcp_write;
+    dst->tcp_stop = src->tcp_stop;
+    dst->tcp_close = src->tcp_close;
+    dst->udp_bind = src->udp_bind;
+    dst->udp_recv = src->udp_recv;
+    dst->udp_reply = src->udp_reply;
+    dst->udp_close = src->udp_close;
+}
+
+static void copy_identity(struct rhb_identity *dst,
+                          const struct rhb_identity *src)
+{
+    dst->ctx = src->ctx;
+    dst->protocol_major = src->protocol_major;
+    dst->certificate = src->certificate;
+    dst->sign_digest = src->sign_digest;
+}
+
+static void copy_boot_interface(struct jr_boot407_interface *dst,
+                                const struct jr_boot407_interface *src)
+{
+    dst->tasks.ctx = src->tasks.ctx;
+    dst->tasks.create = src->tasks.create;
+    dst->tasks.wait = src->tasks.wait;
+    dst->tasks.destroy_finished = src->tasks.destroy_finished;
+    dst->tasks.current = src->tasks.current;
+    dst->allocator.ctx = src->allocator.ctx;
+    dst->allocator.alloc = src->allocator.alloc;
+    dst->allocator.free = src->allocator.free;
+    for (unsigned i = 0; i < JR_BOOT407_RUNTIME_SLOTS; i++)
+        dst->runtime_slots[i] = src->runtime_slots[i];
+    for (unsigned i = 0; i < JR_BOOT407_PLATFORM_SLOTS; i++)
+        dst->platform_slots[i] = src->platform_slots[i];
+    for (unsigned i = 0; i < JR_BOOT407_IO_SLOTS; i++)
+        dst->io_slots[i] = src->io_slots[i];
+    dst->gate.admit = src->gate.admit;
+    dst->gate.ctx = src->gate.ctx;
+    dst->entropy = src->entropy;
+    dst->entropy_ctx = src->entropy_ctx;
+    dst->tick_hz = src->tick_hz;
+    dst->bridge = NULL;
+}
+
+/* Platform display/video/touch adapters. */
+static int platform_display_allowed(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->display_allowed) return 0;
+    return a->ops->display_allowed(a->ops->ctx) ? 1 : 0;
+}
+
+static void platform_display_restore(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->display_restore) return;
+    a->ops->display_restore(a->ops->ctx);
+}
+
+static int platform_decode(void *ctx, const uint8_t *au, size_t len,
+                           unsigned width, unsigned height,
+                           const uint8_t **rgb, unsigned *ow, unsigned *oh)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->decode) return 0;
+    return a->ops->decode(a->ops->ctx, au, len, width, height, rgb, ow, oh);
+}
+
+static int platform_present(void *ctx, const uint8_t *pixels,
+                            unsigned width, unsigned height)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->present_rgb565) return 0;
+    return a->ops->present_rgb565(a->ops->ctx, pixels, width, height) ? 1 : 0;
+}
+
+static int platform_touch_read(void *ctx, uint16_t *x, uint16_t *y,
+                               int *pressed)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->touch_read) return -1;
+    return a->ops->touch_read(a->ops->ctx, x, y, pressed);
+}
+
+static void platform_video_reset(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->video_reset)
+        a->ops->video_reset(a->ops->ctx);
+}
+
+static void platform_video_flush(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->video_flush)
+        a->ops->video_flush(a->ops->ctx);
+}
+
+/* Platform PCM output/microphone adapters. */
+static int platform_pcm_open(void *ctx, int rate, int channels, int big_endian)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->pcm_open) return 0;
+    return a->ops->pcm_open(a->ops->ctx, rate, channels, big_endian) ? 1 : 0;
+}
+
+static int platform_pcm_write(void *ctx, const uint8_t *pcm, size_t frames,
+                              uint32_t timestamp)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->pcm_write) return 0;
+    return a->ops->pcm_write(a->ops->ctx, pcm, frames, timestamp) ? 1 : 0;
+}
+
+static void platform_pcm_close(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->pcm_close)
+        a->ops->pcm_close(a->ops->ctx);
+}
+
+static int platform_mic_open(void *ctx, int rate, int channels, int big_endian)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->mic_open) return 0;
+    return a->ops->mic_open(a->ops->ctx, rate, channels, big_endian) ? 1 : 0;
+}
+
+static int platform_mic_read(void *ctx, uint8_t *pcm, size_t cap_frames,
+                             size_t *frames)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->mic_read) return 0;
+    return a->ops->mic_read(a->ops->ctx, pcm, cap_frames, frames) ? 1 : 0;
+}
+
+static void platform_mic_close(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->mic_close)
+        a->ops->mic_close(a->ops->ctx);
+}
+
+/* Platform OEM adapters. Display restore is driven by display407 during the
+ * coordinated session restore unless display ownership is already released. */
+static int platform_bluetooth_get(void *ctx, struct jr_oem407_bluetooth *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->bluetooth_get) return 0;
+    return a->ops->bluetooth_get(a->ops->ctx, out) ? 1 : 0;
+}
+
+static int platform_bluetooth_set(void *ctx,
+                                  const struct jr_oem407_bluetooth *state)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->bluetooth_set) return 0;
+    return a->ops->bluetooth_set(a->ops->ctx, state) ? 1 : 0;
+}
+
+static int platform_rear_camera_get(void *ctx, int *active)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->rear_camera_get) return 0;
+    return a->ops->rear_camera_get(a->ops->ctx, active) ? 1 : 0;
+}
+
+static int platform_rear_camera_set(void *ctx, int active)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->rear_camera_set) return 0;
+    return a->ops->rear_camera_set(a->ops->ctx, active) ? 1 : 0;
+}
+
+static void oem_display_restore(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return;
+    if (a->display.display_owned) return;
+    if (a->ops->display_restore)
+        a->ops->display_restore(a->ops->ctx);
+}
+
+/* Session coordination across display, audio/microphone and OEM state. */
+static void session_stop_audio(struct jr_assembly407 *a)
+{
+    if (!a) return;
+    jr_media407_stop_pcm(&a->media);
+    jr_media407_mic_stop(&a->media);
+}
+
+static int session_display_allowed(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return 0;
+    if (!jr_display407_display_allowed(&a->display)) return 0;
+    if (!jr_oem407_carplay(&a->oem)) {
+        if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
+            jr_oem407_return_oem(&a->oem);
+        jr_display407_display_restore(&a->display);
+        return 0;
+    }
+    if (a->ops->mic_rate > 0 || a->ops->mic_channels > 0) {
+        if (!jr_media407_mic_start(&a->media, a->ops->mic_rate,
+                                   a->ops->mic_channels,
+                                   a->ops->mic_timestamp)) {
+            jr_oem407_return_oem(&a->oem);
+            jr_display407_display_restore(&a->display);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void session_display_restore(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return;
+    session_stop_audio(a);
+    if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
+        jr_oem407_return_oem(&a->oem);
+    if (a->display.display_owned)
+        jr_display407_display_restore(&a->display);
+}
+
+/* Bridge407 provider callbacks. */
+static int bridge_open_phone(void *ctx, unsigned address, int config,
+                             struct rhb_phone *phone,
+                             struct jr_device_stream *stream)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->open_phone) return 0;
+    return a->ops->open_phone(a->ops->ctx, address, config, phone, stream)
+        ? 1 : 0;
+}
+
+static void bridge_close_phone(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return;
+    session_stop_audio(a);
+    if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
+        jr_oem407_disconnected(&a->oem);
+    if (a->ops->close_phone) a->ops->close_phone(a->ops->ctx);
+}
+
+static int bridge_preflight(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return 0;
+    if (!a->ops->preflight) return 1;
+    return a->ops->preflight(a->ops->ctx) ? 1 : 0;
+}
+
+static int bridge_audio_config(void *ctx, int rate, int channels, int format)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->audio_config) return 0;
+    return a->ops->audio_config(a->ops->ctx, rate, channels, format) ? 1 : 0;
+}
+
+static void bridge_audio_frame(void *ctx, const uint8_t *data, size_t length,
+                               uint32_t timestamp)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->audio_frame) return;
+    a->ops->audio_frame(a->ops->ctx, data, length, timestamp);
+}
+
+static void bridge_audio_reset(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->audio_reset) return;
+    a->ops->audio_reset(a->ops->ctx);
+}
+
+static void bridge_state(void *ctx, unsigned state, const char *reason)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->state) return;
+    a->ops->state(a->ops->ctx, state, reason);
+}
+
+static int bridge_ncm_prepare(void *ctx, const struct rhb_phone *phone,
+                              const char *name, struct rhb_ncm *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return 0;
+    return jr_net407_ncm_prepare(&a->net, phone, name, out);
+}
+
+static int bridge_network_mac(void *ctx, const char *name, uint8_t mac[6])
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return 0;
+    return jr_net407_network_mac(&a->net, name, mac);
+}
+
+static int bridge_network_ipv6(void *ctx, const char *name, char *out,
+                               size_t cap)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return 0;
+    return jr_net407_network_ipv6(&a->net, name, out, cap);
+}
+
+static void *bridge_mdns_start(void *ctx, const char *name, uint16_t port,
+                               const char *const *records, size_t count)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return NULL;
+    return jr_net407_mdns_start(&a->net, name, port, records, count);
+}
+
+static void bridge_mdns_stop(void *ctx, void *handle)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a) jr_net407_mdns_stop(&a->net, handle);
+}
+
+static int bridge_video_config(void *ctx, int width, int height, int fps,
+                               const uint8_t *extra, size_t length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return 0;
+    return jr_display407_video_config(&a->display, width, height, fps, extra,
+                                      length);
+}
+
+static int bridge_video_frame(void *ctx, const uint8_t *data, size_t length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return 0;
+    return jr_display407_video_frame(&a->display, data, length);
+}
+
+static void bridge_video_reset(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a) jr_display407_video_reset(&a->display);
+}
+
+static void bridge_video_flush(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a) jr_display407_video_flush(&a->display);
+}
+
+static int bridge_poll(void *ctx, struct rhb_event *events, unsigned count)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return -1;
+    return jr_display407_poll(&a->display, events, count);
+}
+
+static int bridge_open_pcm16(void *ctx, int rate, int channels)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return 0;
+    return jr_media407_open_pcm16(&a->media, rate, channels);
+}
+
+static int bridge_write_pcm16(void *ctx, const int16_t *samples, size_t frames,
+                              uint32_t timestamp)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a) return 0;
+    return jr_media407_write_pcm16(&a->media, samples, frames, timestamp);
+}
+
+static void bridge_stop_pcm(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a) jr_media407_stop_pcm(&a->media);
+}
+
+static int prepare_display(struct jr_assembly407 *a,
+                           const struct jr_assembly407_ops *ops)
+{
+    if (!ops->display_allowed || !ops->display_restore || !ops->decode ||
+        !ops->present_rgb565 || !ops->touch_read || !ops->au_scratch ||
+        !ops->au_scratch_size ||
+        ops->touch_x_max <= ops->touch_x_min ||
+        ops->touch_y_max <= ops->touch_y_min) return 0;
+    struct jr_display407_ops *o = &a->display_ops;
+    o->ctx = a;
+    o->display_allowed = platform_display_allowed;
+    o->display_restore = platform_display_restore;
+    o->decode = platform_decode;
+    o->present_rgb565 = platform_present;
+    o->touch_read = platform_touch_read;
+    o->touch_x_min = ops->touch_x_min;
+    o->touch_x_max = ops->touch_x_max;
+    o->touch_y_min = ops->touch_y_min;
+    o->touch_y_max = ops->touch_y_max;
+    o->swap_xy = ops->swap_xy;
+    o->invert_x = ops->invert_x;
+    o->invert_y = ops->invert_y;
+    o->reset = platform_video_reset;
+    o->flush = platform_video_flush;
+    o->au_scratch = ops->au_scratch;
+    o->au_scratch_size = ops->au_scratch_size;
+    return jr_display407_init(&a->display, o) == 0;
+}
+
+static int prepare_media(struct jr_assembly407 *a,
+                         const struct jr_assembly407_ops *ops)
+{
+    if (!ops->pcm_open || !ops->pcm_write || !ops->pcm_close ||
+        !ops->mic_open || !ops->mic_read || !ops->mic_close ||
+        !ops->pcm_scratch || !ops->pcm_scratch_size) return 0;
+    if (ops->mic_rate != 0 || ops->mic_channels != 0) {
+        if (ops->mic_rate < 8000 || ops->mic_rate > 192000 ||
+            ops->mic_channels < 1 || ops->mic_channels > 8) return 0;
+    }
+    struct jr_media407_ops *o = &a->media_ops;
+    o->ctx = a;
+    o->sink_open = platform_pcm_open;
+    o->sink_write = platform_pcm_write;
+    o->sink_close = platform_pcm_close;
+    o->mic_open = platform_mic_open;
+    o->mic_read = platform_mic_read;
+    o->mic_close = platform_mic_close;
+    o->pcm_big_endian = ops->pcm_big_endian;
+    o->pcm_scratch = ops->pcm_scratch;
+    o->pcm_scratch_size = ops->pcm_scratch_size;
+    return jr_media407_init(&a->media, o) == 0;
+}
+
+static int prepare_oem(struct jr_assembly407 *a,
+                       const struct jr_assembly407_ops *ops)
+{
+    if (!ops->bluetooth_get || !ops->bluetooth_set ||
+        !ops->rear_camera_get || !ops->rear_camera_set) return 0;
+    struct jr_oem407_ops *o = &a->oem_ops;
+    o->ctx = a;
+    o->bluetooth_get = platform_bluetooth_get;
+    o->bluetooth_set = platform_bluetooth_set;
+    o->rear_camera_get = platform_rear_camera_get;
+    o->rear_camera_set = platform_rear_camera_set;
+    o->display_restore = oem_display_restore;
+    return jr_oem407_init(&a->oem, o) == 0;
+}
+
+static int prepare_bridge(struct jr_assembly407 *a,
+                          const struct jr_assembly407_ops *ops)
+{
+    if (!text_present(ops->state_dir) || ops->width <= 0 ||
+        ops->height <= 0 || ops->fps <= 0 || !ops->open_phone ||
+        !ops->close_phone) return 0;
+    const struct rhb_net *net = jr_net407_net(&a->net);
+    const struct rhb_identity *id = jr_identity407_identity(&a->identity);
+    if (!net || !id) return 0;
+    struct jr_bridge407_ops *o = &a->bridge_ops;
+    o->ctx = a;
+    o->state_dir = ops->state_dir;
+    o->width = ops->width;
+    o->height = ops->height;
+    o->fps = ops->fps;
+    o->open_phone = bridge_open_phone;
+    o->close_phone = bridge_close_phone;
+    o->preflight = bridge_preflight;
+    copy_net(&o->net, net);
+    copy_identity(&o->identity, id);
+    o->present_rgb565 = platform_present;
+    o->open_pcm16 = bridge_open_pcm16;
+    o->write_pcm16 = bridge_write_pcm16;
+    o->stop_pcm = bridge_stop_pcm;
+    o->pcm_big_endian = jr_media407_pcm_big_endian(&a->media);
+    o->ncm_prepare = bridge_ncm_prepare;
+    o->network_mac = bridge_network_mac;
+    o->network_ipv6 = bridge_network_ipv6;
+    o->mdns_start = bridge_mdns_start;
+    o->mdns_stop = bridge_mdns_stop;
+    o->display_allowed = session_display_allowed;
+    o->display_restore = session_display_restore;
+    o->poll = bridge_poll;
+    o->state = bridge_state;
+    o->video_config = bridge_video_config;
+    o->video_frame = bridge_video_frame;
+    o->video_reset = bridge_video_reset;
+    o->video_flush = bridge_video_flush;
+    o->audio_config = bridge_audio_config;
+    o->audio_frame = bridge_audio_frame;
+    o->audio_reset = bridge_audio_reset;
+    return jr_bridge407_init(&a->bridge, o) == 0;
+}
+
+int jr_assembly407_cold_start(struct jr_assembly407 *a,
+                              const struct jr_assembly407_ops *ops,
+                              struct jr_front_client *client,
+                              const struct jr_front_config *front,
+                              struct jr_boot407_status *status)
+{
+    if (!a || !ops)
+        return fail(status, JR_ASSEMBLY407_ERR_INPUT, "assembly-input");
+    clear_bytes(a, sizeof *a);
+    a->ops = ops;
+    if (jr_identity407_init(&a->identity, ops->certificate,
+                            ops->certificate_length, ops->signer,
+                            ops->signer_ctx) != 0)
+        return fail(status, JR_ASSEMBLY407_ERR_IDENTITY,
+                    "assembly-identity");
+    if (jr_net407_init(&a->net, &ops->net) != 0)
+        return fail(status, JR_ASSEMBLY407_ERR_NET, "assembly-net");
+    if (!prepare_display(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_DISPLAY,
+                    "assembly-display");
+    if (!prepare_media(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    if (!prepare_oem(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_OEM, "assembly-oem");
+    if (!prepare_bridge(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    a->active = 1;
+    copy_boot_interface(&a->boot_interface, &ops->boot);
+    a->boot_interface.bridge = jr_bridge407_bridge(&a->bridge);
+    int result = jr_boot407_cold_start(&a->boot_device, &a->boot_interface,
+                                       client, front, status);
+    if (result != 0) {
+        jr_assembly407_shutdown(a);
+        return result;
+    }
+    a->booted = 1;
+    return 0;
+}
+
+int jr_assembly407_shutdown(struct jr_assembly407 *a)
+{
+    if (!a || !a->ops) return -1;
+    if (!a->active) return 0;
+    if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
+    session_stop_audio(a);
+    if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
+        jr_oem407_return_oem(&a->oem);
+    if (a->display.display_owned)
+        jr_display407_display_restore(&a->display);
+    if (a->net.active) {
+        if (a->net.mdns.active)
+            jr_net407_mdns_stop(&a->net, &a->net.mdns);
+        for (unsigned i = 0; i < JR_NET407_HANDLES; i++) {
+            struct jr_net407_handle *h = &a->net.handles[i];
+            if (!h->active) continue;
+            if (h->type == JR_NET407_H_TCP_LISTEN ||
+                h->type == JR_NET407_H_TCP_CONN)
+                a->net.net.tcp_close(a->net.net.ctx, h);
+            else if (h->type == JR_NET407_H_UDP)
+                a->net.net.udp_close(a->net.net.ctx, h);
+        }
+    }
+    a->active = 0;
+    a->booted = 0;
+    return 0;
+}
+
+const struct rhb_bridge_v1 *jr_assembly407_bridge(
+    const struct jr_assembly407 *a)
+{
+    return a ? jr_bridge407_bridge(&a->bridge) : NULL;
+}
+
+int jr_assembly407_booted(const struct jr_assembly407 *a)
+{
+    return a && a->active && a->booted ? 1 : 0;
+}
+
+int jr_assembly407_mic_read(struct jr_assembly407 *a, int16_t *samples,
+                            size_t cap_frames, size_t *frames,
+                            uint32_t *timestamp)
+{
+    if (!a || !a->active) return 0;
+    return jr_media407_mic_read(&a->media, samples, cap_frames, frames,
+                                timestamp);
+}

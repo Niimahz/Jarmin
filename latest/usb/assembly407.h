@@ -1,0 +1,118 @@
+#ifndef JR_ASSEMBLY407_H
+#define JR_ASSEMBLY407_H
+#include <stddef.h>
+#include <stdint.h>
+#include "boot407.h"
+#include "bridge407.h"
+#include "display407.h"
+#include "media407.h"
+#include "oem407.h"
+#include "net407.h"
+#include "identity407.h"
+
+/* Production assembly of the receiver modules. The platform supplies the
+ * physical phone stream, display/video/touch, PCM/microphone, network,
+ * identity, Bluetooth/rear-camera and boot callbacks; this module wires the
+ * production bridge/display/media/oem/net/identity modules together, runs
+ * jr_boot407_cold_start with the published rhb_bridge_v2 table, and
+ * coordinates session start/stop and OEM restore across them. */
+enum jr_assembly407_error {
+    JR_ASSEMBLY407_OK = 0,
+    JR_ASSEMBLY407_ERR_INPUT = -1,
+    JR_ASSEMBLY407_ERR_IDENTITY = -2,
+    JR_ASSEMBLY407_ERR_NET = -3,
+    JR_ASSEMBLY407_ERR_DISPLAY = -4,
+    JR_ASSEMBLY407_ERR_MEDIA = -5,
+    JR_ASSEMBLY407_ERR_OEM = -6,
+    JR_ASSEMBLY407_ERR_BRIDGE = -7
+};
+
+struct jr_assembly407_ops {
+    void *ctx;
+    const char *state_dir;
+    int width, height, fps;
+    /* Physical phone stream. */
+    int (*open_phone)(void *, unsigned, int, struct rhb_phone *,
+                      struct jr_device_stream *);
+    void (*close_phone)(void *);
+    int (*preflight)(void *);
+    /* Base audio/control and state callbacks forwarded by the bridge. */
+    int (*audio_config)(void *, int, int, int);
+    void (*audio_frame)(void *, const uint8_t *, size_t, uint32_t);
+    void (*audio_reset)(void *);
+    void (*state)(void *, unsigned, const char *);
+    /* Display, H.264 and touch platform callbacks. */
+    int (*display_allowed)(void *);
+    void (*display_restore)(void *);
+    int (*decode)(void *, const uint8_t *, size_t, unsigned, unsigned,
+                  const uint8_t **, unsigned *, unsigned *);
+    int (*present_rgb565)(void *, const uint8_t *, unsigned, unsigned);
+    int (*touch_read)(void *, uint16_t *, uint16_t *, int *);
+    uint16_t touch_x_min, touch_x_max;
+    uint16_t touch_y_min, touch_y_max;
+    int swap_xy, invert_x, invert_y;
+    void (*video_reset)(void *);
+    void (*video_flush)(void *);
+    uint8_t *au_scratch;
+    size_t au_scratch_size;
+    /* PCM output and microphone platform callbacks. */
+    int (*pcm_open)(void *, int, int, int);
+    int (*pcm_write)(void *, const uint8_t *, size_t, uint32_t);
+    void (*pcm_close)(void *);
+    int (*mic_open)(void *, int, int, int);
+    int (*mic_read)(void *, uint8_t *, size_t, size_t *);
+    void (*mic_close)(void *);
+    int pcm_big_endian;
+    uint8_t *pcm_scratch;
+    size_t pcm_scratch_size;
+    int mic_rate, mic_channels;
+    uint32_t mic_timestamp;
+    /* Network and identity platform callbacks. */
+    struct jr_net407_backend net;
+    const uint8_t *certificate;
+    size_t certificate_length;
+    jr_identity407_signer signer;
+    void *signer_ctx;
+    /* Factory Bluetooth and rear-camera platform callbacks. */
+    int (*bluetooth_get)(void *, struct jr_oem407_bluetooth *);
+    int (*bluetooth_set)(void *, const struct jr_oem407_bluetooth *);
+    int (*rear_camera_get)(void *, int *);
+    int (*rear_camera_set)(void *, int);
+    /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
+    struct jr_boot407_interface boot;
+};
+
+struct jr_assembly407 {
+    const struct jr_assembly407_ops *ops;
+    int active, booted;
+    struct jr_bridge407 bridge;
+    struct jr_display407 display;
+    struct jr_media407 media;
+    struct jr_oem407 oem;
+    struct jr_net407 net;
+    struct jr_identity407 identity;
+    struct jr_boot407_device boot_device;
+    struct jr_bridge407_ops bridge_ops;
+    struct jr_display407_ops display_ops;
+    struct jr_media407_ops media_ops;
+    struct jr_oem407_ops oem_ops;
+    struct jr_boot407_interface boot_interface;
+};
+
+/* Prepare every production module, publish the bridge table into the boot
+ * runtime and run jr_boot407_cold_start. Returns 0 when ready, one of
+ * jr_assembly407_error for a module preparation failure (status stage_name
+ * identifies the section), or the boot407 result (-10..-19). */
+int jr_assembly407_cold_start(struct jr_assembly407 *,
+                              const struct jr_assembly407_ops *,
+                              struct jr_front_client *,
+                              const struct jr_front_config *,
+                              struct jr_boot407_status *);
+/* Stop the active session and close bridge/USB, media/microphone, display,
+ * OEM state (Bluetooth/rear camera/display) and network handles. Idempotent. */
+int jr_assembly407_shutdown(struct jr_assembly407 *);
+const struct rhb_bridge_v1 *jr_assembly407_bridge(const struct jr_assembly407 *);
+int jr_assembly407_booted(const struct jr_assembly407 *);
+int jr_assembly407_mic_read(struct jr_assembly407 *, int16_t *, size_t,
+                            size_t *, uint32_t *);
+#endif

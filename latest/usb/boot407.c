@@ -134,7 +134,7 @@ int jr_boot407_cold_start(struct jr_boot407_device *d,
     d->runtime.io = &d->io_table;
     d->runtime.heap = d->heap;
     d->runtime.heap_size = sizeof d->heap;
-    d->runtime.bridge = NULL;
+    d->runtime.bridge = itf->bridge;
     d->boot.version = 1;
     d->boot.size = (uint32_t)sizeof d->boot;
     d->boot.runtime = &d->runtime;

@@ -1,0 +1,1035 @@
+#include "../usb/assembly407.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+
+struct fake {
+    int preflight_result;
+    int open_phone_calls, close_phone_calls, open_phone_result;
+    int stream_send_calls, stream_read_calls;
+    int state_calls, state_value;
+    int audio_config_calls, audio_frame_calls, audio_reset_calls;
+    int display_allowed_calls, display_restore_calls;
+    int video_reset_calls, video_flush_calls;
+    int display_allow_result, decode_calls, decode_result, present_calls;
+    unsigned present_w, present_h;
+    unsigned char pixels[16];
+    int touch_read_calls, touch_pressed, touch_available;
+    uint16_t touch_x, touch_y;
+    int pcm_open_calls, pcm_write_calls, pcm_close_calls;
+    int pcm_open_result, pcm_write_result;
+    unsigned pcm_rate, pcm_channels;
+    int pcm_be;
+    unsigned char pcm_last[32];
+    size_t pcm_last_bytes, pcm_last_frames;
+    uint32_t pcm_last_ts;
+    int mic_open_calls, mic_read_calls, mic_close_calls;
+    int mic_open_result, mic_read_result;
+    unsigned mic_rate, mic_channels;
+    int mic_be;
+    unsigned char mic_data[16];
+    size_t mic_data_bytes, mic_give;
+    int ncm_bind_calls, ncm_unbind_calls;
+    int tcp_listen_calls, tcp_accept_calls, tcp_read_calls, tcp_write_calls;
+    int tcp_stop_calls, tcp_close_calls;
+    int udp_bind_calls, udp_recv_calls, udp_reply_calls, udp_close_calls;
+    int signer_calls;
+    struct jr_oem407_bluetooth bt;
+    int rear;
+    int bluetooth_get_calls, bluetooth_set_calls;
+    int rear_get_calls, rear_set_calls;
+    int bluetooth_get_result, bluetooth_set_result;
+    int rear_get_result, rear_set_result;
+    int order[32];
+    unsigned order_count;
+    int tokens;
+};
+
+static struct fake f;
+static struct jr_assembly407_ops ops;
+static struct jr_front_client client;
+static struct jr_front_config front;
+static struct jr_assembly407 a;
+static uint8_t au_scratch[64];
+static uint8_t pcm_scratch[32];
+static const uint8_t cert_data[8] = {0x30, 0x82, 0, 1, 'C', 'E', 'R', 'T'};
+static int prepare_calls, start_calls, prepare_fail, start_code;
+static const void *boot_bridge_seen;
+
+static void record(struct fake *x, int what)
+{
+    assert(x->order_count < 32);
+    x->order[x->order_count++] = what;
+}
+
+static int stream_receive(void *ctx, uint8_t *buf, size_t n, int timeout,
+                          size_t *used)
+{
+    assert(ctx == &f && timeout == 25 && used);
+    f.stream_read_calls++;
+    if (n < 4) return -1;
+    memcpy(buf, "PONG", 4);
+    *used = 4;
+    return 0;
+}
+
+static int stream_send(void *ctx, const uint8_t *data, size_t n, size_t *done)
+{
+    assert(ctx == &f && done && n == 4 && !memcmp(data, "PING", 4));
+    f.stream_send_calls++;
+    *done = n;
+    return 1;
+}
+
+static int open_phone(void *ctx, unsigned address, int config,
+                      struct rhb_phone *phone, struct jr_device_stream *stream)
+{
+    assert(ctx == &f && phone && stream);
+    f.open_phone_calls++;
+    if (address != 7 || config != 1 || !f.open_phone_result) return 0;
+    phone->vid = 0x05ac;
+    phone->pid = 0x12a8;
+    phone->bus = 1;
+    phone->address = 2;
+    phone->mux = 0;
+    phone->config = 1;
+    strcpy(phone->serial, "ipad-assembly");
+    stream->ctx = &f;
+    stream->receive = stream_receive;
+    stream->send = stream_send;
+    return 1;
+}
+
+static void close_phone(void *ctx)
+{
+    assert(ctx == &f);
+    f.close_phone_calls++;
+}
+
+static int preflight(void *ctx)
+{
+    assert(ctx == &f);
+    return f.preflight_result;
+}
+
+static int audio_config(void *ctx, int rate, int channels, int format)
+{
+    assert(ctx == &f && rate == 48000 && channels == 2 && format == 1);
+    f.audio_config_calls++;
+    return 1;
+}
+
+static void audio_frame(void *ctx, const uint8_t *data, size_t length,
+                        uint32_t timestamp)
+{
+    assert(ctx == &f && length == 2 && !memcmp(data, "AB", 2) &&
+           timestamp == 55);
+    f.audio_frame_calls++;
+}
+
+static void audio_reset(void *ctx)
+{
+    assert(ctx == &f);
+    f.audio_reset_calls++;
+}
+
+static void state(void *ctx, unsigned value, const char *reason)
+{
+    assert(ctx == &f && reason && !strcmp(reason, "carplay"));
+    f.state_calls++;
+    f.state_value = (int)value;
+}
+
+static int display_allowed(void *ctx)
+{
+    assert(ctx == &f);
+    f.display_allowed_calls++;
+    return f.display_allow_result;
+}
+
+static void display_restore(void *ctx)
+{
+    assert(ctx == &f);
+    f.display_restore_calls++;
+    record(&f, 3);
+}
+
+static int decode(void *ctx, const uint8_t *au, size_t len, unsigned width,
+                  unsigned height, const uint8_t **rgb, unsigned *ow,
+                  unsigned *oh)
+{
+    assert(ctx == &f && au && len && rgb && ow && oh);
+    f.decode_calls++;
+    if (!f.decode_result) return 0;
+    *rgb = f.pixels;
+    *ow = width;
+    *oh = height;
+    return 1;
+}
+
+static int present_rgb565(void *ctx, const uint8_t *pixels, unsigned width,
+                          unsigned height)
+{
+    assert(ctx == &f && pixels);
+    f.present_calls++;
+    f.present_w = width;
+    f.present_h = height;
+    return 1;
+}
+
+static int touch_read(void *ctx, uint16_t *x, uint16_t *y, int *pressed)
+{
+    assert(ctx == &f && x && y && pressed);
+    f.touch_read_calls++;
+    if (!f.touch_available) return 0;
+    f.touch_available = 0;
+    *x = f.touch_x;
+    *y = f.touch_y;
+    *pressed = f.touch_pressed;
+    return 1;
+}
+
+static void video_reset(void *ctx)
+{
+    assert(ctx == &f);
+    f.video_reset_calls++;
+}
+
+static void video_flush(void *ctx)
+{
+    assert(ctx == &f);
+    f.video_flush_calls++;
+}
+
+static int pcm_open(void *ctx, int rate, int channels, int big_endian)
+{
+    assert(ctx == &f);
+    f.pcm_open_calls++;
+    f.pcm_rate = (unsigned)rate;
+    f.pcm_channels = (unsigned)channels;
+    f.pcm_be = big_endian;
+    return f.pcm_open_result;
+}
+
+static int pcm_write(void *ctx, const uint8_t *pcm, size_t frames,
+                     uint32_t timestamp)
+{
+    assert(ctx == &f && pcm);
+    f.pcm_write_calls++;
+    size_t bytes = frames * f.pcm_channels * 2;
+    assert(bytes <= sizeof f.pcm_last);
+    memcpy(f.pcm_last, pcm, bytes);
+    f.pcm_last_bytes = bytes;
+    f.pcm_last_frames = frames;
+    f.pcm_last_ts = timestamp;
+    return f.pcm_write_result;
+}
+
+static void pcm_close(void *ctx)
+{
+    assert(ctx == &f);
+    f.pcm_close_calls++;
+}
+
+static int mic_open(void *ctx, int rate, int channels, int big_endian)
+{
+    assert(ctx == &f);
+    f.mic_open_calls++;
+    f.mic_rate = (unsigned)rate;
+    f.mic_channels = (unsigned)channels;
+    f.mic_be = big_endian;
+    return f.mic_open_result;
+}
+
+static int mic_read(void *ctx, uint8_t *pcm, size_t cap_frames,
+                    size_t *frames)
+{
+    assert(ctx == &f && pcm && frames);
+    f.mic_read_calls++;
+    if (f.mic_read_result != 1) return 0;
+    size_t got = f.mic_give;
+    if (got > cap_frames) got = cap_frames;
+    size_t bytes = got * f.mic_channels * 2;
+    assert(bytes <= f.mic_data_bytes);
+    memcpy(pcm, f.mic_data, bytes);
+    *frames = got;
+    return 1;
+}
+
+static void mic_close(void *ctx)
+{
+    assert(ctx == &f);
+    f.mic_close_calls++;
+}
+
+static int ncm_bind(void *ctx, const char *name, const uint8_t mac[6])
+{
+    assert(ctx == &f && name && !strcmp(name, "ncm0") && mac &&
+           (mac[0] & 0x02));
+    f.ncm_bind_calls++;
+    return 1;
+}
+
+static void ncm_unbind(void *ctx, const char *name)
+{
+    assert(ctx == &f && name);
+    f.ncm_unbind_calls++;
+}
+
+static void *tcp_listen(void *ctx, const char *host, uint16_t port,
+                        uint16_t *bound)
+{
+    assert(ctx == &f && host && port && bound);
+    f.tcp_listen_calls++;
+    *bound = port;
+    return &f.tokens;
+}
+
+static void *tcp_accept(void *ctx, void *listener, int timeout)
+{
+    assert(ctx == &f && listener == &f.tokens && timeout == 50);
+    f.tcp_accept_calls++;
+    return &f.tokens;
+}
+
+static int tcp_read(void *ctx, void *handle, uint8_t *buf, size_t n,
+                    int timeout)
+{
+    assert(ctx == &f && handle == &f.tokens && timeout == 25 && n == 4);
+    f.tcp_read_calls++;
+    memcpy(buf, "DATA", 4);
+    return 4;
+}
+
+static int tcp_write(void *ctx, void *handle, const uint8_t *data, size_t n)
+{
+    assert(ctx == &f && handle == &f.tokens && n == 4 &&
+           !memcmp(data, "SEND", 4));
+    f.tcp_write_calls++;
+    return 1;
+}
+
+static void tcp_stop(void *ctx, void *handle)
+{
+    assert(ctx == &f && handle == &f.tokens);
+    f.tcp_stop_calls++;
+}
+
+static void tcp_close(void *ctx, void *handle)
+{
+    assert(ctx == &f && handle == &f.tokens);
+    f.tcp_close_calls++;
+}
+
+static void *udp_bind(void *ctx, uint16_t port, uint16_t *bound)
+{
+    assert(ctx == &f && port && bound);
+    f.udp_bind_calls++;
+    *bound = port;
+    return &f.tokens;
+}
+
+static int udp_recv(void *ctx, void *handle, uint8_t *buf, size_t n,
+                    int timeout)
+{
+    assert(ctx == &f && handle == &f.tokens && timeout >= 0);
+    f.udp_recv_calls++;
+    if (n < 4) return -1;
+    memcpy(buf, "UDPL", 4);
+    return 4;
+}
+
+static int udp_reply(void *ctx, void *handle, const uint8_t *data, size_t n)
+{
+    assert(ctx == &f && handle == &f.tokens && data && n);
+    f.udp_reply_calls++;
+    return 1;
+}
+
+static void udp_close(void *ctx, void *handle)
+{
+    assert(ctx == &f && handle == &f.tokens);
+    f.udp_close_calls++;
+}
+
+static int signer(void *ctx, const uint8_t digest[32], uint8_t signature[64])
+{
+    assert(ctx == &f && digest && signature);
+    f.signer_calls++;
+    for (unsigned i = 0; i < 64; i++) signature[i] = (uint8_t)(i + 1);
+    return 1;
+}
+
+static int bluetooth_get(void *ctx, struct jr_oem407_bluetooth *out)
+{
+    assert(ctx == &f && out);
+    f.bluetooth_get_calls++;
+    if (!f.bluetooth_get_result) return 0;
+    out->enabled = f.bt.enabled;
+    out->connected = f.bt.connected;
+    out->profile = f.bt.profile;
+    return 1;
+}
+
+static int bluetooth_set(void *ctx, const struct jr_oem407_bluetooth *in)
+{
+    assert(ctx == &f && in);
+    f.bluetooth_set_calls++;
+    if (!f.bluetooth_set_result) return 0;
+    f.bt.enabled = in->enabled;
+    f.bt.connected = in->connected;
+    f.bt.profile = in->profile;
+    record(&f, 2);
+    return 1;
+}
+
+static int rear_camera_get(void *ctx, int *active)
+{
+    assert(ctx == &f && active);
+    f.rear_get_calls++;
+    if (!f.rear_get_result) return 0;
+    *active = f.rear;
+    return 1;
+}
+
+static int rear_camera_set(void *ctx, int active)
+{
+    assert(ctx == &f);
+    f.rear_set_calls++;
+    if (!f.rear_set_result) return 0;
+    f.rear = active ? 1 : 0;
+    record(&f, 1);
+    return 1;
+}
+
+static int admit(void *ctx)
+{
+    assert(ctx == &f);
+    return 1;
+}
+
+static int entropy_fn(void *ctx, uint8_t *out, size_t n)
+{
+    assert(ctx == &f && out && n);
+    for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(i + 1);
+    return 1;
+}
+
+static void *task_create(void *ctx, const char *name, uint32_t (*fn)(void *),
+                         void *arg, uint8_t prio, uint32_t stack)
+{
+    (void)ctx;
+    (void)name;
+    (void)fn;
+    (void)arg;
+    (void)prio;
+    (void)stack;
+    return NULL;
+}
+
+static int task_wait(void *ctx, void *task, uint32_t *reason, uint32_t timeout)
+{
+    (void)ctx;
+    (void)task;
+    (void)reason;
+    (void)timeout;
+    return 0;
+}
+
+static void task_destroy(void *ctx, void *task)
+{
+    (void)ctx;
+    (void)task;
+}
+
+static void *task_current(void *ctx)
+{
+    (void)ctx;
+    return NULL;
+}
+
+static void *alloc_mem(void *ctx, size_t size)
+{
+    (void)ctx;
+    (void)size;
+    return NULL;
+}
+
+static void free_mem(void *ctx, void *p)
+{
+    (void)ctx;
+    (void)p;
+}
+
+int jr_native407_prepare(struct jr_native407 *native, j407_native_gate gate,
+                         jr_native407_entropy entropy, void *ctx,
+                         uint32_t tick_hz)
+{
+    prepare_calls++;
+    assert(native && gate.admit == admit && gate.ctx == &f &&
+           entropy == entropy_fn && ctx == &f && tick_hz == 1000);
+    if (prepare_fail) return -1;
+    return 0;
+}
+
+int jr_native407_start(struct jr_native407 *native,
+                       const struct jr_boot407 *boot,
+                       struct jr_front_client *front_client,
+                       const struct jr_front_config *front_config)
+{
+    start_calls++;
+    assert(native && boot && front_client == &client &&
+           front_config == &front);
+    assert(boot->version == 1 && boot->size == sizeof *boot);
+    assert(boot->runtime && boot->runtime->version == 1 &&
+           boot->runtime->size == sizeof *boot->runtime);
+    assert(boot->runtime->bridge);
+    boot_bridge_seen = boot->runtime->bridge;
+    assert(boot->runtime->heap &&
+           ((uintptr_t)boot->runtime->heap & 15u) == 0 &&
+           boot->runtime->heap_size >= 4096u);
+    assert(boot->runtime->runtime && boot->runtime->platform &&
+           boot->runtime->io);
+    assert(boot->tasks && boot->tasks->create == task_create &&
+           boot->tasks->wait == task_wait && boot->tasks->current == task_current);
+    assert(boot->allocator && boot->allocator->alloc == alloc_mem &&
+           boot->allocator->free == free_mem);
+    return start_code;
+}
+
+static int bt_is(int enabled, int connected, unsigned profile)
+{
+    return f.bt.enabled == enabled && f.bt.connected == connected &&
+        f.bt.profile == profile;
+}
+
+static void reset_env(void)
+{
+    memset(&f, 0, sizeof f);
+    memset(&ops, 0, sizeof ops);
+    memset(&client, 0, sizeof client);
+    memset(&front, 0, sizeof front);
+    prepare_calls = start_calls = 0;
+    prepare_fail = 0;
+    start_code = 0;
+    boot_bridge_seen = NULL;
+    f.preflight_result = 1;
+    f.open_phone_result = 1;
+    f.display_allow_result = 1;
+    f.decode_result = 1;
+    f.pcm_open_result = 1;
+    f.pcm_write_result = 1;
+    f.mic_open_result = 1;
+    f.mic_read_result = 1;
+    f.bluetooth_get_result = 1;
+    f.bluetooth_set_result = 1;
+    f.rear_get_result = 1;
+    f.rear_set_result = 1;
+    f.bt.enabled = 1;
+    f.bt.connected = 1;
+    f.bt.profile = 3;
+    f.rear = 1;
+
+    ops.ctx = &f;
+    ops.state_dir = "/tmp/jarmin-assembly";
+    ops.width = 640;
+    ops.height = 480;
+    ops.fps = 30;
+    ops.open_phone = open_phone;
+    ops.close_phone = close_phone;
+    ops.preflight = preflight;
+    ops.audio_config = audio_config;
+    ops.audio_frame = audio_frame;
+    ops.audio_reset = audio_reset;
+    ops.state = state;
+    ops.display_allowed = display_allowed;
+    ops.display_restore = display_restore;
+    ops.decode = decode;
+    ops.present_rgb565 = present_rgb565;
+    ops.touch_read = touch_read;
+    ops.touch_x_min = 0;
+    ops.touch_x_max = 1000;
+    ops.touch_y_min = 0;
+    ops.touch_y_max = 2000;
+    ops.video_reset = video_reset;
+    ops.video_flush = video_flush;
+    ops.au_scratch = au_scratch;
+    ops.au_scratch_size = sizeof au_scratch;
+    ops.pcm_open = pcm_open;
+    ops.pcm_write = pcm_write;
+    ops.pcm_close = pcm_close;
+    ops.mic_open = mic_open;
+    ops.mic_read = mic_read;
+    ops.mic_close = mic_close;
+    ops.pcm_big_endian = 1;
+    ops.pcm_scratch = pcm_scratch;
+    ops.pcm_scratch_size = sizeof pcm_scratch;
+    ops.mic_rate = 48000;
+    ops.mic_channels = 2;
+    ops.mic_timestamp = 100;
+    ops.net.ctx = &f;
+    ops.net.ncm_bind = ncm_bind;
+    ops.net.ncm_unbind = ncm_unbind;
+    ops.net.tcp_listen = tcp_listen;
+    ops.net.tcp_accept = tcp_accept;
+    ops.net.tcp_read = tcp_read;
+    ops.net.tcp_write = tcp_write;
+    ops.net.tcp_stop = tcp_stop;
+    ops.net.tcp_close = tcp_close;
+    ops.net.udp_bind = udp_bind;
+    ops.net.udp_recv = udp_recv;
+    ops.net.udp_reply = udp_reply;
+    ops.net.udp_close = udp_close;
+    ops.certificate = cert_data;
+    ops.certificate_length = sizeof cert_data;
+    ops.signer = signer;
+    ops.signer_ctx = &f;
+    ops.bluetooth_get = bluetooth_get;
+    ops.bluetooth_set = bluetooth_set;
+    ops.rear_camera_get = rear_camera_get;
+    ops.rear_camera_set = rear_camera_set;
+    ops.boot.tasks.ctx = &f;
+    ops.boot.tasks.create = task_create;
+    ops.boot.tasks.wait = task_wait;
+    ops.boot.tasks.destroy_finished = task_destroy;
+    ops.boot.tasks.current = task_current;
+    ops.boot.allocator.ctx = &f;
+    ops.boot.allocator.alloc = alloc_mem;
+    ops.boot.allocator.free = free_mem;
+    for (unsigned i = 0; i < JR_BOOT407_RUNTIME_SLOTS; i++)
+        ops.boot.runtime_slots[i] = 0x2000u + i * 4u;
+    for (unsigned i = 0; i < JR_BOOT407_PLATFORM_SLOTS; i++)
+        ops.boot.platform_slots[i] = 0x2100u + i * 4u;
+    for (unsigned i = 0; i < JR_BOOT407_IO_SLOTS; i++)
+        ops.boot.io_slots[i] = 0x2200u + i * 4u;
+    ops.boot.gate.admit = admit;
+    ops.boot.gate.ctx = &f;
+    ops.boot.entropy = entropy_fn;
+    ops.boot.entropy_ctx = &f;
+    ops.boot.tick_hz = 1000;
+    ops.boot.bridge = NULL;
+}
+
+static void expect_error(const struct jr_assembly407_ops *bad, int code,
+                         const char *name)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    int r = jr_assembly407_cold_start(&a, bad, &client, &front, &st);
+    assert(r == code);
+    assert(st.result == code && st.stage == JR_BOOT407_STAGE_NONE &&
+           st.stage_name && !strcmp(st.stage_name, name));
+    assert(!jr_assembly407_booted(&a));
+    assert(prepare_calls == 0 && start_calls == 0);
+}
+
+static void test_prep_errors(void)
+{
+    struct jr_boot407_status st;
+    reset_env();
+    assert(jr_assembly407_cold_start(NULL, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_INPUT);
+    assert(st.result == JR_ASSEMBLY407_ERR_INPUT &&
+           !strcmp(st.stage_name, "assembly-input"));
+    reset_env();
+    expect_error(NULL, JR_ASSEMBLY407_ERR_INPUT, "assembly-input");
+
+    reset_env();
+    struct jr_assembly407_ops bad = ops;
+    bad.certificate = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_IDENTITY, "assembly-identity");
+    reset_env();
+    bad = ops;
+    bad.signer = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_IDENTITY, "assembly-identity");
+
+    reset_env();
+    bad = ops;
+    bad.net.tcp_listen = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_NET, "assembly-net");
+
+    reset_env();
+    bad = ops;
+    bad.display_allowed = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+    reset_env();
+    bad = ops;
+    bad.decode = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+    reset_env();
+    bad = ops;
+    bad.present_rgb565 = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+    reset_env();
+    bad = ops;
+    bad.touch_read = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+    reset_env();
+    bad = ops;
+    bad.au_scratch = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+    reset_env();
+    bad = ops;
+    bad.touch_x_max = bad.touch_x_min;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+
+    reset_env();
+    bad = ops;
+    bad.pcm_open = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    reset_env();
+    bad = ops;
+    bad.mic_read = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    reset_env();
+    bad = ops;
+    bad.pcm_scratch = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    reset_env();
+    bad = ops;
+    bad.mic_rate = 7999;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+    reset_env();
+    bad = ops;
+    bad.mic_channels = 0;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_MEDIA, "assembly-media");
+
+    reset_env();
+    bad = ops;
+    bad.bluetooth_get = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_OEM, "assembly-oem");
+    reset_env();
+    bad = ops;
+    bad.rear_camera_set = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_OEM, "assembly-oem");
+
+    reset_env();
+    bad = ops;
+    bad.state_dir = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    reset_env();
+    bad = ops;
+    bad.state_dir = "";
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    reset_env();
+    bad = ops;
+    bad.width = 0;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    reset_env();
+    bad = ops;
+    bad.open_phone = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    reset_env();
+    bad = ops;
+    bad.close_phone = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+}
+
+static void test_boot_failure_and_retry(void)
+{
+    reset_env();
+    prepare_fail = 1;
+    struct jr_boot407_status st;
+    int r = jr_assembly407_cold_start(&a, &ops, &client, &front, &st);
+    assert(r == -12 && st.result == -12 &&
+           st.stage == JR_BOOT407_STAGE_PROFILE &&
+           !strcmp(st.stage_name, "profile"));
+    assert(prepare_calls == 1 && start_calls == 0);
+    assert(!jr_assembly407_booted(&a));
+    assert(f.close_phone_calls == 0 && f.display_restore_calls == 0);
+
+    prepare_fail = 0;
+    start_code = -14;
+    r = jr_assembly407_cold_start(&a, &ops, &client, &front, &st);
+    assert(r == -14 && st.result == -14 &&
+           st.stage == JR_BOOT407_STAGE_FRONT_OPEN &&
+           !strcmp(st.stage_name, "front-open"));
+    assert(prepare_calls == 2 && start_calls == 1);
+    assert(!jr_assembly407_booted(&a));
+    assert(f.close_phone_calls == 0 && f.display_restore_calls == 0);
+
+    start_code = 0;
+    memset(&st, 0, sizeof st);
+    r = jr_assembly407_cold_start(&a, &ops, &client, &front, &st);
+    assert(r == 0 && st.result == 0 &&
+           st.stage == JR_BOOT407_STAGE_READY &&
+           !strcmp(st.stage_name, "ready"));
+    assert(prepare_calls == 3 && start_calls == 2);
+    assert(jr_assembly407_booted(&a));
+    assert(boot_bridge_seen == jr_assembly407_bridge(&a));
+    assert(a.boot_device.runtime.bridge == boot_bridge_seen);
+    assert(((uintptr_t)a.boot_device.heap & 15u) == 0);
+
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!jr_assembly407_booted(&a));
+    assert(f.display_restore_calls == 0 && f.close_phone_calls == 0);
+}
+
+static void test_full_session(void)
+{
+    reset_env();
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_booted(&a));
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base && base == jr_bridge407_bridge(&a.bridge));
+    assert(base->version == 2 &&
+           base->size == (uint32_t)sizeof(struct rhb_bridge_v2));
+    assert(base->ctx == &a.bridge && base->state_dir == ops.state_dir);
+    assert(base->width == 640 && base->height == 480 && base->fps == 30);
+    assert(base->preflight && base->usb_open && base->usb_read &&
+           base->usb_write && base->usb_close && base->ncm_prepare &&
+           base->network_mac && base->network_ipv6 && base->mdns_start &&
+           base->mdns_stop && base->display_allowed &&
+           base->display_restore && base->poll && base->state &&
+           base->video_config && base->video_frame && base->video_reset &&
+           base->video_flush && base->audio_config && base->audio_frame &&
+           base->audio_reset);
+    assert(base->net.tcp_listen && base->net.tcp_accept &&
+           base->net.tcp_read && base->net.tcp_write &&
+           base->net.tcp_stop && base->net.tcp_close &&
+           base->net.udp_bind && base->net.udp_recv &&
+           base->net.udp_reply && base->net.udp_close);
+    assert(base->identity.protocol_major && base->identity.certificate &&
+           base->identity.sign_digest);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(v2->media.present_rgb565 && v2->media.open_pcm16 &&
+           v2->media.write_pcm16 && v2->media.stop_pcm &&
+           v2->media.pcm_big_endian == 1);
+
+    assert(base->preflight(base->ctx) == 1);
+    f.preflight_result = 0;
+    assert(base->preflight(base->ctx) == 0);
+    f.preflight_result = 1;
+    base->state(base->ctx, 7, "carplay");
+    assert(f.state_calls == 1 && f.state_value == 7);
+    assert(base->audio_config(base->ctx, 48000, 2, 1) == 1 &&
+           f.audio_config_calls == 1);
+    base->audio_frame(base->ctx, (const uint8_t *)"AB", 2, 55);
+    base->audio_reset(base->ctx);
+    assert(f.audio_frame_calls == 1 && f.audio_reset_calls == 1);
+
+    assert(base->identity.protocol_major(base->identity.ctx) == 3);
+    uint8_t cert[8];
+    assert(base->identity.certificate(base->identity.ctx, cert, sizeof cert)
+           == 8 && !memcmp(cert, cert_data, 8));
+    uint8_t digest[32], signature[64];
+    memset(digest, 0x5a, sizeof digest);
+    assert(base->identity.sign_digest(base->identity.ctx, digest, signature)
+           == 1 && f.signer_calls == 1 && signature[0] == 1 &&
+           signature[63] == 64);
+
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    phone.vid = 0x05ac;
+    phone.pid = 0x12a8;
+    strcpy(phone.serial, "ipad-assembly");
+    struct rhb_ncm ncm;
+    memset(&ncm, 0, sizeof ncm);
+    assert(base->ncm_prepare(base->ctx, &phone, "ncm0", &ncm) == 1 &&
+           f.ncm_bind_calls == 1);
+    assert(!strcmp(ncm.ifname, "ncm0") && ncm.mac[0] == '0' &&
+           ncm.mac[1] == '2' && !strncmp(ncm.ipv6, "fe80::", 6));
+    uint8_t mac[6];
+    assert(base->network_mac(base->ctx, "ncm0", mac) == 1 &&
+           mac[0] == 0x02);
+    char ipv6[80];
+    assert(base->network_ipv6(base->ctx, "ncm0", ipv6, sizeof ipv6) == 1 &&
+           !strcmp(ipv6, ncm.ipv6));
+
+    const char *records[1] = {"_allplay._tcp"};
+    void *mdns = base->mdns_start(base->ctx, "Jarmin", 8080, records, 1);
+    assert(mdns && f.udp_bind_calls == 1);
+    base->mdns_stop(base->ctx, mdns);
+    assert(f.udp_close_calls == 1);
+    mdns = base->mdns_start(base->ctx, "Jarmin", 8080, records, 1);
+    assert(mdns && f.udp_bind_calls == 2);
+
+    uint16_t bound = 0;
+    void *listener = base->net.tcp_listen(base->net.ctx, "0.0.0.0", 8080,
+                                          &bound);
+    assert(listener && bound == 8080 && f.tcp_listen_calls == 1);
+    void *conn = base->net.tcp_accept(base->net.ctx, listener, 50);
+    assert(conn && f.tcp_accept_calls == 1);
+    uint8_t nbuf[4];
+    assert(base->net.tcp_read(base->net.ctx, conn, nbuf, 4, 25) == 4 &&
+           !memcmp(nbuf, "DATA", 4) && f.tcp_read_calls == 1);
+    assert(base->net.tcp_write(base->net.ctx, conn,
+                               (const uint8_t *)"SEND", 4) == 1 &&
+           f.tcp_write_calls == 1);
+    base->net.tcp_stop(base->net.ctx, conn);
+    assert(f.tcp_stop_calls == 1);
+    void *udp = base->net.udp_bind(base->net.ctx, 9000, &bound);
+    assert(udp && bound == 9000 && f.udp_bind_calls == 3);
+
+    void *handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle && f.open_phone_calls == 1 &&
+           phone.vid == 0x05ac && !strcmp(phone.serial, "ipad-assembly"));
+    assert(base->usb_write(base->ctx, handle, (const uint8_t *)"PING", 4)
+           == 1 && f.stream_send_calls == 1);
+    uint8_t rbuf[8];
+    assert(base->usb_read(base->ctx, handle, rbuf, 8, 25) == 4 &&
+           !memcmp(rbuf, "PONG", 4) && f.stream_read_calls == 1);
+
+    assert(base->video_config(base->ctx, 640, 480, 30, NULL, 0) == 0);
+    const uint8_t frame_nal[6] = {0, 0, 0, 1, 0x65, 0x88};
+    assert(base->video_frame(base->ctx, frame_nal, sizeof frame_nal) == 0);
+    struct rhb_event ev;
+    memset(&ev, 0, sizeof ev);
+    assert(base->poll(base->ctx, &ev, 1) == 0 && f.touch_read_calls == 0);
+
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.display_allowed_calls == 1 && f.bluetooth_get_calls == 2);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    assert(f.mic_open_calls == 1 && f.mic_rate == 48000 &&
+           f.mic_channels == 2 && f.mic_be == 1);
+    unsigned char be_wire[4] = {0x12, 0x34, 0xab, 0xcd};
+    memcpy(f.mic_data, be_wire, sizeof be_wire);
+    f.mic_data_bytes = sizeof be_wire;
+    f.mic_give = 1;
+    int16_t mic_samples[2] = {0, 0};
+    size_t got = 0;
+    uint32_t mts = 0;
+    assert(jr_assembly407_mic_read(&a, mic_samples, 2, &got, &mts) == 1);
+    assert(got == 1 && mts == 100 && f.mic_read_calls == 1);
+    assert(mic_samples[0] == (int16_t)0x1234 &&
+           mic_samples[1] == (int16_t)0xabcd);
+
+    assert(base->video_config(base->ctx, 640, 480, 30, NULL, 0) == 1);
+    assert(base->video_frame(base->ctx, frame_nal, sizeof frame_nal) == 1);
+    assert(f.decode_calls == 1 && f.present_calls == 1 &&
+           f.present_w == 640 && f.present_h == 480 &&
+           a.bridge.video_frames == 1);
+    f.touch_available = 1;
+    f.touch_x = 250;
+    f.touch_y = 500;
+    f.touch_pressed = 1;
+    assert(base->poll(base->ctx, &ev, 1) == 1 && f.touch_read_calls == 1);
+    assert(ev.kind == JR_DISPLAY407_TOUCH_KIND &&
+           ev.phase == JR_DISPLAY407_PHASE_DOWN &&
+           ev.x == 0.25f && ev.y == 0.25f);
+
+    const int16_t pcm[2] = {(int16_t)0x1234, (int16_t)0xabcd};
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(f.pcm_open_calls == 1 && f.pcm_rate == 48000 &&
+           f.pcm_channels == 2 && f.pcm_be == 1);
+    assert(v2->media.write_pcm16(v2->media.ctx, pcm, 1, 1000) == 1);
+    assert(f.pcm_write_calls == 1 && f.pcm_last_frames == 1 &&
+           f.pcm_last_ts == 1000 && f.pcm_last_bytes == 4);
+    assert(!memcmp(f.pcm_last, "\x12\x34\xab\xcd", 4));
+
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    base->usb_close(base->ctx, handle);
+    assert(f.close_phone_calls == 1 && f.pcm_close_calls == 1 &&
+           f.mic_close_calls == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+    assert(bt_is(1, 1, 3) && f.bluetooth_set_calls == 1);
+    assert(!jr_bridge407_usb_open(&a.bridge));
+
+    f.bt.enabled = 1;
+    f.bt.connected = 0;
+    f.bt.profile = 2;
+    f.rear = 0;
+    base->display_restore(base->ctx);
+    assert(!jr_bridge407_display_owned(&a.bridge) &&
+           !a.display.display_owned);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(bt_is(1, 1, 3) && f.rear == 1 && f.rear_set_calls == 1 &&
+           f.bluetooth_set_calls == 2);
+    assert(f.display_restore_calls == 1);
+    assert(f.video_reset_calls == 1 && f.video_flush_calls >= 1);
+    assert(f.pcm_close_calls == 1 && f.mic_close_calls == 1);
+    assert(base->video_frame(base->ctx, frame_nal, sizeof frame_nal) == 0);
+    assert(base->poll(base->ctx, &ev, 1) == 0);
+    assert(jr_assembly407_mic_read(&a, mic_samples, 2, &got, &mts) == 0);
+
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.mic_open_calls == 2);
+    handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle && f.open_phone_calls == 2);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(f.pcm_open_calls == 2);
+    int displays = f.display_restore_calls;
+    int phone_closes = f.close_phone_calls;
+    int udp_closes = f.udp_close_calls;
+    int tcp_closes = f.tcp_close_calls;
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!jr_assembly407_booted(&a));
+    assert(f.close_phone_calls == phone_closes + 1);
+    assert(f.display_restore_calls == displays + 1);
+    assert(f.pcm_close_calls == 2 && f.mic_close_calls == 2);
+    assert(f.udp_close_calls == udp_closes + 2);
+    assert(f.tcp_close_calls == tcp_closes + 2);
+    assert(!a.net.handles[0].active && !a.net.handles[1].active &&
+           !a.net.handles[2].active);
+    assert(bt_is(1, 1, 3) && f.rear == 1);
+    int counts[12] = {
+        f.display_restore_calls, f.close_phone_calls, f.pcm_close_calls,
+        f.mic_close_calls, f.video_reset_calls, f.video_flush_calls,
+        f.udp_close_calls, f.tcp_close_calls, f.rear_set_calls,
+        f.bluetooth_set_calls, f.state_calls, f.present_calls
+    };
+    assert(jr_assembly407_shutdown(&a) == 0);
+    int after[12] = {
+        f.display_restore_calls, f.close_phone_calls, f.pcm_close_calls,
+        f.mic_close_calls, f.video_reset_calls, f.video_flush_calls,
+        f.udp_close_calls, f.tcp_close_calls, f.rear_set_calls,
+        f.bluetooth_set_calls, f.state_calls, f.present_calls
+    };
+    for (unsigned i = 0; i < 12; i++) assert(counts[i] == after[i]);
+    assert(base->preflight(base->ctx) == 0);
+    assert(base->display_allowed(base->ctx) == 0);
+    assert(base->identity.protocol_major(base->identity.ctx) == 0);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) == NULL);
+    assert(jr_assembly407_shutdown(NULL) == -1);
+    assert(jr_assembly407_bridge(NULL) == NULL);
+    assert(jr_assembly407_booted(NULL) == 0);
+    assert(jr_assembly407_mic_read(NULL, mic_samples, 2, &got, &mts) == 0);
+}
+
+static void test_mic_failure_rollback(void)
+{
+    reset_env();
+    f.mic_open_result = 0;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 0);
+    assert(!a.display.display_owned &&
+           !jr_bridge407_display_owned(&a.bridge));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.mic_open_calls == 1 && f.display_restore_calls == 1);
+    assert(f.rear_set_calls == 1 && f.bluetooth_set_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
+static void test_boot_only_shutdown(void)
+{
+    reset_env();
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(f.display_restore_calls == 0 && f.close_phone_calls == 0 &&
+           f.pcm_close_calls == 0 && f.mic_close_calls == 0 &&
+           f.rear_set_calls == 0 && f.bluetooth_set_calls == 0 &&
+           f.video_reset_calls == 0 && f.video_flush_calls == 0);
+}
+
+int main(void)
+{
+    test_prep_errors();
+    test_boot_failure_and_retry();
+    test_full_session();
+    test_mic_failure_rollback();
+    test_boot_only_shutdown();
+    puts("PASS assembly407: production modules wired through cold-start, "
+         "session lifecycle, OEM restore and clean shutdown");
+    return 0;
+}

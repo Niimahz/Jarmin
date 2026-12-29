@@ -61,6 +61,8 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb test/media407.c usb/media407.c -o "$buil
 "$build/media407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/oem407.c usb/oem407.c -o "$build/oem407"
 "$build/oem407"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/assembly407.c usb/assembly407.c usb/boot407.c usb/bridge407.c usb/display407.c usb/media407.c usb/oem407.c usb/net407.c usb/identity407.c -o "$build/assembly407"
+"$build/assembly407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_bind.c radio/pnd_profile.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c usb/usb_probe.c test/front_recovery.c -o "$build/front_recovery"
 "$build/front_recovery"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_audio.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/front_audio.c -o "$build/front_audio"
