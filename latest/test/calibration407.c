@@ -391,7 +391,7 @@ static void test_timeout_and_restart(void)
     assert(jr_calibration407_update(&cal, 2130) == 1);
     assert(cal.state == JR_CALIBRATION407_SUCCESS &&
            cal.result == JR_CALIBRATION407_RESULT_SAVED &&
-           f.save_calls == 2);
+           f.save_calls == 1);
 
     reset_env();
     fill_ops();
