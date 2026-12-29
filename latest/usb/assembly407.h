@@ -215,6 +215,8 @@ int jr_assembly407_set_audio_settings(struct jr_assembly407 *, int big_endian,
                                       unsigned rate, unsigned channels);
 int jr_assembly407_set_audio_output(struct jr_assembly407 *, unsigned gain,
                                     int muted);
+int jr_assembly407_set_mic_config(struct jr_assembly407 *,
+                                  const struct jr_media407_mic_config *);
 const struct jr_settings407_data *jr_assembly407_settings(
     const struct jr_assembly407 *);
 int jr_assembly407_touch_calibration_start(struct jr_assembly407 *,

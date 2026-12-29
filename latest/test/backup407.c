@@ -320,7 +320,7 @@ static void test_corrupt_and_version_magic(void)
     assert(f.usb.close_read_calls == 1);
 
     memcpy(f.usb.data, valid, sizeof valid);
-    f.usb.data[4] = 3;
+    f.usb.data[4] = 4;
     assert(backup_restore_expect(JR_BACKUP407_ERR_VERSION) ==
            JR_BACKUP407_ERR_VERSION);
     assert(strcmp(jr_backup407_result_name(f.backup.result),

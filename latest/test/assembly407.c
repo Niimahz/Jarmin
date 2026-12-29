@@ -1725,7 +1725,8 @@ static void test_settings_persistence(void)
 
     assert(jr_assembly407_set_touch_settings(&a, 0, 1000, 0, 2000,
                                              0, 1, 0) == 1);
-    assert(f.settings_present && f.settings_length == 32 &&
+    assert(f.settings_present &&
+           f.settings_length == JR_SETTINGS407_BLOB_SIZE &&
            f.settings_write_calls == 1 && a.settings.writes == 1);
     assert(a.display.touch_x_min == 0 && a.display.touch_x_max == 1000 &&
            a.display.touch_y_max == 2000 && a.display.invert_x == 1);
@@ -1913,9 +1914,23 @@ static void test_usb_settings_backup_restore(void)
     assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
                                              0, 0, 0) == 1);
     assert(jr_assembly407_set_audio_settings(&a, 0, 48000, 2) == 1);
+    struct jr_media407_mic_config mic = {
+        .gate_threshold = 100,
+        .target_level = 5000,
+        .limiter_threshold = 22000,
+        .agc_attack_ms = 5,
+        .agc_release_ms = 150,
+        .gate_attack_ms = 5,
+        .gate_release_ms = 100,
+        .min_gain_q8 = 128,
+        .max_gain_q8 = 1024,
+        .highpass_hz = 160
+    };
+    assert(jr_assembly407_set_mic_config(&a, &mic) == 1);
     assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
            JR_BACKUP407_OK);
-    assert(f.backup_present && f.backup_length == 32 &&
+    assert(f.backup_present &&
+           f.backup_length == JR_SETTINGS407_BLOB_SIZE &&
            f.backup_open_write_calls == 1 && f.backup_write_calls == 1 &&
            f.backup_close_write_calls == 1);
     assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK &&
@@ -1941,11 +1956,14 @@ static void test_usb_settings_backup_restore(void)
            d->touch_y_min == 200 && d->touch_y_max == 2000 &&
            d->swap_xy == 0 && d->invert_x == 0 && d->invert_y == 0 &&
            d->pcm_big_endian == 0 && d->pcm_rate == 48000 &&
-           d->pcm_channels == 2);
+           d->pcm_channels == 2 && d->mic.highpass_hz == 160 &&
+           d->mic.gate_threshold == 100);
     assert(a.display.touch_x_max == 1000 && a.display.swap_xy == 0 &&
            a.display.invert_x == 0);
     assert(a.media.pcm_big_endian == 0 && a.media.default_rate == 48000 &&
-           a.media.default_channels == 2);
+           a.media.default_channels == 2 &&
+           a.media.mic_cfg.highpass_hz == 160 &&
+           a.media.mic_cfg.gate_threshold == 100);
     const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
     const struct rhb_bridge_v2 *v2 =
         (const struct rhb_bridge_v2 *)base;
@@ -1955,11 +1973,14 @@ static void test_usb_settings_backup_restore(void)
     assert(jr_assembly407_set_touch_settings(&a, 0, 500, 0, 800,
                                              1, 1, 0) == 1);
     assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    struct jr_media407_mic_config mic2 = mic;
+    mic2.highpass_hz = 220;
+    assert(jr_assembly407_set_mic_config(&a, &mic2) == 1);
     writes = f.settings_write_calls;
 
     memcpy(f.backup_data, valid, sizeof valid);
-    f.backup_length = 32;
-    f.backup_data[31] ^= 0x80;
+    f.backup_length = JR_SETTINGS407_BLOB_SIZE;
+    f.backup_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
     assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
            JR_BACKUP407_ERR_CHECKSUM);
     assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_ERR_CHECKSUM &&
@@ -1986,7 +2007,7 @@ static void test_usb_settings_backup_restore(void)
     assert(f.settings_write_calls == writes);
 
     memcpy(f.backup_data, valid, sizeof valid);
-    f.backup_length = 32;
+    f.backup_length = JR_SETTINGS407_BLOB_SIZE;
     f.backup_present = 1;
     f.settings_write_fail = 1;
     assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
@@ -2004,7 +2025,9 @@ static void test_usb_settings_backup_restore(void)
            JR_BACKUP407_OK);
     d = jr_assembly407_settings(&a);
     assert(d && d->touch_x_max == 1000 && d->pcm_rate == 48000 &&
-           a.display.touch_x_max == 1000 && a.media.default_rate == 48000);
+           d->mic.highpass_hz == 160 &&
+           a.display.touch_x_max == 1000 && a.media.default_rate == 48000 &&
+           a.media.mic_cfg.highpass_hz == 160);
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_assembly407_backup_settings(NULL, "settings.bak") ==
            JR_BACKUP407_ERR_INPUT);
@@ -2392,6 +2415,113 @@ static void test_mic_highpass_wiring(void)
     for (unsigned i = 0; i < 8; i++)
         assert(a.media.mic_hp_x1[i] == 0 && a.media.mic_hp_y1[i] == 0);
     assert(a.media.mic_filtered_frames == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
+static void test_mic_settings_persistence(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    struct jr_media407_mic_config def;
+    jr_media407_default_mic_config(&def);
+    assert(d && d->mic.gate_threshold == def.gate_threshold &&
+           d->mic.target_level == def.target_level &&
+           d->mic.limiter_threshold == def.limiter_threshold &&
+           d->mic.agc_attack_ms == def.agc_attack_ms &&
+           d->mic.agc_release_ms == def.agc_release_ms &&
+           d->mic.gate_attack_ms == def.gate_attack_ms &&
+           d->mic.gate_release_ms == def.gate_release_ms &&
+           d->mic.min_gain_q8 == def.min_gain_q8 &&
+           d->mic.max_gain_q8 == def.max_gain_q8 &&
+           d->mic.highpass_hz == def.highpass_hz);
+    assert(a.media.mic_cfg.highpass_hz == def.highpass_hz &&
+           a.media.mic_cfg.gate_threshold == def.gate_threshold);
+
+    struct jr_media407_mic_config cfg = {
+        .gate_threshold = 100,
+        .target_level = 5000,
+        .limiter_threshold = 22000,
+        .agc_attack_ms = 2,
+        .agc_release_ms = 20,
+        .gate_attack_ms = 3,
+        .gate_release_ms = 30,
+        .min_gain_q8 = 128,
+        .max_gain_q8 = 1024,
+        .highpass_hz = 200
+    };
+    struct jr_media407_mic_config custom = cfg;
+    assert(jr_assembly407_set_mic_config(&a, &cfg) == 1);
+    assert(f.settings_write_calls == 1 && a.settings.writes == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->mic.gate_threshold == 100 &&
+           d->mic.target_level == 5000 &&
+           d->mic.limiter_threshold == 22000 &&
+           d->mic.agc_attack_ms == 2 && d->mic.agc_release_ms == 20 &&
+           d->mic.gate_attack_ms == 3 && d->mic.gate_release_ms == 30 &&
+           d->mic.min_gain_q8 == 128 && d->mic.max_gain_q8 == 1024 &&
+           d->mic.highpass_hz == 200);
+    assert(a.media.mic_cfg.gate_threshold == 100 &&
+           a.media.mic_cfg.target_level == 5000 &&
+           a.media.mic_cfg.limiter_threshold == 22000 &&
+           a.media.mic_cfg.agc_attack_ms == 2 &&
+           a.media.mic_cfg.agc_release_ms == 20 &&
+           a.media.mic_cfg.gate_attack_ms == 3 &&
+           a.media.mic_cfg.gate_release_ms == 30 &&
+           a.media.mic_cfg.min_gain_q8 == 128 &&
+           a.media.mic_cfg.max_gain_q8 == 1024 &&
+           a.media.mic_cfg.highpass_hz == 200);
+
+    int writes = f.settings_write_calls;
+    cfg.highpass_hz = 10;
+    assert(jr_assembly407_set_mic_config(&a, &cfg) == 0);
+    assert(f.settings_write_calls == writes && a.settings.rejected == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->mic.highpass_hz == 200 &&
+           a.media.mic_cfg.highpass_hz == 200);
+    cfg = custom;
+    cfg.target_level = cfg.limiter_threshold;
+    assert(jr_assembly407_set_mic_config(&a, &cfg) == 0);
+    assert(f.settings_write_calls == writes && a.settings.rejected == 2 &&
+           a.media.mic_cfg.target_level == 5000);
+    assert(jr_assembly407_set_mic_config(NULL, &cfg) == 0);
+    assert(jr_assembly407_set_mic_config(&a, NULL) == 0);
+
+    assert(jr_assembly407_shutdown(&a) == 0);
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.settings.loaded_valid);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->mic.gate_threshold == 100 &&
+           d->mic.highpass_hz == 200 &&
+           a.media.mic_cfg.gate_threshold == 100 &&
+           a.media.mic_cfg.highpass_hz == 200);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(a.media.mic_processing && a.media.mic_highpass_active &&
+           a.media.mic_highpass_hz == 200 &&
+           a.media.mic_cfg.min_gain_q8 == 128 &&
+           a.media.mic_cfg.max_gain_q8 == 1024);
+    const unsigned char wire[4] = {0x12, 0x34, 0xab, 0xcd};
+    memcpy(f.mic_data, wire, sizeof wire);
+    f.mic_data_bytes = sizeof wire;
+    f.mic_give = 1;
+    int16_t out[2] = {0, 0};
+    size_t got = 0;
+    uint32_t ts = 0;
+    assert(jr_assembly407_mic_read(&a, out, 2, &got, &ts) == 1);
+    assert(got == 1 && ts == 100 && a.media.mic_filtered_frames == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    cfg = custom;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_mic_config(&a, &cfg) == 0);
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
@@ -2995,6 +3125,7 @@ int main(void)
     test_usb_guard_clean_detach();
     test_mic_processing_wiring();
     test_mic_highpass_wiring();
+    test_mic_settings_persistence();
     test_output_settings_persistence();
     test_display_idle_sleep();
     test_audio_route_handoff();

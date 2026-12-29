@@ -124,13 +124,14 @@ int jr_backup407_restore(struct jr_backup407 *b, const char *path)
     }
     b->ops->close_read(b->ops->ctx);
     if (!read_ok) return fail(b, JR_BACKUP407_ERR_FILE);
-    if (total < JR_SETTINGS407_BLOB_SIZE)
+    if (total < JR_SETTINGS407_LEGACY_BLOB_SIZE)
         return fail(b, JR_BACKUP407_ERR_INCOMPLETE);
-    if (total != JR_SETTINGS407_BLOB_SIZE)
+    if (total != JR_SETTINGS407_LEGACY_BLOB_SIZE &&
+        total != JR_SETTINGS407_BLOB_SIZE)
         return fail(b, JR_BACKUP407_ERR_SIZE);
     struct jr_settings407_data data;
     int error = JR_SETTINGS407_ERR_NONE;
-    if (!jr_settings407_parse(blob, sizeof blob, &data, &error))
+    if (!jr_settings407_parse(blob, total, &data, &error))
         return fail(b, map_parse_error(error));
     if (b->ops->apply(b->ops->ctx, &data) != 1)
         return fail(b, JR_BACKUP407_ERR_SAVE);

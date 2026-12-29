@@ -75,6 +75,16 @@ static int valid_mic_config(const struct jr_media407_mic_config *c)
     return 1;
 }
 
+int jr_media407_mic_config_valid(const struct jr_media407_mic_config *c)
+{
+    return valid_mic_config(c);
+}
+
+void jr_media407_default_mic_config(struct jr_media407_mic_config *c)
+{
+    if (c) default_mic_config(c);
+}
+
 static int valid_mic_highpass_rate(const struct jr_media407_mic_config *c,
                                    unsigned rate)
 {

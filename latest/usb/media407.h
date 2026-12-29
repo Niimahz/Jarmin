@@ -91,6 +91,9 @@ int jr_media407_configure(struct jr_media407 *, int big_endian,
  * the previous configuration when invalid (incrementing the error counter). */
 int jr_media407_configure_mic(struct jr_media407 *,
                               const struct jr_media407_mic_config *);
+/* Shape validation and safe defaults shared with persistent settings. */
+int jr_media407_mic_config_valid(const struct jr_media407_mic_config *);
+void jr_media407_default_mic_config(struct jr_media407_mic_config *);
 /* Apply persistent output gain (per-mille 1..1000) and mute state. 1 ok. */
 int jr_media407_set_output(struct jr_media407 *, unsigned gain, int muted);
 /* Bridge media callbacks: open/write/stop PCM16 output. */

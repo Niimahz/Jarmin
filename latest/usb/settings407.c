@@ -21,6 +21,7 @@ static void copy_data(struct jr_settings407_data *dst,
     dst->pcm_channels = src->pcm_channels;
     dst->output_gain = src->output_gain;
     dst->output_muted = src->output_muted;
+    dst->mic = src->mic;
 }
 
 static int valid_flag(int value)
@@ -48,6 +49,11 @@ static int valid_output(const struct jr_settings407_data *d)
         valid_flag(d->output_muted);
 }
 
+static int valid_mic(const struct jr_settings407_data *d)
+{
+    return jr_media407_mic_config_valid(&d->mic);
+}
+
 static void set_defaults(struct jr_settings407_data *d)
 {
     d->touch_x_min = 0;
@@ -60,6 +66,7 @@ static void set_defaults(struct jr_settings407_data *d)
     d->pcm_channels = JR_SETTINGS407_DEFAULT_CHANNELS;
     d->output_gain = JR_SETTINGS407_DEFAULT_OUTPUT_GAIN;
     d->output_muted = JR_SETTINGS407_DEFAULT_OUTPUT_MUTED;
+    jr_media407_default_mic_config(&d->mic);
 }
 
 static uint32_t crc32(const uint8_t *p, size_t n)
@@ -120,6 +127,16 @@ static void encode_blob(const struct jr_settings407_data *d, uint8_t *blob)
     put_u32(blob + 18, d->pcm_rate);
     put_u32(blob + 22, d->pcm_channels);
     put_u16(blob + 26, (uint16_t)d->output_gain);
+    put_u32(blob + 28, (uint32_t)d->mic.gate_threshold);
+    put_u32(blob + 32, (uint32_t)d->mic.target_level);
+    put_u32(blob + 36, (uint32_t)d->mic.limiter_threshold);
+    put_u16(blob + 40, d->mic.agc_attack_ms);
+    put_u16(blob + 42, d->mic.agc_release_ms);
+    put_u16(blob + 44, d->mic.gate_attack_ms);
+    put_u16(blob + 46, d->mic.gate_release_ms);
+    put_u16(blob + 48, d->mic.min_gain_q8);
+    put_u16(blob + 50, d->mic.max_gain_q8);
+    put_u16(blob + 52, d->mic.highpass_hz);
     uint32_t sum = crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4);
     put_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4, sum);
 }
@@ -130,7 +147,7 @@ int jr_settings407_export(const struct jr_settings407 *s, uint8_t *blob,
     if (!s || !s->active || !blob || cap < JR_SETTINGS407_BLOB_SIZE)
         return 0;
     if (!valid_touch(&s->data) || !valid_audio(&s->data) ||
-        !valid_output(&s->data)) return 0;
+        !valid_output(&s->data) || !valid_mic(&s->data)) return 0;
     encode_blob(&s->data, blob);
     return JR_SETTINGS407_BLOB_SIZE;
 }
@@ -143,7 +160,10 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
         if (error) *error = JR_SETTINGS407_ERR_LENGTH;
         return 0;
     }
-    if (length != JR_SETTINGS407_BLOB_SIZE) {
+    size_t size = 0;
+    if (length == JR_SETTINGS407_LEGACY_BLOB_SIZE) size = length;
+    else if (length == JR_SETTINGS407_BLOB_SIZE) size = length;
+    else {
         if (error) *error = JR_SETTINGS407_ERR_LENGTH;
         return 0;
     }
@@ -152,12 +172,16 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
         if (error) *error = JR_SETTINGS407_ERR_MAGIC;
         return 0;
     }
-    if (blob[4] != 1 && blob[4] != JR_SETTINGS407_VERSION) {
+    if (size == JR_SETTINGS407_LEGACY_BLOB_SIZE) {
+        if (blob[4] != 1 && blob[4] != 2) {
+            if (error) *error = JR_SETTINGS407_ERR_VERSION;
+            return 0;
+        }
+    } else if (blob[4] != JR_SETTINGS407_VERSION) {
         if (error) *error = JR_SETTINGS407_ERR_VERSION;
         return 0;
     }
-    if (get_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4) !=
-        crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4)) {
+    if (get_u32(blob + size - 4) != crc32(blob, size - 4)) {
         if (error) *error = JR_SETTINGS407_ERR_CHECKSUM;
         return 0;
     }
@@ -172,6 +196,7 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
     d.pcm_big_endian = blob[8];
     d.pcm_rate = get_u32(blob + 18);
     d.pcm_channels = get_u32(blob + 22);
+    jr_media407_default_mic_config(&d.mic);
     if (blob[4] == 1) {
         d.output_gain = JR_SETTINGS407_DEFAULT_OUTPUT_GAIN;
         d.output_muted = JR_SETTINGS407_DEFAULT_OUTPUT_MUTED;
@@ -179,7 +204,20 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
         d.output_gain = get_u16(blob + 26);
         d.output_muted = blob[9];
     }
-    if (!valid_touch(&d) || !valid_audio(&d) || !valid_output(&d)) {
+    if (size == JR_SETTINGS407_BLOB_SIZE) {
+        d.mic.gate_threshold = (int32_t)get_u32(blob + 28);
+        d.mic.target_level = (int32_t)get_u32(blob + 32);
+        d.mic.limiter_threshold = (int32_t)get_u32(blob + 36);
+        d.mic.agc_attack_ms = get_u16(blob + 40);
+        d.mic.agc_release_ms = get_u16(blob + 42);
+        d.mic.gate_attack_ms = get_u16(blob + 44);
+        d.mic.gate_release_ms = get_u16(blob + 46);
+        d.mic.min_gain_q8 = get_u16(blob + 48);
+        d.mic.max_gain_q8 = get_u16(blob + 50);
+        d.mic.highpass_hz = get_u16(blob + 52);
+    }
+    if (!valid_touch(&d) || !valid_audio(&d) || !valid_output(&d) ||
+        !valid_mic(&d)) {
         if (error) *error = JR_SETTINGS407_ERR_RANGE;
         return 0;
     }
@@ -313,11 +351,33 @@ int jr_settings407_set_output(struct jr_settings407 *s, unsigned gain,
     return 1;
 }
 
+int jr_settings407_set_mic(struct jr_settings407 *s,
+                           const struct jr_media407_mic_config *mic)
+{
+    if (!s || !s->active || !mic) return 0;
+    struct jr_settings407_data next;
+    copy_data(&next, &s->data);
+    next.mic = *mic;
+    if (!valid_mic(&next)) {
+        s->rejected++;
+        return 0;
+    }
+    struct jr_settings407_data old;
+    copy_data(&old, &s->data);
+    copy_data(&s->data, &next);
+    if (!jr_settings407_save(s)) {
+        copy_data(&s->data, &old);
+        return 0;
+    }
+    return 1;
+}
+
 int jr_settings407_import(struct jr_settings407 *s,
                           const struct jr_settings407_data *in)
 {
     if (!s || !s->active || !in) return 0;
-    if (!valid_touch(in) || !valid_audio(in) || !valid_output(in)) {
+    if (!valid_touch(in) || !valid_audio(in) || !valid_output(in) ||
+        !valid_mic(in)) {
         s->rejected++;
         return 0;
     }

@@ -337,6 +337,7 @@ static void copy_settings_data(struct jr_settings407_data *dst,
     dst->pcm_channels = src->pcm_channels;
     dst->output_gain = src->output_gain;
     dst->output_muted = src->output_muted;
+    dst->mic = src->mic;
 }
 
 static int apply_settings_data(struct jr_assembly407 *a,
@@ -365,8 +366,19 @@ static int apply_settings_data(struct jr_assembly407 *a,
         (void)jr_settings407_import(&a->settings, &old);
         return 0;
     }
+    if (!jr_media407_configure_mic(&a->media, &data->mic)) {
+        (void)jr_media407_configure(&a->media, old.pcm_big_endian,
+                                    old.pcm_rate, old.pcm_channels);
+        (void)jr_display407_calibrate(&a->display, old.touch_x_min,
+                                      old.touch_x_max, old.touch_y_min,
+                                      old.touch_y_max, old.swap_xy,
+                                      old.invert_x, old.invert_y);
+        (void)jr_settings407_import(&a->settings, &old);
+        return 0;
+    }
     if (!jr_media407_set_output(&a->media, data->output_gain,
                                 data->output_muted)) {
+        (void)jr_media407_configure_mic(&a->media, &old.mic);
         (void)jr_media407_configure(&a->media, old.pcm_big_endian,
                                     old.pcm_rate, old.pcm_channels);
         (void)jr_display407_calibrate(&a->display, old.touch_x_min,
@@ -934,6 +946,7 @@ static int prepare_settings(struct jr_assembly407 *a,
                                  data->invert_x, data->invert_y) ||
         !jr_media407_configure(&a->media, data->pcm_big_endian,
                                data->pcm_rate, data->pcm_channels) ||
+        !jr_media407_configure_mic(&a->media, &data->mic) ||
         !jr_media407_set_output(&a->media, data->output_gain,
                                 data->output_muted))
         return 0;
@@ -1299,6 +1312,17 @@ int jr_assembly407_set_audio_output(struct jr_assembly407 *a, unsigned gain,
     if (!data) return 0;
     return jr_media407_set_output(&a->media, data->output_gain,
                                   data->output_muted);
+}
+
+int jr_assembly407_set_mic_config(struct jr_assembly407 *a,
+                                  const struct jr_media407_mic_config *cfg)
+{
+    if (!a || !a->active || !a->settings_enabled || !cfg) return 0;
+    if (!jr_settings407_set_mic(&a->settings, cfg)) return 0;
+    const struct jr_settings407_data *data =
+        jr_settings407_data(&a->settings);
+    if (!data) return 0;
+    return jr_media407_configure_mic(&a->media, &data->mic);
 }
 
 const struct jr_settings407_data *jr_assembly407_settings(
