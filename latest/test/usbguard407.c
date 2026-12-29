@@ -259,6 +259,14 @@ static void setup_auto(unsigned max_resets, uint32_t restart_ms,
     assert(jr_usbguard407_init(&f.guard, &f.ops) == 0);
 }
 
+static void bind_initial(void)
+{
+    f.stream.ctx = &f;
+    f.stream.receive = orig_receive;
+    f.stream.send = orig_send;
+    assert(jr_usbguard407_bind_stream(&f.guard, &f.stream) == 1);
+}
+
 static void drive_to_failed(void)
 {
     bind_initial();
@@ -276,14 +284,6 @@ static void drive_to_failed(void)
     f.now += 100;
     assert(jr_usbguard407_update(&f.guard) == 0);
     assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
-}
-
-static void bind_initial(void)
-{
-    f.stream.ctx = &f;
-    f.stream.receive = orig_receive;
-    f.stream.send = orig_send;
-    assert(jr_usbguard407_bind_stream(&f.guard, &f.stream) == 1);
 }
 
 static void test_init_and_healthy_link(void)
