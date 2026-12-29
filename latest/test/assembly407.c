@@ -66,6 +66,10 @@ struct fake {
     int backup_open_write_fail, backup_write_fail;
     int backup_open_read_fail, backup_read_fail;
     size_t backup_read_pos;
+    int32_t thermal_temp;
+    int thermal_fail;
+    uint32_t thermal_now;
+    int thermal_read_calls, thermal_time_calls, thermal_shutdown_calls;
 };
 
 static struct fake f;
@@ -593,6 +597,28 @@ static void backup_close_read(void *ctx)
     f.backup_close_read_calls++;
 }
 
+static int thermal_read(void *ctx, int32_t *millic)
+{
+    assert(ctx == &f && millic);
+    f.thermal_read_calls++;
+    if (f.thermal_fail) return 0;
+    *millic = f.thermal_temp;
+    return 1;
+}
+
+static uint32_t thermal_time_ms(void *ctx)
+{
+    assert(ctx == &f);
+    f.thermal_time_calls++;
+    return f.thermal_now;
+}
+
+static void thermal_shutdown(void *ctx)
+{
+    assert(ctx == &f);
+    f.thermal_shutdown_calls++;
+}
+
 static int admit(void *ctx)
 {
     assert(ctx == &f);
@@ -961,6 +987,21 @@ static void test_prep_errors(void)
     bad = ops;
     bad.backup_open_write = backup_open_write;
     expect_error(&bad, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
+
+    reset_env();
+    bad = ops;
+    bad.thermal_read = thermal_read;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_THERMAL, "assembly-thermal");
+    reset_env();
+    bad = ops;
+    bad.thermal_read = thermal_read;
+    bad.thermal_time_ms = thermal_time_ms;
+    bad.thermal_shutdown = thermal_shutdown;
+    bad.thermal_warning_mc = 40000;
+    bad.thermal_critical_mc = 70000;
+    bad.thermal_hysteresis_mc = 5000;
+    bad.thermal_confirm_samples = 0;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_THERMAL, "assembly-thermal");
 }
 
 static void test_boot_failure_and_retry(void)
@@ -1754,6 +1795,92 @@ static void test_usb_settings_backup_restore(void)
     assert(!strcmp(jr_assembly407_backup_message(NULL), "invalid-input"));
 }
 
+static void test_thermal_safe_shutdown(void)
+{
+    reset_env();
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.thermal_enabled);
+    assert(jr_assembly407_thermal_update(&a) == 0);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_NORMAL);
+    assert(jr_assembly407_thermal_fault(&a) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    ops.thermal_read = thermal_read;
+    ops.thermal_time_ms = thermal_time_ms;
+    ops.thermal_shutdown = thermal_shutdown;
+    ops.thermal_warning_mc = 40000;
+    ops.thermal_critical_mc = 70000;
+    ops.thermal_hysteresis_mc = 5000;
+    ops.thermal_confirm_samples = 2;
+    ops.thermal_interval_ms = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.thermal_enabled);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    assert(!f.pcm_muted && f.pcm_close_calls == 0);
+
+    /* Warning crossing stays operational until confirmed. */
+    f.thermal_temp = 45000;
+    f.thermal_now = 100;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    f.thermal_now = 200;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_WARNING);
+    assert(jr_bridge407_usb_open(&a.bridge) && a.media.pcm_open &&
+           f.thermal_shutdown_calls == 0);
+
+    /* Critical: fade/mute audio, end CarPlay, restore OEM and signal. */
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    f.thermal_temp = 70000;
+    f.thermal_now = 300;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_WARNING);
+    f.thermal_now = 400;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_CRITICAL);
+    assert(f.pcm_muted == 1 && f.muted_at_close == 1);
+    assert(!jr_bridge407_usb_open(&a.bridge) &&
+           !jr_bridge407_display_owned(&a.bridge) &&
+           !a.display.display_owned);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!a.media.pcm_open && !a.media.mic_open);
+    assert(f.close_phone_calls == 1 && f.pcm_close_calls == 1 &&
+           f.mic_close_calls == 1 && f.display_restore_calls == 1);
+    assert(f.rear == 1 && bt_is(1, 1, 3));
+    assert(f.thermal_shutdown_calls == 1 && a.thermal.shutdowns == 1);
+
+    /* The critical action and shutdown signal are single-shot. */
+    f.thermal_now = 500;
+    assert(jr_assembly407_thermal_update(&a) == 1);
+    assert(f.thermal_shutdown_calls == 1 && f.close_phone_calls == 1 &&
+           f.display_restore_calls == 1);
+
+    /* Sensor failure stays critical, flags a fault and never re-signals. */
+    f.thermal_fail = 1;
+    f.thermal_now = 600;
+    assert(jr_assembly407_thermal_update(&a) ==
+           JR_THERMAL407_ERR_SENSOR);
+    assert(jr_assembly407_thermal_state(&a) == JR_THERMAL407_CRITICAL);
+    assert(jr_assembly407_thermal_fault(&a) == 1);
+    assert(a.thermal.sensor_errors == 1 && f.thermal_shutdown_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_thermal_update(&a) == JR_THERMAL407_ERR_INPUT);
+    assert(jr_assembly407_thermal_state(NULL) == JR_THERMAL407_NORMAL);
+    assert(jr_assembly407_thermal_fault(NULL) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -1766,6 +1893,7 @@ int main(void)
     test_settings_persistence();
     test_touch_calibration_screen();
     test_usb_settings_backup_restore();
+    test_thermal_safe_shutdown();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

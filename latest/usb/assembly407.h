@@ -13,6 +13,7 @@
 #include "settings407.h"
 #include "calibration407.h"
 #include "backup407.h"
+#include "thermal407.h"
 
 /* Production assembly of the receiver modules. The platform supplies the
  * physical phone stream, display/video/touch, PCM/microphone, network,
@@ -32,7 +33,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_BUTTON = -8,
     JR_ASSEMBLY407_ERR_SETTINGS = -9,
     JR_ASSEMBLY407_ERR_CALIBRATION = -20,
-    JR_ASSEMBLY407_ERR_BACKUP = -21
+    JR_ASSEMBLY407_ERR_BACKUP = -21,
+    JR_ASSEMBLY407_ERR_THERMAL = -22
 };
 
 struct jr_assembly407_ops {
@@ -112,6 +114,13 @@ struct jr_assembly407_ops {
     int (*backup_open_read)(void *, const char *path, size_t *size);
     int (*backup_read)(void *, uint8_t *buffer, size_t cap, size_t *length);
     void (*backup_close_read)(void *);
+    /* Optional thermal monitoring and safe-shutdown callbacks. */
+    int (*thermal_read)(void *, int32_t *millic);
+    uint32_t (*thermal_time_ms)(void *);
+    void (*thermal_shutdown)(void *);
+    int32_t thermal_warning_mc, thermal_critical_mc, thermal_hysteresis_mc;
+    unsigned thermal_confirm_samples;
+    uint32_t thermal_interval_ms;
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
 };
@@ -119,7 +128,7 @@ struct jr_assembly407_ops {
 struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
-    int backup_enabled;
+    int backup_enabled, thermal_enabled;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
     struct jr_media407 media;
@@ -130,6 +139,7 @@ struct jr_assembly407 {
     struct jr_settings407 settings;
     struct jr_calibration407 calibration;
     struct jr_backup407 backup;
+    struct jr_thermal407 thermal;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -139,6 +149,7 @@ struct jr_assembly407 {
     struct jr_settings407_ops settings_ops;
     struct jr_calibration407_ops calibration_ops;
     struct jr_backup407_ops backup_ops;
+    struct jr_thermal407_ops thermal_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -180,4 +191,7 @@ int jr_assembly407_backup_settings(struct jr_assembly407 *, const char *path);
 int jr_assembly407_restore_settings(struct jr_assembly407 *, const char *path);
 int jr_assembly407_backup_result(const struct jr_assembly407 *);
 const char *jr_assembly407_backup_message(const struct jr_assembly407 *);
+int jr_assembly407_thermal_update(struct jr_assembly407 *);
+int jr_assembly407_thermal_state(const struct jr_assembly407 *);
+int jr_assembly407_thermal_fault(const struct jr_assembly407 *);
 #endif

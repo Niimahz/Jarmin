@@ -464,6 +464,40 @@ static void button_long_press(void *ctx)
     end_carplay_session(ctx);
 }
 
+static int platform_thermal_read(void *ctx, int32_t *millic)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->thermal_read) return 0;
+    return a->ops->thermal_read(a->ops->ctx, millic) ? 1 : 0;
+}
+
+static uint32_t platform_thermal_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->thermal_time_ms) return 0;
+    return a->ops->thermal_time_ms(a->ops->ctx);
+}
+
+static void platform_thermal_shutdown(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->thermal_shutdown) return;
+    a->ops->thermal_shutdown(a->ops->ctx);
+}
+
+/* Critical thermal action: fade and mute the audio output, end the CarPlay
+ * session through the production path and restore display, rear camera and
+ * factory Bluetooth through oem407; the thermal module then emits the
+ * safe-shutdown signal. */
+static int thermal_critical(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return 0;
+    jr_media407_mute_output(&a->media);
+    end_carplay_session(a);
+    return 1;
+}
+
 static int platform_button_read(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -797,6 +831,34 @@ static int prepare_backup(struct jr_assembly407 *a,
     return 1;
 }
 
+static int thermal_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops->thermal_read || ops->thermal_time_ms ||
+        ops->thermal_shutdown || ops->thermal_warning_mc ||
+        ops->thermal_critical_mc || ops->thermal_hysteresis_mc ||
+        ops->thermal_confirm_samples || ops->thermal_interval_ms;
+}
+
+static int prepare_thermal(struct jr_assembly407 *a,
+                           const struct jr_assembly407_ops *ops)
+{
+    if (!thermal_configured(ops)) return 1;
+    struct jr_thermal407_ops *o = &a->thermal_ops;
+    o->ctx = a;
+    o->read_temperature = platform_thermal_read;
+    o->read_time_ms = platform_thermal_time_ms;
+    o->on_critical = thermal_critical;
+    o->safe_shutdown = platform_thermal_shutdown;
+    o->warning_millic = ops->thermal_warning_mc;
+    o->critical_millic = ops->thermal_critical_mc;
+    o->hysteresis_millic = ops->thermal_hysteresis_mc;
+    o->confirm_samples = ops->thermal_confirm_samples;
+    o->sample_interval_ms = ops->thermal_interval_ms;
+    if (jr_thermal407_init(&a->thermal, o) != JR_THERMAL407_OK) return 0;
+    a->thermal_enabled = 1;
+    return 1;
+}
+
 static int prepare_bridge(struct jr_assembly407 *a,
                           const struct jr_assembly407_ops *ops)
 {
@@ -873,6 +935,8 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
                     "assembly-calibration");
     if (!prepare_backup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
+    if (!prepare_thermal(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_THERMAL, "assembly-thermal");
     if (!prepare_bridge(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
     if (!prepare_button(a, ops))
@@ -1055,4 +1119,24 @@ int jr_assembly407_backup_result(const struct jr_assembly407 *a)
 const char *jr_assembly407_backup_message(const struct jr_assembly407 *a)
 {
     return jr_backup407_result_name(jr_assembly407_backup_result(a));
+}
+
+int jr_assembly407_thermal_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return JR_THERMAL407_ERR_INPUT;
+    if (!a->thermal_enabled) return 0;
+    return jr_thermal407_update(&a->thermal);
+}
+
+int jr_assembly407_thermal_state(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->thermal_enabled)
+        return JR_THERMAL407_NORMAL;
+    return jr_thermal407_state(&a->thermal);
+}
+
+int jr_assembly407_thermal_fault(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->thermal_enabled) return 0;
+    return jr_thermal407_fault(&a->thermal);
 }
