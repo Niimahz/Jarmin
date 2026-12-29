@@ -2213,6 +2213,8 @@ static void test_display_idle_sleep(void)
     f.display_now = 0;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(a.display.idle_enabled && a.calibration_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 1000, 0, 2000,
+                                             0, 0, 0) == 1);
     assert(jr_assembly407_display_idle_update(&a) == 1);
 
     const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
