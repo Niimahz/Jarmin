@@ -129,22 +129,28 @@ def decode_one(code, addr, arch, mode):
 
 
 def thumb_check(image, addr, image511):
-    offset = addr - GARMIN_BASE
+    target = addr & ~1
+    offset = target - GARMIN_BASE
     if offset < 0 or offset + 16 > len(image):
         return {'in_image': False}
     code = image[offset:offset + 16]
     result = {
         'in_image': True,
-        'bytes': code[:4].hex(),
+        'entry_thumb_bit': bool(addr & 1),
+        'bytes': code[:8].hex(),
     }
     try:
-        from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
-        result['thumb'] = decode_one(code[:4], addr, CS_ARCH_ARM,
-                                     CS_MODE_THUMB)
-        result['arm'] = decode_one(code[:4], addr, CS_ARCH_ARM, CS_MODE_ARM)
+        from capstone import CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
+        if addr & 1:
+            result['insn'] = decode_one(code[:8], target, CS_ARCH_ARM,
+                                        CS_MODE_THUMB)
+            result['mode'] = 'thumb'
+        else:
+            result['insn'] = decode_one(code[:8], target, CS_ARCH_ARM,
+                                        CS_MODE_ARM)
+            result['mode'] = 'arm'
     except ImportError:
-        result['thumb'] = 'capstone unavailable'
-        result['arm'] = 'capstone unavailable'
+        result['insn'] = 'capstone unavailable'
     result['in_511_image'] = (0 <= offset + 16 <= len(image511))
     if result['in_511_image']:
         result['same_bytes_511'] = image511[offset:offset + 16] == code
@@ -327,11 +333,11 @@ def main(argv):
         inp['garmin511_magic_0ed1a247_count']))
     for row in functions:
         g = row['garmin407']
-        print('FUNC %s in_image=%s in511=%s same511=%s snippet511=%s lit407=%d lit511=%d bytes=%s thumb=%r arm=%r role=%r' % (
+        print('FUNC %s in_image=%s in511=%s same511=%s snippet511=%s lit407=%d lit511=%d mode=%s bytes=%s insn=%r role=%r' % (
             row['address'], g.get('in_image'), g.get('in_511_image'),
             g.get('same_bytes_511'), g.get('snippet_in_511'),
             row['literal_count_407'], row['literal_count_511'],
-            g.get('bytes', ''), g.get('thumb', ''), g.get('arm', ''),
+            g.get('mode', ''), g.get('bytes', ''), g.get('insn', ''),
             row['role']))
     for row in data:
         print('DATA %s in_image=%s lit407=%d lit511=%d role=%r' % (
