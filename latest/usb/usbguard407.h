@@ -53,6 +53,9 @@ struct jr_usbguard407_ops {
     int (*oem_restore)(void *);
     uint32_t stall_ms, retry_ms;
     unsigned error_limit, max_resets;
+    /* Optional timed auto-restart after FAILED. Both zero disables it. */
+    uint32_t restart_ms;
+    unsigned max_restarts;
 };
 
 struct jr_usbguard407 {
@@ -71,6 +74,9 @@ struct jr_usbguard407 {
     unsigned resets, reset_failures, board_resets, board_failures;
     unsigned sessions_closed, sessions_opened, open_failures;
     unsigned oem_keeps, oem_restores;
+    int auto_restart_armed, auto_restart_exhausted;
+    uint32_t auto_restart_at_ms;
+    unsigned auto_restart_cycles, auto_restarts;
 };
 
 int jr_usbguard407_init(struct jr_usbguard407 *,

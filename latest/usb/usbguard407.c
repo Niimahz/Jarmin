@@ -20,6 +20,9 @@ static int valid_ops(const struct jr_usbguard407_ops *ops)
     if (!ops->stall_ms || !ops->retry_ms || !ops->error_limit ||
         ops->error_limit > 32 || !ops->max_resets || ops->max_resets > 32)
         return 0;
+    if ((ops->restart_ms || ops->max_restarts) &&
+        (!ops->restart_ms || !ops->max_restarts ||
+         ops->max_restarts > 32)) return 0;
     return 1;
 }
 
@@ -238,10 +241,38 @@ static void start_detach(struct jr_usbguard407 *g, uint32_t now)
     g->state = JR_USBGUARD407_DETACHED;
 }
 
+static void clear_auto_restart_cycle(struct jr_usbguard407 *g)
+{
+    g->auto_restart_armed = 0;
+    g->auto_restart_exhausted = 0;
+    g->auto_restart_at_ms = 0;
+    g->auto_restart_cycles = 0;
+}
+
+static void enter_failed(struct jr_usbguard407 *g, uint32_t now)
+{
+    g->state = JR_USBGUARD407_FAILED;
+    if (!g->ops->restart_ms || !g->ops->max_restarts) {
+        g->auto_restart_armed = 0;
+        g->auto_restart_at_ms = 0;
+        g->auto_restart_exhausted = 0;
+        return;
+    }
+    if (g->auto_restart_cycles >= g->ops->max_restarts) {
+        g->auto_restart_armed = 0;
+        g->auto_restart_at_ms = 0;
+        g->auto_restart_exhausted = 1;
+        return;
+    }
+    g->auto_restart_armed = 1;
+    g->auto_restart_exhausted = 0;
+    g->auto_restart_at_ms = now + g->ops->restart_ms;
+}
+
 static int attempt_failed(struct jr_usbguard407 *g, uint32_t now)
 {
     if (g->recovery_attempts >= g->ops->max_resets) {
-        g->state = JR_USBGUARD407_FAILED;
+        enter_failed(g, now);
         return 0;
     }
     g->state = JR_USBGUARD407_RETRY_WAIT;
@@ -253,7 +284,7 @@ static int start_attempt(struct jr_usbguard407 *g, uint32_t now)
 {
     const struct jr_usbguard407_ops *o = g->ops;
     if (g->recovery_attempts >= o->max_resets) {
-        g->state = JR_USBGUARD407_FAILED;
+        enter_failed(g, now);
         return 0;
     }
     g->recovery_attempts++;
@@ -281,6 +312,7 @@ static int poll_ready(struct jr_usbguard407 *g, uint32_t now)
         if (o->session_open(o->ctx)) {
             g->sessions_opened++;
             g->consecutive_errors = 0;
+            clear_auto_restart_cycle(g);
             g->state = JR_USBGUARD407_HEALTHY;
             g->stabilizing = 1;
             g->recovered_ms = now;
@@ -315,8 +347,8 @@ int jr_usbguard407_update(struct jr_usbguard407 *g)
     if (g->state == JR_USBGUARD407_DETACHED) {
         if ((uint32_t)(now - g->detach_started_ms) >=
             detach_timeout_ms(o)) {
-            g->state = JR_USBGUARD407_FAILED;
             g->detach_failures++;
+            enter_failed(g, now);
             return 0;
         }
         if (o->session_ready(o->ctx) != 1) return 0;
@@ -329,6 +361,7 @@ int jr_usbguard407_update(struct jr_usbguard407 *g)
             g->recovery_attempts = 0;
             g->stabilizing = 0;
             g->consecutive_errors = 0;
+            clear_auto_restart_cycle(g);
             g->state = JR_USBGUARD407_HEALTHY;
             return 1;
         }
@@ -336,8 +369,8 @@ int jr_usbguard407_update(struct jr_usbguard407 *g)
         g->detach_attempts++;
         g->retry_at_ms = now;
         if (g->detach_attempts >= o->max_resets) {
-            g->state = JR_USBGUARD407_FAILED;
             g->detach_failures++;
+            enter_failed(g, now);
         }
         return 0;
     }
@@ -352,10 +385,28 @@ int jr_usbguard407_update(struct jr_usbguard407 *g)
     }
     if (g->state == JR_USBGUARD407_WAIT_READY)
         return poll_ready(g, now);
+    if (g->state == JR_USBGUARD407_FAILED) {
+        if (g->auto_restart_armed && o->restart_ms && o->max_restarts &&
+            (int32_t)(now - g->auto_restart_at_ms) >= 0) {
+            if (g->auto_restart_cycles >= o->max_restarts) {
+                g->auto_restart_armed = 0;
+                g->auto_restart_at_ms = 0;
+                g->auto_restart_exhausted = 1;
+                return 0;
+            }
+            unsigned cycles = g->auto_restart_cycles + 1;
+            unsigned total = g->auto_restarts + 1;
+            if (jr_usbguard407_restart(g)) {
+                g->auto_restart_cycles = cycles;
+                g->auto_restarts = total;
+            }
+        }
+        return 0;
+    }
     return 0;
 }
 
-int jr_usbguard407_restart(struct jr_usbguard407 *g)
+static int restart_prepare(struct jr_usbguard407 *g)
 {
     if (!g || !g->active || !g->ops) return 0;
     if (g->state != JR_USBGUARD407_FAILED) return 0;
@@ -390,6 +441,14 @@ int jr_usbguard407_restart(struct jr_usbguard407 *g)
     g->open_failures = 0;
     g->oem_keeps = 0;
     g->oem_restores = 0;
+    return 1;
+}
+
+int jr_usbguard407_restart(struct jr_usbguard407 *g)
+{
+    if (!restart_prepare(g)) return 0;
+    clear_auto_restart_cycle(g);
+    g->auto_restarts = 0;
     g->state = JR_USBGUARD407_FAULT;
     return 1;
 }
