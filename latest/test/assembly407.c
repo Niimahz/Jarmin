@@ -55,6 +55,7 @@ struct fake {
     unsigned order_count;
     int tokens;
     int button_raw, button_read_calls, button_error;
+    int volume_mask, volume_read_calls, volume_read_error;
     uint8_t settings_data[64];
     size_t settings_length;
     int settings_present, settings_read_fail, settings_write_fail;
@@ -491,6 +492,14 @@ static int button_read(void *ctx)
     f.button_read_calls++;
     if (f.button_error) return -1;
     return f.button_raw;
+}
+
+static int volume_keys_read(void *ctx)
+{
+    assert(ctx == &f);
+    f.volume_read_calls++;
+    if (f.volume_read_error) return -1;
+    return f.volume_mask;
 }
 
 static int settings_read(void *ctx, uint8_t *buf, size_t cap, size_t *length)
@@ -1185,6 +1194,23 @@ static void test_prep_errors(void)
     bad = ops;
     bad.ambient_read = ambient_read;
     expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+    reset_env();
+    bad = ops;
+    bad.volume_keys_read = volume_keys_read;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_VOLKEY, "assembly-volkey");
+    reset_env();
+    bad = ops;
+    bad.settings_read = settings_read;
+    bad.settings_write = settings_write;
+    bad.volume_keys_read = volume_keys_read;
+    bad.volume_debounce_ms = 30;
+    bad.volume_step = 200;
+    bad.volume_min_gain = 100;
+    bad.volume_max_gain = 900;
+    /* Settings are required but asynchronous push happens below. */
+    assert(jr_assembly407_cold_start(&a, &bad, &client, &front,
+                                     &(struct jr_boot407_status){0}) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
 }
 
 static void test_boot_failure_and_retry(void)
@@ -2658,6 +2684,116 @@ static void test_ambient_backlight(void)
     assert(jr_assembly407_set_ambient_range(NULL, 100, 400) == 0);
 }
 
+static void test_volume_keys_persistence(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.volume_keys_read = volume_keys_read;
+    ops.volume_debounce_ms = 30;
+    ops.volume_step = 200;
+    ops.volume_min_gain = 100;
+    ops.volume_max_gain = 900;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.volkeys_enabled && a.settings_enabled);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 800 && d->output_muted == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(!f.pcm_muted && f.pcm_gain == 800);
+
+    assert(jr_assembly407_volume_keys_update(&a, 100) == 1);
+    f.volume_mask = JR_VOLKEY407_UP;
+    assert(jr_assembly407_volume_keys_update(&a, 110) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 139) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 140) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 200) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 300) == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 900 && d->output_muted == 0);
+    assert(f.settings_write_calls == 1 && a.volkeys.applied == 1 &&
+           a.media.initial_gain == 900 && f.pcm_gain == 900);
+    f.volume_mask = 0;
+    assert(jr_assembly407_volume_keys_update(&a, 310) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 339) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 340) == 1);
+
+    f.volume_mask = JR_VOLKEY407_UP;
+    assert(jr_assembly407_volume_keys_update(&a, 400) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 429) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 430) == 1);
+    assert(f.settings_write_calls == 1 && a.volkeys.clamped == 1);
+    f.volume_mask = 0;
+    assert(jr_assembly407_volume_keys_update(&a, 440) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 469) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 470) == 1);
+
+    f.volume_mask = JR_VOLKEY407_DOWN;
+    assert(jr_assembly407_volume_keys_update(&a, 500) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 529) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 530) == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 700 && f.settings_write_calls == 2 &&
+           a.media.initial_gain == 700 && f.pcm_gain == 700);
+    f.volume_mask = 0;
+    assert(jr_assembly407_volume_keys_update(&a, 540) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 569) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 570) == 1);
+
+    f.volume_mask = JR_VOLKEY407_MUTE;
+    assert(jr_assembly407_volume_keys_update(&a, 600) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 629) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 630) == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 1 && f.settings_write_calls == 3 &&
+           a.media.output_configured_muted && f.pcm_muted == 1 &&
+           f.pcm_gain == 700);
+    f.volume_mask = 0;
+    assert(jr_assembly407_volume_keys_update(&a, 640) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 669) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 670) == 1);
+
+    f.volume_read_error = 1;
+    assert(jr_assembly407_volume_keys_update(&a, 680) == -1);
+    assert(a.volkeys.errors == 1 && f.settings_write_calls == 3);
+    f.volume_read_error = 0;
+
+    assert(jr_assembly407_shutdown(&a) == 0);
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.settings.loaded_valid);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 700 && d->output_muted == 1);
+    assert(a.media.initial_gain == 700 &&
+           a.media.output_configured_muted);
+    base = jr_assembly407_bridge(&a);
+    v2 = (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(f.pcm_muted == 1 && f.pcm_gain == 700);
+    f.volume_mask = JR_VOLKEY407_DOWN;
+    assert(jr_assembly407_volume_keys_update(&a, 5000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5029) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5030) == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 500 && d->output_muted == 1 &&
+           a.media.initial_gain == 500);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_volume_keys_update(NULL, 0) == -1);
+    assert(jr_assembly407_volume_keys_update(&a, 0) == -1);
+
+    reset_env();
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.volkeys_enabled);
+    assert(jr_assembly407_volume_keys_update(&a, 0) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -2678,6 +2814,7 @@ int main(void)
     test_display_idle_sleep();
     test_audio_route_handoff();
     test_ambient_backlight();
+    test_volume_keys_persistence();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

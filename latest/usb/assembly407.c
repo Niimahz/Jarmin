@@ -617,6 +617,33 @@ static int platform_button_read(void *ctx)
     return pressed;
 }
 
+static int platform_volume_keys_read(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->volume_keys_read) return -1;
+    return a->ops->volume_keys_read(a->ops->ctx);
+}
+
+static int volkey_get_output(void *ctx, unsigned *gain, int *muted)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->settings_enabled || !gain || !muted)
+        return 0;
+    const struct jr_settings407_data *data =
+        jr_settings407_data(&a->settings);
+    if (!data) return 0;
+    *gain = data->output_gain;
+    *muted = data->output_muted;
+    return 1;
+}
+
+static int volkey_apply_output(void *ctx, unsigned gain, int muted)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active) return 0;
+    return jr_assembly407_set_audio_output(a, gain, muted);
+}
+
 /* Bridge407 provider callbacks. */
 static int bridge_open_phone(void *ctx, unsigned address, int config,
                              struct rhb_phone *phone,
@@ -904,6 +931,31 @@ static int prepare_settings(struct jr_assembly407 *a,
     return 1;
 }
 
+static int volkeys_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops->volume_keys_read || ops->volume_debounce_ms ||
+        ops->volume_step || ops->volume_min_gain || ops->volume_max_gain;
+}
+
+static int prepare_volkeys(struct jr_assembly407 *a,
+                           const struct jr_assembly407_ops *ops)
+{
+    if (!volkeys_configured(ops)) return 1;
+    if (!ops->volume_keys_read || !a->settings_enabled) return 0;
+    struct jr_volkey407_ops *o = &a->volkeys_ops;
+    o->ctx = a;
+    o->read_keys = platform_volume_keys_read;
+    o->get_output = volkey_get_output;
+    o->apply_output = volkey_apply_output;
+    o->debounce_ms = ops->volume_debounce_ms;
+    o->step = ops->volume_step;
+    o->min_gain = ops->volume_min_gain;
+    o->max_gain = ops->volume_max_gain;
+    if (jr_volkey407_init(&a->volkeys, o) != 0) return 0;
+    a->volkeys_enabled = 1;
+    return 1;
+}
+
 static int screen_configured(const struct jr_assembly407_ops *ops)
 {
     return ops->screen_clear || ops->screen_fill || ops->screen_line ||
@@ -1098,6 +1150,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_settings(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_SETTINGS,
                     "assembly-settings");
+    if (!prepare_volkeys(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_VOLKEY,
+                    "assembly-volkey");
     if (!prepare_calibration(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_CALIBRATION,
                     "assembly-calibration");
@@ -1367,4 +1422,12 @@ int jr_assembly407_set_ambient_range(struct jr_assembly407 *a, unsigned min,
 {
     if (!a || !a->active) return 0;
     return jr_display407_set_ambient_range(&a->display, min, max);
+}
+
+int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
+                                      uint32_t now_ms)
+{
+    if (!a || !a->active) return -1;
+    if (!a->volkeys_enabled) return 0;
+    return jr_volkey407_update(&a->volkeys, now_ms);
 }

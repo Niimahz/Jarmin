@@ -15,6 +15,7 @@
 #include "backup407.h"
 #include "thermal407.h"
 #include "usbguard407.h"
+#include "volkey407.h"
 
 /* Production assembly of the receiver modules. The platform supplies the
  * physical phone stream, display/video/touch, PCM/microphone, network,
@@ -36,7 +37,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_CALIBRATION = -20,
     JR_ASSEMBLY407_ERR_BACKUP = -21,
     JR_ASSEMBLY407_ERR_THERMAL = -22,
-    JR_ASSEMBLY407_ERR_USBGUARD = -23
+    JR_ASSEMBLY407_ERR_USBGUARD = -23,
+    JR_ASSEMBLY407_ERR_VOLKEY = -24
 };
 
 struct jr_assembly407_ops {
@@ -104,6 +106,10 @@ struct jr_assembly407_ops {
     /* Optional physical OEM/rear-camera key input. */
     int (*button_read)(void *);
     uint32_t button_debounce_ms, button_long_ms;
+    /* Optional physical volume/mute keys. */
+    int (*volume_keys_read)(void *);
+    uint32_t volume_debounce_ms;
+    unsigned volume_step, volume_min_gain, volume_max_gain;
     /* Optional persistent device settings storage callbacks. */
     int (*settings_read)(void *, uint8_t *, size_t cap, size_t *length);
     int (*settings_write)(void *, const uint8_t *, size_t length);
@@ -148,7 +154,7 @@ struct jr_assembly407_ops {
 struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
-    int backup_enabled, thermal_enabled, usbguard_enabled;
+    int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
     unsigned usb_phone_address, usb_phone_config;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
@@ -162,6 +168,7 @@ struct jr_assembly407 {
     struct jr_backup407 backup;
     struct jr_thermal407 thermal;
     struct jr_usbguard407 usbguard;
+    struct jr_volkey407 volkeys;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -173,6 +180,7 @@ struct jr_assembly407 {
     struct jr_backup407_ops backup_ops;
     struct jr_thermal407_ops thermal_ops;
     struct jr_usbguard407_ops usbguard_ops;
+    struct jr_volkey407_ops volkeys_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -226,4 +234,6 @@ int jr_assembly407_display_idle_update(struct jr_assembly407 *);
 int jr_assembly407_display_idle_state(const struct jr_assembly407 *);
 int jr_assembly407_set_ambient_range(struct jr_assembly407 *, unsigned min,
                                      unsigned max);
+int jr_assembly407_volume_keys_update(struct jr_assembly407 *,
+                                      uint32_t now_ms);
 #endif
