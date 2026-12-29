@@ -18,7 +18,7 @@ struct fake {
     int route_ok, route_fail, route_generation;
     int pulled, pull_up_fail, drain_fail, host_restore_fail;
     int ep0_calls, pull_up_calls, drain_calls, host_restore_calls;
-    unsigned order[64], order_count;
+    unsigned order[512], order_count;
     struct rhb_bridge_v1 bridge;
     struct jr_r8_board_hw hw;
     struct jr_r8_board_device board;
