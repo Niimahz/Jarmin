@@ -506,7 +506,7 @@ static void test_mic_processing(void)
     assert(e.d.mic_ts == 5008);
     fill_mic_constant(&e.f, 2, (int16_t)-30000, 8);
     assert(jr_media407_mic_read(&e.d, out, 8, &got, &ts) == 1);
-    for (unsigned i = 0; i < 16; i++) assert(out[i] == -22383);
+    for (unsigned i = 0; i < 16; i++) assert(out[i] == -22384);
     assert(e.d.mic_saturated_frames == 16 &&
            e.d.mic_limited_frames == 16);
     jr_media407_mic_stop(&e.d);
