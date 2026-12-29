@@ -860,6 +860,105 @@ static void test_ambient_backlight(void)
     assert(jr_display407_init(&v.d, &v.ops) < 0);
 }
 
+static void test_video_stall_recovery(void)
+{
+    struct env v;
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.video_stall_ms = 100;
+    assert(jr_display407_init(&v.d, &v.ops) < 0);
+    v.ops.video_recovery_limit = 33;
+    assert(jr_display407_init(&v.d, &v.ops) < 0);
+    v.ops.video_recovery_limit = 0;
+    assert(jr_display407_init(&v.d, &v.ops) < 0);
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.video_recovery_limit = 2;
+    assert(jr_display407_init(&v.d, &v.ops) < 0);
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.video_stall_ms = 100;
+    v.ops.video_recovery_limit = 2;
+    assert(jr_display407_init(&v.d, &v.ops) == 0);
+    assert(!v.d.video_stall_enabled);
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(jr_display407_video_config(&v.d, 320, 240, 30, NULL, 0) == 1);
+    assert(jr_display407_video_stall_update(&v.d) == 0);
+    assert(v.f.reset_calls == 0 && v.f.flush_calls == 0);
+
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.time_ms = cb_time;
+    v.ops.video_stall_ms = 100;
+    v.ops.video_recovery_limit = 2;
+    v.f.now = 1000;
+    assert(jr_display407_init(&v.d, &v.ops) == 0);
+    assert(v.d.video_stall_enabled);
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(jr_display407_video_config(&v.d, 320, 240, 30, NULL, 0) == 1);
+    assert(v.d.video_stall_watch && !v.d.video_stalled &&
+           v.d.video_last_ms == 1000);
+    assert(jr_display407_video_stall_update(&v.d) == 0);
+    assert(v.f.reset_calls == 0 && v.f.flush_calls == 0);
+    v.f.now = 1099;
+    assert(jr_display407_video_stall_update(&v.d) == 0);
+    assert(v.f.reset_calls == 0 && v.f.flush_calls == 0);
+
+    v.f.now = 1100;
+    assert(jr_display407_video_stall_update(&v.d) == 1);
+    assert(v.f.reset_calls == 1 && v.f.flush_calls == 1);
+    assert(v.d.video_stalled && v.d.video_stall_attempts == 1 &&
+           v.d.video_stalls == 1 && v.d.display_owned &&
+           v.d.width == 320 && v.d.height == 240);
+    assert(jr_display407_video_stall_update(&v.d) == 0);
+    v.f.now = 1200;
+    assert(jr_display407_video_stall_update(&v.d) == 1);
+    assert(v.f.reset_calls == 2 && v.f.flush_calls == 2 &&
+           v.d.video_stall_attempts == 2);
+    v.f.now = 2000;
+    assert(jr_display407_video_stall_update(&v.d) == 0);
+    assert(v.f.reset_calls == 2 && v.f.flush_calls == 2 &&
+           v.d.video_stall_attempts == 2);
+
+    uint8_t frame[16];
+    size_t fn = put_nal(frame, 0, idr, sizeof idr);
+    v.f.now = 2100;
+    assert(jr_display407_video_frame(&v.d, frame, fn) == 1);
+    assert(v.f.present_calls == 1 && !v.d.video_stalled &&
+           v.d.video_stall_attempts == 0 && v.d.video_recoveries == 1 &&
+           v.d.video_last_ms == 2100);
+
+    v.f.now = 2200;
+    assert(jr_display407_video_stall_update(&v.d) == 1);
+    assert(v.f.reset_calls == 3 && v.f.flush_calls == 3 &&
+           v.d.video_stalls == 2 && v.d.video_stall_attempts == 1);
+    v.f.now = 2250;
+    assert(jr_display407_video_config(&v.d, 320, 240, 30, NULL, 0) == 1);
+    assert(!v.d.video_stalled && v.d.video_stall_attempts == 0 &&
+           v.d.video_last_ms == 2250);
+    v.f.now = 2349;
+    assert(jr_display407_video_stall_update(&v.d) == 0);
+    assert(v.f.reset_calls == 3 && v.f.flush_calls == 3);
+    v.f.now = 2350;
+    assert(jr_display407_video_stall_update(&v.d) == 1);
+    assert(v.f.reset_calls == 4 && v.f.flush_calls == 4 &&
+           v.d.video_stalls == 3 && v.d.video_stall_attempts == 1);
+
+    int resets = v.f.reset_calls;
+    jr_display407_display_restore(&v.d);
+    assert(!v.d.display_owned && !v.d.video_stalled &&
+           v.d.video_stall_attempts == 0 && !v.d.video_stall_watch &&
+           v.d.video_last_ms == 0);
+    int flushes = v.f.flush_calls;
+    v.f.now = 5000;
+    assert(jr_display407_video_stall_update(&v.d) == 0);
+    assert(v.f.reset_calls == resets && v.f.flush_calls == flushes);
+
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(jr_display407_video_config(&v.d, 320, 240, 30, NULL, 0) == 1);
+    v.f.now = 5100;
+    assert(jr_display407_video_stall_update(&v.d) == 1);
+    assert(v.f.reset_calls == resets + 1 &&
+           v.d.video_stalls == 4 && v.d.video_stall_attempts == 1);
+    assert(jr_display407_video_stall_update(NULL) == -1);
+}
+
 int main(void)
 {
     test_init();
@@ -873,6 +972,7 @@ int main(void)
     test_calibration_update();
     test_idle_sleep_wake_restore();
     test_ambient_backlight();
+    test_video_stall_recovery();
     puts("PASS display407: Annex-B video presentation and calibrated touch events");
     return 0;
 }

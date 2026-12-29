@@ -2719,6 +2719,88 @@ static void test_display_idle_sleep(void)
            JR_DISPLAY407_IDLE_AWAKE);
 }
 
+static void test_video_stall_recovery(void)
+{
+    reset_env();
+    ops.display_time_ms = display_time_ms;
+    ops.video_stall_ms = 100;
+    ops.video_recovery_limit = 2;
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.display.video_stall_enabled);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(base->video_config(base->ctx, 640, 480, 30, NULL, 0) == 1);
+    assert(jr_assembly407_video_stall_update(&a) == 0);
+    f.display_now = 1099;
+    assert(jr_assembly407_video_stall_update(&a) == 0);
+    int resets = f.video_reset_calls;
+    int flushes = f.video_flush_calls;
+    f.display_now = 1100;
+    assert(jr_assembly407_video_stall_update(&a) == 1);
+    assert(f.video_reset_calls == resets + 1 &&
+           f.video_flush_calls == flushes + 1);
+    assert(a.display.video_stalled &&
+           a.display.video_stall_attempts == 1 &&
+           a.display.video_stalls == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY &&
+           a.bridge.display_owned && a.display.display_owned);
+    const uint8_t frame_nal[6] = {0, 0, 0, 1, 0x65, 0x88};
+    f.display_now = 1150;
+    assert(base->video_frame(base->ctx, frame_nal, sizeof frame_nal) == 1);
+    assert(f.decode_calls == 1 && f.present_calls == 1 &&
+           jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    assert(!a.display.video_stalled &&
+           a.display.video_stall_attempts == 0 &&
+           a.display.video_recoveries == 1);
+
+    f.display_now = 1249;
+    assert(jr_assembly407_video_stall_update(&a) == 0);
+    f.display_now = 1250;
+    assert(jr_assembly407_video_stall_update(&a) == 1);
+    assert(a.display.video_stalls == 2 &&
+           a.display.video_stall_attempts == 1);
+    f.display_now = 1350;
+    assert(jr_assembly407_video_stall_update(&a) == 1);
+    assert(a.display.video_stall_attempts == 2);
+    resets = f.video_reset_calls;
+    flushes = f.video_flush_calls;
+    f.display_now = 2000;
+    assert(jr_assembly407_video_stall_update(&a) == 0);
+    assert(f.video_reset_calls == resets &&
+           f.video_flush_calls == flushes);
+
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!a.display.display_owned && !a.display.video_stalled &&
+           a.display.video_stall_attempts == 0 &&
+           !a.display.video_stall_watch);
+    resets = f.video_reset_calls;
+    flushes = f.video_flush_calls;
+    f.display_now = 5000;
+    assert(jr_assembly407_video_stall_update(&a) == 0);
+    assert(f.video_reset_calls == resets &&
+           f.video_flush_calls == flushes);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_video_stall_update(NULL) == -1);
+
+    reset_env();
+    ops.video_stall_ms = 100;
+    ops.video_recovery_limit = 2;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.display.video_stall_enabled);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(base->video_config(base->ctx, 640, 480, 30, NULL, 0) == 1);
+    f.display_now = 99999;
+    assert(jr_assembly407_video_stall_update(&a) == 0);
+    assert(f.video_reset_calls == 0 && f.video_flush_calls == 0);
+    assert(base->video_frame(base->ctx, frame_nal, sizeof frame_nal) == 1);
+    assert(f.decode_calls == 1 && f.present_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void test_audio_route_handoff(void)
 {
     reset_env();
@@ -3128,6 +3210,7 @@ int main(void)
     test_mic_settings_persistence();
     test_output_settings_persistence();
     test_display_idle_sleep();
+    test_video_stall_recovery();
     test_audio_route_handoff();
     test_oem_audio_retry();
     test_ambient_backlight();

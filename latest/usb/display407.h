@@ -49,6 +49,10 @@ struct jr_display407_ops {
      * range in per-mille. */
     int (*ambient_read)(void *, unsigned *level);
     unsigned ambient_min, ambient_max;
+    /* Optional video frame stall watchdog. Requires time_ms and a positive
+     * video_stall_ms/video_recovery_limit pair; without time_ms it stays off. */
+    uint32_t video_stall_ms;
+    unsigned video_recovery_limit;
 };
 
 struct jr_display407 {
@@ -76,6 +80,10 @@ struct jr_display407 {
     int ambient_enabled;
     unsigned ambient_min, ambient_max;
     unsigned ambient_reads, ambient_errors;
+    int video_stall_enabled, video_stall_watch, video_stalled;
+    uint32_t video_last_ms, video_stall_ms;
+    unsigned video_recovery_limit, video_stall_attempts;
+    unsigned video_stalls, video_recovery_attempts, video_recoveries;
 };
 
 int jr_display407_init(struct jr_display407 *,
@@ -99,4 +107,8 @@ int jr_display407_idle_inhibit(struct jr_display407 *, int inhibit);
 int jr_display407_idle_wake(struct jr_display407 *);
 int jr_display407_set_ambient_range(struct jr_display407 *, unsigned min,
                                     unsigned max);
+/* Check the CarPlay video stream for a missing-frame stall and run bounded
+ * video reset/flush recovery attempts. Returns 1 when a recovery was run,
+ * 0 when waiting/disabled/healthy or after the attempt cap, -1 if inactive. */
+int jr_display407_video_stall_update(struct jr_display407 *);
 #endif

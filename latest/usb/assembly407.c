@@ -858,6 +858,8 @@ static int prepare_display(struct jr_assembly407 *a,
     o->ambient_read = ops->ambient_read ? platform_ambient_read : NULL;
     o->ambient_min = ops->ambient_min;
     o->ambient_max = ops->ambient_max;
+    o->video_stall_ms = ops->video_stall_ms;
+    o->video_recovery_limit = ops->video_recovery_limit;
     return jr_display407_init(&a->display, o) == 0;
 }
 
@@ -1455,6 +1457,12 @@ int jr_assembly407_display_idle_state(const struct jr_assembly407 *a)
 {
     if (!a || !a->active) return JR_DISPLAY407_IDLE_AWAKE;
     return jr_display407_idle_state(&a->display);
+}
+
+int jr_assembly407_video_stall_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    return jr_display407_video_stall_update(&a->display);
 }
 
 int jr_assembly407_set_ambient_range(struct jr_assembly407 *a, unsigned min,

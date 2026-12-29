@@ -377,6 +377,11 @@ int jr_display407_init(struct jr_display407 *d,
             ops->ambient_max > 1000 ||
             ops->ambient_min > ops->ambient_max) return -1;
     }
+    int stall_requested = ops->video_stall_ms || ops->video_recovery_limit;
+    if (stall_requested) {
+        if (!ops->video_stall_ms || !ops->video_recovery_limit ||
+            ops->video_recovery_limit > 32) return -1;
+    }
     clear_bytes(d, sizeof *d);
     d->ops = ops;
     d->touch_x_min = ops->touch_x_min;
@@ -394,6 +399,10 @@ int jr_display407_init(struct jr_display407 *d,
     d->ambient_enabled = ambient_requested ? 1 : 0;
     d->ambient_min = ops->ambient_min;
     d->ambient_max = ops->ambient_max;
+    d->video_stall_ms = ops->video_stall_ms;
+    d->video_recovery_limit = ops->video_recovery_limit;
+    d->video_stall_enabled =
+        (stall_requested && ops->time_ms) ? 1 : 0;
     d->active = 1;
     return 0;
 }
@@ -413,6 +422,27 @@ int jr_display407_calibrate(struct jr_display407 *d, uint16_t x_min,
     return 1;
 }
 
+static void video_stall_clear(struct jr_display407 *d)
+{
+    d->video_stalled = 0;
+    d->video_stall_attempts = 0;
+}
+
+static void video_stall_stop(struct jr_display407 *d)
+{
+    d->video_stall_watch = 0;
+    video_stall_clear(d);
+    d->video_last_ms = 0;
+}
+
+static void video_stall_mark_frame(struct jr_display407 *d)
+{
+    if (!d->video_stall_enabled || !d->video_stall_watch) return;
+    if (d->video_stalled) d->video_recoveries++;
+    video_stall_clear(d);
+    d->video_last_ms = idle_now(d);
+}
+
 int jr_display407_display_allowed(void *ctx)
 {
     struct jr_display407 *d = ctx;
@@ -422,6 +452,7 @@ int jr_display407_display_allowed(void *ctx)
     d->generation++;
     clear_pending(d);
     clear_touch(d);
+    video_stall_stop(d);
     if (d->idle_enabled) {
         d->idle_state = JR_DISPLAY407_IDLE_AWAKE;
         d->last_activity_ms = idle_now(d);
@@ -438,6 +469,7 @@ void jr_display407_display_restore(void *ctx)
     d->generation++;
     clear_pending(d);
     clear_touch(d);
+    video_stall_stop(d);
     if (d->idle_enabled) {
         d->idle_inhibited = 0;
         d->idle_state = JR_DISPLAY407_IDLE_AWAKE;
@@ -465,6 +497,13 @@ int jr_display407_video_config(void *ctx, int width, int height, int fps,
     if (extra && extra_length &&
         contains_start_code(extra, extra_length) &&
         !parse_stream(d, extra, extra_length, 0)) return 0;
+    if (d->video_stall_enabled) {
+        d->video_stall_watch = 1;
+        video_stall_clear(d);
+        d->video_last_ms = idle_now(d);
+    } else {
+        video_stall_stop(d);
+    }
     return 1;
 }
 
@@ -474,7 +513,9 @@ int jr_display407_video_frame(void *ctx, const uint8_t *data, size_t length)
     if (!d || !d->active || !d->display_owned || !d->ops ||
         !d->width || !d->height || !data || !length) return 0;
     idle_activity(d);
-    return parse_stream(d, data, length, 1) ? 1 : 0;
+    int ok = parse_stream(d, data, length, 1) ? 1 : 0;
+    if (ok) video_stall_mark_frame(d);
+    return ok;
 }
 
 void jr_display407_video_reset(void *ctx)
@@ -483,6 +524,7 @@ void jr_display407_video_reset(void *ctx)
     if (!d || !d->active) return;
     clear_pending(d);
     clear_touch(d);
+    video_stall_stop(d);
     d->width = d->height = d->fps = 0;
     d->generation++;
     if (d->ops && d->ops->reset) d->ops->reset(d->ops->ctx);
@@ -497,6 +539,31 @@ void jr_display407_video_flush(void *ctx)
     d->generation++;
     d->flush_count++;
     if (d->ops && d->ops->flush) d->ops->flush(d->ops->ctx);
+}
+
+int jr_display407_video_stall_update(struct jr_display407 *d)
+{
+    if (!d || !d->active || !d->ops) return -1;
+    if (!d->video_stall_enabled) return 0;
+    if (!d->display_owned || !d->video_stall_watch) return 0;
+    uint32_t now = idle_now(d);
+    if ((uint32_t)(now - d->video_last_ms) < d->video_stall_ms) return 0;
+    if (!d->video_stalled) {
+        d->video_stalled = 1;
+        d->video_stall_attempts = 0;
+        d->video_stalls++;
+    }
+    if (d->video_stall_attempts >= d->video_recovery_limit) return 0;
+    d->video_stall_attempts++;
+    d->video_recovery_attempts++;
+    clear_pending(d);
+    clear_touch(d);
+    d->generation++;
+    if (d->ops->reset) d->ops->reset(d->ops->ctx);
+    if (d->ops->flush) d->ops->flush(d->ops->ctx);
+    d->flush_count++;
+    d->video_last_ms = now;
+    return 1;
 }
 
 int jr_display407_poll(void *ctx, struct rhb_event *events, unsigned count)
