@@ -296,9 +296,51 @@ def main(argv):
         'lab_fixture_addresses': fixtures,
         'integrated_provider': elf_summary(provider_path),
     }
-    print('COMPAT_JSON_BEGIN')
-    print(json.dumps(result, indent=1, sort_keys=True))
-    print('COMPAT_JSON_END')
+    print('COMPAT_REPORT_BEGIN')
+    inp = result['inputs']
+    print('INPUT stock_iso=%s' % inp['stock_iso_sha256'])
+    for key in ('stock_is', 'firmware_zip'):
+        row = inp[key]
+        print('INPUT %s release=%s cpu0=%s cpu0_ok=%s gcd=%s gcd_ok=%s hw_ver=%s' % (
+            key, row['release'], row['cpu0_sha256'],
+            row['cpu0_hash_matches_reference'],
+            row['garmin_gcd_sha256'],
+            row['garmin_gcd_hash_matches_reference'],
+            tuple(row['hardware_and_version'])))
+    print('INPUT garmin407_image=%s size=%d magic_count=%d' % (
+        inp['garmin407_image_sha256'], inp['garmin407_image_size'],
+        inp['garmin407_magic_0ed1a247_count']))
+    print('INPUT garmin511_image=%s size=%d magic_count=%d' % (
+        inp['garmin511_image_sha256'], inp['garmin511_image_size'],
+        inp['garmin511_magic_0ed1a247_count']))
+    for row in functions:
+        g = row['garmin407']
+        print('FUNC %s in_image=%s thumb=%s lit407=%d lit511=%d bytes=%s insn=%r role=%r' % (
+            row['address'], g.get('in_image'), g.get('thumb'),
+            row['literal_count_407'], row['literal_count_511'],
+            g.get('bytes', ''), g.get('insn', ''), row['role']))
+    for row in data:
+        print('DATA %s in_image=%s lit407=%d lit511=%d role=%r' % (
+            row['address'], row['in_407_image'],
+            row['literal_count_407'], row['literal_count_511'], row['role']))
+    for row in cpu0:
+        print('CPU0 %s be5007=%d le5007=%d be5101=%d le5101=%d role=%r' % (
+            row['address'], row['literal_count_5007_be'],
+            row['literal_count_5007_le'], row['literal_count_5101_be'],
+            row['literal_count_5101_le'], row['role']))
+    for row in fixtures:
+        print('LAB %s lit407=%d lit511=%d' % (
+            row['address'], row['garmin407_literal'],
+            row['garmin511_literal']))
+    prov = result['integrated_provider']
+    print('PROVIDER size=%s sha=%s class=%s endian=%s machine=%s type=%s defined=%s undefined=%s' % (
+        prov.get('size'), prov.get('sha256'), prov.get('class'),
+        prov.get('little_endian'), prov.get('machine'), prov.get('type'),
+        prov.get('defined_count'), prov.get('undefined_count')))
+    print('PROVIDER sections=%s' % (prov.get('sections'),))
+    print('PROVIDER selected=%s' % (','.join(prov.get('selected_defined_symbols', [])),))
+    print('PROVIDER undefined_symbols=%s' % (','.join(prov.get('undefined_symbols', [])),))
+    print('COMPAT_REPORT_END')
     return 0
 
 
