@@ -355,6 +355,45 @@ int jr_usbguard407_update(struct jr_usbguard407 *g)
     return 0;
 }
 
+int jr_usbguard407_restart(struct jr_usbguard407 *g)
+{
+    if (!g || !g->active || !g->ops) return 0;
+    if (g->state != JR_USBGUARD407_FAILED) return 0;
+    fence_links(g);
+    g->stabilizing = 0;
+    g->have_progress = 0;
+    g->consecutive_errors = 0;
+    g->recovery_attempts = 0;
+    g->retry_at_ms = 0;
+    g->wait_started_ms = 0;
+    g->recovered_ms = 0;
+    g->detach_started_ms = 0;
+    g->last_progress_ms = 0;
+    g->detach_attempts = 0;
+    g->detaches = 0;
+    g->reconnects = 0;
+    g->detach_failures = 0;
+    g->links_opened = 0;
+    g->link_faults = 0;
+    g->reads = 0;
+    g->writes = 0;
+    g->counts = 0;
+    g->errors = 0;
+    g->stalls = 0;
+    g->faults = 0;
+    g->resets = 0;
+    g->reset_failures = 0;
+    g->board_resets = 0;
+    g->board_failures = 0;
+    g->sessions_closed = 0;
+    g->sessions_opened = 0;
+    g->open_failures = 0;
+    g->oem_keeps = 0;
+    g->oem_restores = 0;
+    g->state = JR_USBGUARD407_FAULT;
+    return 1;
+}
+
 int jr_usbguard407_state(const struct jr_usbguard407 *g)
 {
     if (!g || !g->active) return JR_USBGUARD407_IDLE;

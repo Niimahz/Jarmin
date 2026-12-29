@@ -83,6 +83,10 @@ int jr_usbguard407_count(struct jr_usbguard407 *, unsigned *count);
 /* Advance recovery/retry/ready and stable-window tracking. Returns 1 while
  * the link is healthy, 0 while recovering/waiting/failed, -1 if inactive. */
 int jr_usbguard407_update(struct jr_usbguard407 *);
+/* Manually restart the guard after it latched in FAILED: fence old streams,
+ * clear counters and attempt state, and run a fresh bounded recovery cycle
+ * that opens a new-generation session once the phone is ready. 1 if accepted. */
+int jr_usbguard407_restart(struct jr_usbguard407 *);
 int jr_usbguard407_state(const struct jr_usbguard407 *);
 int jr_usbguard407_healthy(const struct jr_usbguard407 *);
 unsigned jr_usbguard407_generation(const struct jr_usbguard407 *);

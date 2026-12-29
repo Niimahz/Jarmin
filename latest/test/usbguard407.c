@@ -598,6 +598,169 @@ static void test_reconnect_open_failure_bounded(void)
     assert(f.open_calls == 2);
 }
 
+static void test_restart_from_failed(void)
+{
+    setup(2);
+    bind_initial();
+    unsigned gen0 = jr_usbguard407_generation(&f.guard);
+    unsigned phones = 0;
+    f.count_result = 0;
+    assert(jr_usbguard407_count(&f.guard, &phones) == 0);
+    assert(jr_usbguard407_count(&f.guard, &phones) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAULT);
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.open_result = 0;
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 50;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
+    assert(f.guard.recovery_attempts == 2 && f.guard.open_failures == 2);
+
+    assert(jr_usbguard407_restart(NULL) == 0);
+    assert(jr_usbguard407_restart(&f.guard) == 1);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAULT);
+    assert(jr_usbguard407_restart(&f.guard) == 0);
+    assert(f.guard.errors == 0 && f.guard.faults == 0 &&
+           f.guard.stalls == 0 && f.guard.resets == 0 &&
+           f.guard.reset_failures == 0 && f.guard.board_resets == 0 &&
+           f.guard.board_failures == 0 && f.guard.sessions_closed == 0 &&
+           f.guard.sessions_opened == 0 && f.guard.open_failures == 0 &&
+           f.guard.detaches == 0 && f.guard.reconnects == 0 &&
+           f.guard.detach_failures == 0 && f.guard.detach_attempts == 0 &&
+           f.guard.recovery_attempts == 0 &&
+           f.guard.consecutive_errors == 0 && f.guard.stabilizing == 0 &&
+           f.guard.have_progress == 0 && f.guard.links_opened == 0 &&
+           f.guard.link_faults == 0 && f.guard.reads == 0 &&
+           f.guard.writes == 0 && f.guard.counts == 0 &&
+           f.guard.oem_keeps == 0 && f.guard.oem_restores == 0);
+    assert(jr_usbguard407_generation(&f.guard) == gen0);
+
+    f.open_result = 1;
+    f.ready_result = 1;
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_WAIT_READY);
+    assert(f.guard.recovery_attempts == 1 && f.guard.board_resets == 1 &&
+           f.guard.resets == 1 && f.guard.sessions_closed == 1 &&
+           f.guard.oem_keeps == 1 && f.guard.oem_restores == 1);
+    assert(jr_usbguard407_update(&f.guard) == 1);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_HEALTHY);
+    assert(f.guard.sessions_opened == 1 && f.guard.open_failures == 0 &&
+           f.guard.links_opened == 1);
+    unsigned gen1 = jr_usbguard407_generation(&f.guard);
+    assert(gen1 > gen0);
+
+    uint8_t buf[8];
+    size_t used = 0;
+    int reads = f.orig_read_calls;
+    assert(f.stream.receive(f.stream.ctx, buf, sizeof buf, 25, &used) == -1);
+    assert(f.orig_read_calls == reads && f.guard.reads == 0);
+    assert(f.new_stream.receive(f.new_stream.ctx, buf, sizeof buf, 25,
+                                &used) == 0 && used == 4);
+    assert(f.orig_read_calls == reads + 1 && f.guard.reads == 1);
+}
+
+static void test_restart_failures_remain_bounded(void)
+{
+    setup(2);
+    bind_initial();
+    unsigned phones = 0;
+    f.count_result = 0;
+    assert(jr_usbguard407_count(&f.guard, &phones) == 0);
+    assert(jr_usbguard407_count(&f.guard, &phones) == 0);
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.open_result = 0;
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 50;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
+    assert(jr_usbguard407_restart(&f.guard) == 1);
+    assert(f.guard.errors == 0 && f.guard.board_resets == 0 &&
+           f.guard.open_failures == 0 && f.guard.recovery_attempts == 0);
+
+    /* Phone still absent after restart: retries stay bounded in FAILED. */
+    f.open_result = 1;
+    f.ready_result = 0;
+    f.now = 5000;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_WAIT_READY);
+    assert(f.guard.recovery_attempts == 1 && f.guard.board_resets == 1);
+    f.now += 50;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_RETRY_WAIT);
+    assert(f.guard.recovery_attempts == 1);
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 50;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_WAIT_READY);
+    assert(f.guard.recovery_attempts == 2 && f.guard.board_resets == 2);
+    f.now += 50;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
+    assert(f.guard.open_failures == 0 && f.guard.sessions_opened == 0);
+    unsigned resets = f.guard.board_resets;
+    int opens = f.open_calls;
+    for (unsigned i = 0; i < 10; i++) {
+        f.now += 1000;
+        assert(jr_usbguard407_update(&f.guard) == 0);
+    }
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
+    assert(f.guard.board_resets == resets && f.open_calls == opens &&
+           f.guard.sessions_opened == 0);
+
+    /* Reconnect session-open failure after restart is bounded as well. */
+    setup(2);
+    bind_initial();
+    f.count_result = 0;
+    assert(jr_usbguard407_count(&f.guard, &phones) == 0);
+    assert(jr_usbguard407_count(&f.guard, &phones) == 0);
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.open_result = 0;
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 50;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 100;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
+    assert(jr_usbguard407_restart(&f.guard) == 1);
+    f.open_result = 0;
+    f.ready_result = 1;
+    f.now = 7000;
+    int opens_before = f.open_calls;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_WAIT_READY);
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_RETRY_WAIT);
+    assert(f.open_calls == opens_before + 1 &&
+           f.guard.open_failures == 1 && f.guard.sessions_opened == 0);
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    f.now += 50;
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_WAIT_READY);
+    assert(f.guard.recovery_attempts == 2 && f.guard.board_resets == 2);
+    assert(jr_usbguard407_update(&f.guard) == 0);
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
+    assert(f.open_calls == opens_before + 2 &&
+           f.guard.open_failures == 2 && f.guard.sessions_opened == 0);
+    opens = f.open_calls;
+    resets = f.guard.board_resets;
+    int closes = f.close_calls;
+    for (unsigned i = 0; i < 10; i++) {
+        f.now += 1000;
+        assert(jr_usbguard407_update(&f.guard) == 0);
+    }
+    assert(jr_usbguard407_state(&f.guard) == JR_USBGUARD407_FAILED);
+    assert(f.open_calls == opens && f.guard.board_resets == resets &&
+           f.close_calls == closes);
+}
+
 int main(void)
 {
     test_init_and_healthy_link();
@@ -608,6 +771,8 @@ int main(void)
     test_clean_detach_and_reconnect();
     test_long_disconnect_bounded();
     test_reconnect_open_failure_bounded();
+    test_restart_from_failed();
+    test_restart_failures_remain_bounded();
     puts("PASS usbguard407: timed callback stalls, repeated phone errors, "
          "R8 port/pull-up reset, fenced stale streams and bounded retries");
     return 0;
