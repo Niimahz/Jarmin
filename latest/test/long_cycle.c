@@ -278,7 +278,7 @@ int main(int argc, char **argv)
         assert(c.mode.route == JR_FRONT_NEGOTIATE);
         assert(jr_front_service(&c.mode, key, 100, 50, &front_ops, &c) ==
                JR_FRONT_NEGOTIATE);
-        uint32_t remote_generation = c.remote.state.generation[1];
+        uint32_t remote_generation = c.remote.generation[1];
         assert(remote_generation && c.mode.sender.acknowledged ==
                c.mode.sender.source.state.serial);
         assert(c.mode.route == JR_FRONT_NEGOTIATE);
