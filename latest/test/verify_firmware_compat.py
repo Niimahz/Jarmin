@@ -84,8 +84,6 @@ ARM_FUNCTIONS = [
     ('0x8028a471', 'buffer unmap'),
     ('0x8028a1b5', 'buffer discard'),
     ('0x802013f5', 'TX task signal'),
-    ('0x80569cc0', 'RX lock helper pointer'),
-    ('0x80569cd4', 'TX lock helper pointer'),
 ]
 
 ARM_DATA = [
@@ -97,6 +95,8 @@ ARM_DATA = [
     ('0x81b94b40', 'USB task handle'),
     ('0x81b94afc', 'USB task frame'),
     ('0x807cdd58', 'USB task reference'),
+    ('0x80569cc0', 'RX lock object field 4 (rodata pointer)'),
+    ('0x80569cd4', 'TX lock object field 4 (rodata pointer)'),
     ('0x811110a8', 'TX state guard'),
     ('0x81179ad8', 'TX state value'),
     ('0x811110a5', 'TX busy guard'),
@@ -193,7 +193,14 @@ def elf_summary(path):
             selected = sorted(name for name in defined
                               if name.startswith(('j407_', 'rhb_', 'jr_',
                                                   'jarmin_', '__getreent')))
+            hardware = sorted(name for name in defined
+                              if any(token in name.lower() for token in (
+                                  'usb', 'r8', 'lcd', 'display', 'touch',
+                                  'pcm', 'dac', 'i2s', 'mic', 'ncm', 'mdns',
+                                  'thermal', 'button', 'volume', 'bluetooth',
+                                  'camera', 'carplay', 'hardware')))
             result['selected_defined_symbols'] = selected
+            result['hardware_symbols'] = hardware
             result['undefined_symbols'] = sorted(undefined)
             result['defined_count'] = len(defined)
             result['undefined_count'] = len(undefined)
@@ -359,6 +366,7 @@ def main(argv):
         prov.get('defined_count'), prov.get('undefined_count')))
     print('PROVIDER sections=%s' % (prov.get('sections'),))
     print('PROVIDER selected=%s' % (','.join(prov.get('selected_defined_symbols', [])),))
+    print('PROVIDER hardware_symbols=%s' % (','.join(prov.get('hardware_symbols', [])),))
     print('PROVIDER undefined_symbols=%s' % (','.join(prov.get('undefined_symbols', [])),))
     print('COMPAT_REPORT_END')
     return 0
