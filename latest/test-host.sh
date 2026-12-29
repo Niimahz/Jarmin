@@ -49,6 +49,8 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio test/bridge407.c usb/bridge407.c
 "$build/bridge407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/r8_board.c usb/r8_board.c usb/r8_role.c usb/ep0_descriptor.c -o "$build/r8_board"
 "$build/r8_board"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/boot407.c usb/boot407.c -o "$build/boot407"
+"$build/boot407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_bind.c radio/pnd_profile.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c usb/usb_probe.c test/front_recovery.c -o "$build/front_recovery"
 "$build/front_recovery"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_audio.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/front_audio.c -o "$build/front_audio"
