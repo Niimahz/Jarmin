@@ -290,8 +290,9 @@ static void *net_tcp_listen(void *ctx, const char *host, uint16_t port,
         !port) return NULL;
     struct jr_net407_handle *h = take_handle(d, JR_NET407_H_TCP_LISTEN);
     if (!h) return NULL;
+    uint16_t local_bound = 0;
     void *backend = d->backend->tcp_listen(d->backend->ctx, host, port,
-                                           bound);
+                                           bound ? bound : &local_bound);
     if (!backend) {
         h->active = 0;
         return NULL;
@@ -402,7 +403,9 @@ static void *net_udp_bind(void *ctx, uint16_t port, uint16_t *bound)
         !port) return NULL;
     struct jr_net407_handle *h = take_handle(d, JR_NET407_H_UDP);
     if (!h) return NULL;
-    void *backend = d->backend->udp_bind(d->backend->ctx, port, bound);
+    uint16_t local_bound = 0;
+    void *backend = d->backend->udp_bind(d->backend->ctx, port,
+                                         bound ? bound : &local_bound);
     if (!backend) {
         h->active = 0;
         return NULL;
