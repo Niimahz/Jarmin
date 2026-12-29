@@ -74,6 +74,7 @@ struct jr_assembly407_ops {
     int (*mic_open)(void *, int, int, int);
     int (*mic_read)(void *, uint8_t *, size_t, size_t *);
     void (*mic_close)(void *);
+    int (*mic_config)(void *, struct jr_media407_mic_config *);
     int (*pcm_control)(void *, int muted, unsigned gain);
     unsigned pcm_initial_gain;
     int pcm_big_endian;

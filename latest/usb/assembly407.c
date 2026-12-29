@@ -169,6 +169,14 @@ static void platform_mic_close(void *ctx)
         a->ops->mic_close(a->ops->ctx);
 }
 
+static int platform_mic_config(void *ctx,
+                               struct jr_media407_mic_config *config)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->mic_config) return 0;
+    return a->ops->mic_config(a->ops->ctx, config) ? 1 : 0;
+}
+
 static int platform_pcm_control(void *ctx, int muted, unsigned gain)
 {
     struct jr_assembly407 *a = ctx;
@@ -774,6 +782,7 @@ static int prepare_media(struct jr_assembly407 *a,
     o->mic_open = platform_mic_open;
     o->mic_read = platform_mic_read;
     o->mic_close = platform_mic_close;
+    o->mic_config = ops->mic_config ? platform_mic_config : NULL;
     o->output_control = platform_pcm_control;
     o->initial_gain = ops->pcm_initial_gain;
     o->pcm_big_endian = ops->pcm_big_endian;

@@ -17,11 +17,13 @@ struct fake {
     unsigned mic_rate, mic_channels;
     int mic_be;
     int mic_read_calls, mic_read_result;
-    unsigned char mic_data[64];
+    unsigned char mic_data[4096];
     size_t mic_data_bytes;
     size_t mic_give_frames;
     int mic_override;
     size_t mic_got_frames;
+    int mic_config_calls, mic_config_result;
+    struct jr_media407_mic_config mic_config_value;
     int output_control_calls, output_fail_remaining;
     int output_muted;
     unsigned output_gain;
@@ -104,6 +106,16 @@ static void mic_close(void *ctx)
     f->mic_close_calls++;
 }
 
+static int mic_config(void *ctx, struct jr_media407_mic_config *config)
+{
+    struct fake *f = ctx;
+    f->mic_config_calls++;
+    if (!config) return 0;
+    if (f->mic_config_result != 1) return 0;
+    *config = f->mic_config_value;
+    return 1;
+}
+
 static int output_control(void *ctx, int muted, unsigned gain)
 {
     struct fake *f = ctx;
@@ -149,6 +161,36 @@ static void setup(struct env *v, int big_endian)
     fill_ops(v, big_endian, 0);
     assert(jr_media407_init(&v->d, &v->ops) == 0);
     assert(jr_media407_open_pcm16(&v->d, 48000, 2) == 1);
+}
+
+static void neutral_mic_config(struct env *v)
+{
+    struct jr_media407_mic_config c = {
+        .gate_threshold = 0,
+        .target_level = 6000,
+        .limiter_threshold = 32767,
+        .agc_attack_ms = 1,
+        .agc_release_ms = 1,
+        .gate_attack_ms = 1,
+        .gate_release_ms = 1,
+        .min_gain_q8 = 256,
+        .max_gain_q8 = 256
+    };
+    assert(jr_media407_configure_mic(&v->d, &c) == 1);
+}
+
+static void fill_mic_constant(struct fake *f, unsigned channels,
+                              int16_t value, size_t frames)
+{
+    size_t samples = frames * channels;
+    assert(samples * 2 <= sizeof f->mic_data);
+    uint16_t v = (uint16_t)value;
+    for (size_t i = 0; i < samples; i++) {
+        f->mic_data[i * 2] = (unsigned char)(v & 0xff);
+        f->mic_data[i * 2 + 1] = (unsigned char)(v >> 8);
+    }
+    f->mic_data_bytes = samples * 2;
+    f->mic_give_frames = frames;
 }
 
 static void test_init(void)
@@ -303,6 +345,7 @@ static void test_endian_and_rtp(void)
 static void test_mic(void)
 {
     setup(&e, 0);
+    neutral_mic_config(&e);
     int16_t smp[2] = {1, 2};
     size_t got = 99;
     uint32_t ts = 99;
@@ -370,6 +413,7 @@ static void test_mic(void)
     jr_media407_mic_stop(NULL);
 
     setup(&e, 1);
+    neutral_mic_config(&e);
     assert(jr_media407_mic_start(&e.d, 48000, 2, 100) == 1);
     assert(e.f.mic_be == 1);
     const unsigned char be_wire[4] = {0x12, 0x34, 0xab, 0xcd};
@@ -379,6 +423,187 @@ static void test_mic(void)
     assert(jr_media407_mic_read(&e.d, out, 2, &got, &ts) == 1);
     assert(got == 1 && ts == 100 && out[0] == (int16_t)0x1234 &&
            out[1] == (int16_t)0xabcd && e.d.mic_ts == 101);
+}
+
+static void test_mic_processing(void)
+{
+    /* Silence: gate stays closed, output is zero, RTP timestamp advances. */
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 100) == 1);
+    int16_t out[512];
+    size_t got = 0;
+    uint32_t ts = 0;
+    for (unsigned block = 0; block < 4; block++) {
+        fill_mic_constant(&e.f, 2, 0, 64);
+        assert(jr_media407_mic_read(&e.d, out, 64, &got, &ts) == 1);
+        assert(got == 64 && ts == 100 + block * 64);
+        for (unsigned i = 0; i < 128; i++) assert(out[i] == 0);
+    }
+    assert(e.d.mic_gated_frames == 256);
+    assert(e.d.mic_gate_gain_q8 == 0);
+    assert(e.d.mic_agc_gain_q8 == 256);
+    assert(e.d.mic_limited_frames == 0 && e.d.mic_saturated_frames == 0);
+    assert(e.d.mic_ts == 356);
+    jr_media407_mic_stop(&e.d);
+    assert(!e.d.mic_processing && e.d.mic_agc_gain_q8 == 256 &&
+           e.d.mic_gate_gain_q8 == 256 &&
+           e.d.mic_agc_attack_shift == 0 &&
+           e.d.mic_agc_release_shift == 0 &&
+           e.d.mic_gate_attack_shift == 0 &&
+           e.d.mic_gate_release_shift == 0);
+
+    /* Weak speech: AGC raises the gain toward the target level. */
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    struct jr_media407_mic_config cfg = {
+        .gate_threshold = 100,
+        .target_level = 2000,
+        .limiter_threshold = 30000,
+        .agc_attack_ms = 1,
+        .agc_release_ms = 1,
+        .gate_attack_ms = 1,
+        .gate_release_ms = 1,
+        .min_gain_q8 = 64,
+        .max_gain_q8 = 2048
+    };
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 1000) == 1);
+    assert(e.d.mic_processing && e.d.mic_agc_gain_q8 == 256);
+    for (unsigned block = 0; block < 8; block++) {
+        fill_mic_constant(&e.f, 2, 400, 256);
+        assert(jr_media407_mic_read(&e.d, out, 256, &got, &ts) == 1);
+        assert(got == 256 && ts == 1000 + block * 256);
+    }
+    assert(e.d.mic_agc_gain_q8 > 256 &&
+           e.d.mic_agc_gain_q8 <= cfg.max_gain_q8);
+    int32_t magnitude = out[510] < 0 ? -out[510] : out[510];
+    assert(magnitude >= 1500 && magnitude <= 2400);
+    assert(e.d.mic_limited_frames == 0 && e.d.mic_saturated_frames == 0);
+    assert(e.d.mic_gated_frames == 0);
+    assert(e.d.mic_ts == 1000 + 8 * 256);
+    jr_media407_mic_stop(&e.d);
+    assert(!e.d.mic_processing && e.d.mic_agc_gain_q8 == 256 &&
+           e.d.mic_gate_gain_q8 == 256);
+
+    /* Loud saturated speech: fixed boost then limiter/soft clip. */
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    cfg.gate_threshold = 100;
+    cfg.target_level = 8000;
+    cfg.limiter_threshold = 12000;
+    cfg.min_gain_q8 = 512;
+    cfg.max_gain_q8 = 512;
+    assert(jr_media407_configure_mic(&e.d, &cfg) == 1);
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 5000) == 1);
+    fill_mic_constant(&e.f, 2, 30000, 8);
+    assert(jr_media407_mic_read(&e.d, out, 8, &got, &ts) == 1);
+    assert(got == 8 && ts == 5000);
+    for (unsigned i = 0; i < 16; i++) assert(out[i] == 22383);
+    assert(e.d.mic_saturated_frames == 8);
+    assert(e.d.mic_limited_frames == 8);
+    assert(e.d.mic_gated_frames == 0);
+    assert(e.d.mic_ts == 5008);
+    fill_mic_constant(&e.f, 2, (int16_t)-30000, 8);
+    assert(jr_media407_mic_read(&e.d, out, 8, &got, &ts) == 1);
+    for (unsigned i = 0; i < 16; i++) assert(out[i] == -22383);
+    assert(e.d.mic_saturated_frames == 16 &&
+           e.d.mic_limited_frames == 16);
+    jr_media407_mic_stop(&e.d);
+
+    /* Invalid settings are rejected and leave the last valid config. */
+    fill_ops(&e, 0, 0);
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    struct jr_media407_mic_config good = {
+        .gate_threshold = 200,
+        .target_level = 5000,
+        .limiter_threshold = 20000,
+        .agc_attack_ms = 10,
+        .agc_release_ms = 100,
+        .gate_attack_ms = 5,
+        .gate_release_ms = 50,
+        .min_gain_q8 = 128,
+        .max_gain_q8 = 1024
+    };
+    assert(jr_media407_configure_mic(&e.d, &good) == 1);
+    assert(e.d.mic_config_errors == 0);
+    struct jr_media407_mic_config bad = good;
+    bad.gate_threshold = -1;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.gate_threshold = good.target_level;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.target_level = good.limiter_threshold;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.limiter_threshold = 32768;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.agc_attack_ms = 0;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.agc_release_ms = 1001;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.gate_attack_ms = 0;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.gate_release_ms = 1001;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.min_gain_q8 = 8;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.max_gain_q8 = 4097;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    bad = good;
+    bad.min_gain_q8 = 2000;
+    bad.max_gain_q8 = 1000;
+    assert(jr_media407_configure_mic(&e.d, &bad) == 0);
+    assert(e.d.mic_config_errors == 11);
+    assert(e.d.mic_cfg.gate_threshold == good.gate_threshold &&
+           e.d.mic_cfg.target_level == good.target_level &&
+           e.d.mic_cfg.limiter_threshold == good.limiter_threshold &&
+           e.d.mic_cfg.agc_attack_ms == good.agc_attack_ms &&
+           e.d.mic_cfg.agc_release_ms == good.agc_release_ms &&
+           e.d.mic_cfg.min_gain_q8 == good.min_gain_q8 &&
+           e.d.mic_cfg.max_gain_q8 == good.max_gain_q8);
+
+    /* Configuration callback: valid applies, invalid/failure falls back. */
+    fill_ops(&e, 0, 0);
+    e.ops.mic_config = mic_config;
+    e.f.mic_config_result = 1;
+    e.f.mic_config_value = good;
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 7) == 1);
+    assert(e.f.mic_config_calls == 1 && e.d.mic_config_errors == 0);
+    assert(e.d.mic_cfg.gate_threshold == good.gate_threshold &&
+           e.d.mic_cfg.target_level == good.target_level &&
+           e.d.mic_cfg.limiter_threshold == good.limiter_threshold &&
+           e.d.mic_cfg.max_gain_q8 == good.max_gain_q8);
+    jr_media407_mic_stop(&e.d);
+
+    struct jr_media407_mic_config invalid = good;
+    invalid.target_level = 30000;
+    invalid.limiter_threshold = 20000;
+    e.f.mic_config_value = invalid;
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 8) == 1);
+    assert(e.f.mic_config_calls == 2 && e.d.mic_config_errors == 1);
+    assert(e.d.mic_cfg.gate_threshold == 300 &&
+           e.d.mic_cfg.target_level == 6000 &&
+           e.d.mic_cfg.limiter_threshold == 24000);
+    jr_media407_mic_stop(&e.d);
+
+    e.f.mic_config_result = 0;
+    assert(jr_media407_mic_start(&e.d, 48000, 2, 9) == 1);
+    assert(e.f.mic_config_calls == 3 && e.d.mic_config_errors == 2);
+    assert(e.d.mic_cfg.gate_threshold == 300 &&
+           e.d.mic_cfg.target_level == 6000 &&
+           e.d.mic_cfg.limiter_threshold == 24000);
+    jr_media407_mic_stop(&e.d);
+    assert(jr_media407_configure_mic(NULL, &good) == 0);
+    assert(jr_media407_configure_mic(&e.d, NULL) == 0);
 }
 
 static void test_pop_suppression(void)
@@ -486,6 +711,7 @@ int main(void)
     test_pcm_open_stop();
     test_endian_and_rtp();
     test_mic();
+    test_mic_processing();
     test_pop_suppression();
     test_default_format_config();
     puts("PASS media407: PCM16 endian conversion, RTP timing, microphone capture");

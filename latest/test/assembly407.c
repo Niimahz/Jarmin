@@ -35,6 +35,8 @@ struct fake {
     int mic_be;
     unsigned char mic_data[16];
     size_t mic_data_bytes, mic_give;
+    int mic_config_calls, mic_config_result;
+    struct jr_media407_mic_config mic_cfg;
     int ncm_bind_calls, ncm_unbind_calls;
     int tcp_listen_calls, tcp_accept_calls, tcp_read_calls, tcp_write_calls;
     int tcp_stop_calls, tcp_close_calls;
@@ -314,6 +316,15 @@ static void mic_close(void *ctx)
 {
     assert(ctx == &f);
     f.mic_close_calls++;
+}
+
+static int mic_config(void *ctx, struct jr_media407_mic_config *config)
+{
+    assert(ctx == &f && config);
+    f.mic_config_calls++;
+    if (f.mic_config_result != 1) return 0;
+    *config = f.mic_cfg;
+    return 1;
 }
 
 static int ncm_bind(void *ctx, const char *name, const uint8_t mac[6])
@@ -2097,6 +2108,55 @@ static void test_usb_guard_recovery(void)
     assert(jr_assembly407_usb_guard_state(NULL) == JR_USBGUARD407_IDLE);
 }
 
+static void test_mic_processing_wiring(void)
+{
+    reset_env();
+    ops.mic_config = mic_config;
+    f.mic_config_result = 1;
+    f.mic_cfg.gate_threshold = 100;
+    f.mic_cfg.target_level = 8000;
+    f.mic_cfg.limiter_threshold = 12000;
+    f.mic_cfg.agc_attack_ms = 1;
+    f.mic_cfg.agc_release_ms = 1;
+    f.mic_cfg.gate_attack_ms = 1;
+    f.mic_cfg.gate_release_ms = 1;
+    f.mic_cfg.min_gain_q8 = 512;
+    f.mic_cfg.max_gain_q8 = 512;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.mic_config_calls == 1 && a.media.mic_processing);
+    assert(a.media.mic_cfg.gate_threshold == 100 &&
+           a.media.mic_cfg.min_gain_q8 == 512 &&
+           a.media.mic_cfg.max_gain_q8 == 512);
+
+    const unsigned char wire[4] = {0x03, 0xE8, 0xFC, 0x18};
+    memcpy(f.mic_data, wire, sizeof wire);
+    f.mic_data_bytes = sizeof wire;
+    f.mic_give = 1;
+    int16_t out[2] = {0, 0};
+    size_t got = 0;
+    uint32_t ts = 0;
+    assert(jr_assembly407_mic_read(&a, out, 2, &got, &ts) == 1);
+    assert(got == 1 && ts == 100 && out[0] == 2000 && out[1] == -2000);
+
+    base->display_restore(base->ctx);
+    assert(!a.media.mic_open && !a.media.mic_processing);
+    assert(a.media.mic_agc_gain_q8 == 256 &&
+           a.media.mic_gate_gain_q8 == 256 &&
+           a.media.mic_agc_attack_shift == 0 &&
+           a.media.mic_gate_release_shift == 0);
+
+    f.mic_cfg.gate_threshold = -1;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.mic_config_calls == 2 && a.media.mic_config_errors == 1);
+    assert(a.media.mic_cfg.gate_threshold == 300 &&
+           a.media.mic_cfg.target_level == 6000 &&
+           a.media.mic_cfg.limiter_threshold == 24000);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -2111,6 +2171,7 @@ int main(void)
     test_usb_settings_backup_restore();
     test_thermal_safe_shutdown();
     test_usb_guard_recovery();
+    test_mic_processing_wiring();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

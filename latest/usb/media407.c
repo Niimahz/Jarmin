@@ -12,6 +12,220 @@ static int valid_format(int rate, int channels)
         channels <= 8;
 }
 
+enum {
+    MIC_DEFAULT_GATE = 300,
+    MIC_DEFAULT_TARGET = 6000,
+    MIC_DEFAULT_LIMITER = 24000,
+    MIC_DEFAULT_AGC_ATTACK_MS = 5,
+    MIC_DEFAULT_AGC_RELEASE_MS = 200,
+    MIC_DEFAULT_GATE_ATTACK_MS = 5,
+    MIC_DEFAULT_GATE_RELEASE_MS = 150,
+    MIC_DEFAULT_MIN_GAIN_Q8 = 128,
+    MIC_DEFAULT_MAX_GAIN_Q8 = 2048
+};
+
+static void default_mic_config(struct jr_media407_mic_config *c)
+{
+    c->gate_threshold = MIC_DEFAULT_GATE;
+    c->target_level = MIC_DEFAULT_TARGET;
+    c->limiter_threshold = MIC_DEFAULT_LIMITER;
+    c->agc_attack_ms = MIC_DEFAULT_AGC_ATTACK_MS;
+    c->agc_release_ms = MIC_DEFAULT_AGC_RELEASE_MS;
+    c->gate_attack_ms = MIC_DEFAULT_GATE_ATTACK_MS;
+    c->gate_release_ms = MIC_DEFAULT_GATE_RELEASE_MS;
+    c->min_gain_q8 = MIC_DEFAULT_MIN_GAIN_Q8;
+    c->max_gain_q8 = MIC_DEFAULT_MAX_GAIN_Q8;
+}
+
+static void copy_mic_config(struct jr_media407_mic_config *dst,
+                            const struct jr_media407_mic_config *src)
+{
+    dst->gate_threshold = src->gate_threshold;
+    dst->target_level = src->target_level;
+    dst->limiter_threshold = src->limiter_threshold;
+    dst->agc_attack_ms = src->agc_attack_ms;
+    dst->agc_release_ms = src->agc_release_ms;
+    dst->gate_attack_ms = src->gate_attack_ms;
+    dst->gate_release_ms = src->gate_release_ms;
+    dst->min_gain_q8 = src->min_gain_q8;
+    dst->max_gain_q8 = src->max_gain_q8;
+}
+
+static int valid_mic_config(const struct jr_media407_mic_config *c)
+{
+    if (!c) return 0;
+    if (c->gate_threshold < 0 || c->gate_threshold >= 32767) return 0;
+    if (c->target_level <= 0 || c->target_level >= 32767) return 0;
+    if (c->limiter_threshold <= 0 || c->limiter_threshold > 32767)
+        return 0;
+    if (c->gate_threshold >= c->target_level) return 0;
+    if (c->target_level >= c->limiter_threshold) return 0;
+    if (!c->agc_attack_ms || c->agc_attack_ms > 1000 ||
+        !c->agc_release_ms || c->agc_release_ms > 1000) return 0;
+    if (!c->gate_attack_ms || c->gate_attack_ms > 1000 ||
+        !c->gate_release_ms || c->gate_release_ms > 1000) return 0;
+    if (c->min_gain_q8 < 16 || c->min_gain_q8 > 4096 ||
+        c->max_gain_q8 < 16 || c->max_gain_q8 > 4096 ||
+        c->min_gain_q8 > c->max_gain_q8) return 0;
+    return 1;
+}
+
+static unsigned time_shift(uint32_t rate, uint16_t ms)
+{
+    uint32_t product = rate * (uint32_t)ms;
+    unsigned shift = 0;
+    while (shift < 12 && product > (1000u << shift)) shift++;
+    return shift;
+}
+
+static void update_mic_shifts(struct jr_media407 *d)
+{
+    uint32_t rate = d->mic_rate;
+    d->mic_agc_attack_shift =
+        time_shift(rate, d->mic_cfg.agc_attack_ms);
+    d->mic_agc_release_shift =
+        time_shift(rate, d->mic_cfg.agc_release_ms);
+    d->mic_gate_attack_shift =
+        time_shift(rate, d->mic_cfg.gate_attack_ms);
+    d->mic_gate_release_shift =
+        time_shift(rate, d->mic_cfg.gate_release_ms);
+}
+
+static unsigned clamp_mic_gain(const struct jr_media407_mic_config *c,
+                               unsigned gain)
+{
+    if (gain < c->min_gain_q8) return c->min_gain_q8;
+    if (gain > c->max_gain_q8) return c->max_gain_q8;
+    return gain;
+}
+
+static void reset_mic_processing(struct jr_media407 *d)
+{
+    d->mic_agc_gain_q8 = clamp_mic_gain(&d->mic_cfg, 256);
+    d->mic_gate_gain_q8 = 256;
+    if (d->mic_rate) update_mic_shifts(d);
+    else {
+        d->mic_agc_attack_shift = 0;
+        d->mic_agc_release_shift = 0;
+        d->mic_gate_attack_shift = 0;
+        d->mic_gate_release_shift = 0;
+    }
+}
+
+static void load_mic_config(struct jr_media407 *d)
+{
+    if (d->ops->mic_config) {
+        struct jr_media407_mic_config cfg;
+        default_mic_config(&cfg);
+        if (d->ops->mic_config(d->ops->ctx, &cfg) &&
+            valid_mic_config(&cfg)) {
+            copy_mic_config(&d->mic_cfg, &cfg);
+            return;
+        }
+        d->mic_config_errors++;
+        default_mic_config(&d->mic_cfg);
+        return;
+    }
+    if (!valid_mic_config(&d->mic_cfg))
+        default_mic_config(&d->mic_cfg);
+}
+
+static void mic_update_gate(struct jr_media407 *d, int32_t level)
+{
+    int open = level >= d->mic_cfg.gate_threshold;
+    unsigned target = open ? 256u : 0u;
+    unsigned gain = d->mic_gate_gain_q8;
+    if (gain != target) {
+        unsigned shift = open ? d->mic_gate_attack_shift
+                              : d->mic_gate_release_shift;
+        unsigned diff = gain > target ? gain - target : target - gain;
+        unsigned step = diff >> shift;
+        if (!step) step = 1;
+        if (gain < target) {
+            gain += step;
+            if (gain > target) gain = target;
+        } else {
+            gain = gain > step ? gain - step : 0;
+            if (gain < target) gain = target;
+        }
+        d->mic_gate_gain_q8 = gain;
+    }
+    if (!open) d->mic_gated_frames++;
+}
+
+static void mic_update_agc(struct jr_media407 *d, int32_t level)
+{
+    if (level <= 0 || level < d->mic_cfg.gate_threshold) return;
+    int32_t out_level = (level * (int32_t)d->mic_agc_gain_q8) >> 8;
+    int32_t target = d->mic_cfg.target_level;
+    int32_t diff = target - out_level;
+    int32_t deadband = target >> 5;
+    unsigned gain = d->mic_agc_gain_q8;
+    if (diff > deadband) {
+        unsigned step = gain >> d->mic_agc_release_shift;
+        if (!step) step = 1;
+        gain += step;
+        if (gain > d->mic_cfg.max_gain_q8) gain = d->mic_cfg.max_gain_q8;
+    } else if (diff < -deadband) {
+        unsigned step = gain >> d->mic_agc_attack_shift;
+        if (!step) step = 1;
+        if (gain > d->mic_cfg.min_gain_q8 + step) gain -= step;
+        else gain = d->mic_cfg.min_gain_q8;
+    }
+    d->mic_agc_gain_q8 = gain;
+}
+
+static int16_t mic_limit_sample(struct jr_media407 *d, int32_t v,
+                                int *limited, int *saturated)
+{
+    if (v > 32767) {
+        v = 32767;
+        *saturated = 1;
+    } else if (v < -32768) {
+        v = -32768;
+        *saturated = 1;
+    }
+    int32_t mag = v < 0 ? -v : v;
+    int32_t lim = d->mic_cfg.limiter_threshold;
+    if (mag > lim) {
+        *limited = 1;
+        int32_t over = mag - lim;
+        mag = lim + (over >> 1);
+        if (mag > 32767) mag = 32767;
+        v = v < 0 ? -mag : mag;
+    }
+    return (int16_t)v;
+}
+
+static void process_mic_frames(struct jr_media407 *d, int16_t *samples,
+                               size_t frames)
+{
+    unsigned channels = d->mic_channels;
+    if (!channels) return;
+    for (size_t frame = 0; frame < frames; frame++) {
+        size_t base = frame * channels;
+        int32_t level = 0;
+        for (unsigned c = 0; c < channels; c++) {
+            int32_t v = samples[base + c];
+            if (v < 0) v = -v;
+            if (v > level) level = v;
+        }
+        mic_update_gate(d, level);
+        int limited = 0, saturated = 0;
+        for (unsigned c = 0; c < channels; c++) {
+            int32_t v = samples[base + c];
+            v = (v * (int32_t)d->mic_agc_gain_q8) >> 8;
+            v = (v * (int32_t)d->mic_gate_gain_q8) >> 8;
+            samples[base + c] =
+                mic_limit_sample(d, v, &limited, &saturated);
+        }
+        if (limited) d->mic_limited_frames++;
+        if (saturated) d->mic_saturated_frames++;
+        if (level >= d->mic_cfg.gate_threshold && level > 0)
+            mic_update_agc(d, level);
+    }
+}
+
 static int big_endian(const struct jr_media407 *d)
 {
     return d->pcm_big_endian ? 1 : 0;
@@ -81,6 +295,9 @@ int jr_media407_init(struct jr_media407 *d,
     d->default_channels = 2;
     d->scratch = ops->pcm_scratch;
     d->scratch_size = ops->pcm_scratch_size;
+    default_mic_config(&d->mic_cfg);
+    d->mic_agc_gain_q8 = 256;
+    d->mic_gate_gain_q8 = 256;
     d->active = 1;
     return 0;
 }
@@ -98,6 +315,23 @@ int jr_media407_configure(struct jr_media407 *d, int big_endian,
     d->pcm_big_endian = big_endian ? 1 : 0;
     d->default_rate = default_rate;
     d->default_channels = default_channels;
+    return 1;
+}
+
+int jr_media407_configure_mic(struct jr_media407 *d,
+                              const struct jr_media407_mic_config *cfg)
+{
+    if (!d || !d->active || !d->ops || !cfg) return 0;
+    if (!valid_mic_config(cfg)) {
+        d->mic_config_errors++;
+        return 0;
+    }
+    copy_mic_config(&d->mic_cfg, cfg);
+    if (d->mic_open) {
+        update_mic_shifts(d);
+        d->mic_agc_gain_q8 =
+            clamp_mic_gain(&d->mic_cfg, d->mic_agc_gain_q8);
+    }
     return 1;
 }
 
@@ -223,6 +457,9 @@ int jr_media407_mic_start(void *ctx, int rate, int channels,
     d->mic_rate = (unsigned)rate;
     d->mic_channels = (unsigned)channels;
     d->mic_ts = timestamp;
+    load_mic_config(d);
+    reset_mic_processing(d);
+    d->mic_processing = 1;
     return 1;
 }
 
@@ -254,6 +491,8 @@ int jr_media407_mic_read(void *ctx, int16_t *samples, size_t cap_frames,
             v = (uint16_t)(((uint16_t)p[1] << 8) | p[0]);
         samples[i] = (int16_t)v;
     }
+    if (d->mic_processing && got)
+        process_mic_frames(d, samples, got);
     *timestamp = d->mic_ts;
     *frames = got;
     if (got) {
@@ -272,4 +511,11 @@ void jr_media407_mic_stop(void *ctx)
     d->mic_open = 0;
     d->mic_rate = d->mic_channels = 0;
     d->mic_ts = 0;
+    d->mic_processing = 0;
+    d->mic_agc_gain_q8 = 256;
+    d->mic_gate_gain_q8 = 256;
+    d->mic_agc_attack_shift = 0;
+    d->mic_agc_release_shift = 0;
+    d->mic_gate_attack_shift = 0;
+    d->mic_gate_release_shift = 0;
 }

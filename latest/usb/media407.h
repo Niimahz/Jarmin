@@ -9,6 +9,16 @@
  * and rejects late or duplicate packets. Microphone capture reads wire-order
  * samples, converts them to host order and advances an RTP timestamp by the
  * captured frames. */
+/* Microphone capture processing configuration. Levels are linear 16-bit
+ * amplitudes. Gains are Q8 (256 = unity). Attack/release times are in
+ * milliseconds. */
+struct jr_media407_mic_config {
+    int32_t gate_threshold, target_level, limiter_threshold;
+    uint16_t agc_attack_ms, agc_release_ms;
+    uint16_t gate_attack_ms, gate_release_ms;
+    uint16_t min_gain_q8, max_gain_q8;
+};
+
 struct jr_media407_ops {
     void *ctx;
     /* PCM output sink. sink_write receives converted wire-order bytes. */
@@ -21,6 +31,11 @@ struct jr_media407_ops {
     int (*mic_open)(void *, int rate, int channels, int big_endian);
     int (*mic_read)(void *, uint8_t *, size_t cap_frames, size_t *frames);
     void (*mic_close)(void *);
+    /* Optional microphone processing configuration provider. 1 supplies a
+     * configuration that is validated by media407; 0 or an invalid
+     * configuration falls back to safe defaults and increments the error
+     * counter. */
+    int (*mic_config)(void *, struct jr_media407_mic_config *config);
     /* Output stage mute/gain control. gain is per-mille (1..1000); muted
      * silences the DAC before the sink is stopped. 1 on success. */
     int (*output_control)(void *, int muted, unsigned gain);
@@ -50,6 +65,13 @@ struct jr_media407 {
     uint32_t mic_ts;
     unsigned mic_packets, mic_frames;
     unsigned mic_errors;
+    int mic_processing;
+    struct jr_media407_mic_config mic_cfg;
+    unsigned mic_agc_gain_q8, mic_gate_gain_q8;
+    unsigned mic_agc_attack_shift, mic_agc_release_shift;
+    unsigned mic_gate_attack_shift, mic_gate_release_shift;
+    unsigned mic_gated_frames, mic_limited_frames, mic_saturated_frames;
+    unsigned mic_config_errors;
     uint8_t *scratch;
     size_t scratch_size;
 };
@@ -59,6 +81,10 @@ int jr_media407_init(struct jr_media407 *,
 /* Update PCM byte order and fallback format used when open gets 0/0. */
 int jr_media407_configure(struct jr_media407 *, int big_endian,
                           unsigned default_rate, unsigned default_channels);
+/* Validate and apply microphone AGC/gate/limiter settings. Returns 1 and keeps
+ * the previous configuration when invalid (incrementing the error counter). */
+int jr_media407_configure_mic(struct jr_media407 *,
+                              const struct jr_media407_mic_config *);
 /* Bridge media callbacks: open/write/stop PCM16 output. */
 int jr_media407_open_pcm16(void *, int rate, int channels);
 int jr_media407_write_pcm16(void *, const int16_t *, size_t frames,
