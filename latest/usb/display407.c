@@ -47,10 +47,10 @@ static float fixed_to_float(uint32_t q16)
 /* num/den as Q16 without a division helper, for freestanding ARM builds. */
 static uint32_t scale_q16(uint32_t num, uint32_t den)
 {
-    uint32_t q = 0, rem = 0;
+    uint32_t q = 0, rem = num;
     for (unsigned i = 0; i < 16; i++) {
-        rem = (rem << 1) | ((num >> (15u - i)) & 1u);
         q <<= 1;
+        rem <<= 1;
         if (rem >= den) {
             rem -= den;
             q |= 1u;
