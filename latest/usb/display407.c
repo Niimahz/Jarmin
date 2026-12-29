@@ -1,0 +1,342 @@
+#include "display407.h"
+
+static void clear_bytes(void *p, size_t n)
+{
+    unsigned char *b = (unsigned char *)p;
+    for (size_t i = 0; i < n; i++) b[i] = 0;
+}
+
+static void clear_touch(struct jr_display407 *d)
+{
+    if (d->touch_count) d->touches_dropped += d->touch_count;
+    d->touch_head = d->touch_count = 0;
+    d->touch_down = 0;
+    d->touch_last_x = d->touch_last_y = 0;
+}
+
+static void clear_pending(struct jr_display407 *d)
+{
+    if (d->pending_len && d->pending_vcl) d->frames_dropped++;
+    d->pending_len = 0;
+    d->pending_vcl = 0;
+}
+
+static float fixed_to_float(uint32_t q16)
+{
+    union { uint32_t u; float f; } v;
+    if (q16 == 0) {
+        v.u = 0;
+        return v.f;
+    }
+    if (q16 >= 65536u) {
+        v.u = 0x3f800000u;
+        return v.f;
+    }
+    unsigned p = 0;
+    uint32_t t = q16;
+    while (t > 1) {
+        t >>= 1;
+        p++;
+    }
+    uint32_t exponent = 111u + p;
+    uint32_t mantissa = (q16 << (23u - p)) & 0x7fffffu;
+    v.u = (exponent << 23) | mantissa;
+    return v.f;
+}
+
+/* num/den as Q16 without a division helper, for freestanding ARM builds. */
+static uint32_t scale_q16(uint32_t num, uint32_t den)
+{
+    uint32_t q = 0, rem = 0;
+    for (unsigned i = 0; i < 16; i++) {
+        rem = (rem << 1) | ((num >> (15u - i)) & 1u);
+        q <<= 1;
+        if (rem >= den) {
+            rem -= den;
+            q |= 1u;
+        }
+    }
+    return q;
+}
+
+static uint32_t normalize_coord(uint16_t raw, uint16_t lo, uint16_t hi,
+                                int invert)
+{
+    if (hi <= lo) return 0;
+    uint32_t q;
+    if (raw <= lo) q = 0;
+    else if (raw >= hi) q = 65536u;
+    else q = scale_q16((uint32_t)(raw - lo), (uint32_t)(hi - lo));
+    return invert ? 65536u - q : q;
+}
+
+static void push_event(struct jr_display407 *d, unsigned phase,
+                       uint32_t x, uint32_t y)
+{
+    if (d->touch_count >= JR_DISPLAY407_TOUCH_QUEUE) {
+        d->touches_dropped++;
+        return;
+    }
+    unsigned idx = (d->touch_head + d->touch_count) %
+        JR_DISPLAY407_TOUCH_QUEUE;
+    d->touch_queue[idx].kind = JR_DISPLAY407_TOUCH_KIND;
+    d->touch_queue[idx].phase = phase;
+    d->touch_queue[idx].pointer = 0;
+    d->touch_queue[idx].x = fixed_to_float(x);
+    d->touch_queue[idx].y = fixed_to_float(y);
+    d->touch_count++;
+    d->touch_events++;
+}
+
+static void process_touch(struct jr_display407 *d, uint16_t raw_x,
+                          uint16_t raw_y, int pressed)
+{
+    uint32_t x = normalize_coord(raw_x, d->ops->touch_x_min,
+                                 d->ops->touch_x_max, d->ops->invert_x);
+    uint32_t y = normalize_coord(raw_y, d->ops->touch_y_min,
+                                 d->ops->touch_y_max, d->ops->invert_y);
+    if (d->ops->swap_xy) {
+        uint32_t t = x;
+        x = y;
+        y = t;
+    }
+    if (pressed) {
+        if (!d->touch_down) {
+            d->touch_down = 1;
+            d->touch_last_x = x;
+            d->touch_last_y = y;
+            push_event(d, JR_DISPLAY407_PHASE_DOWN, x, y);
+        } else if (x != d->touch_last_x || y != d->touch_last_y) {
+            d->touch_last_x = x;
+            d->touch_last_y = y;
+            push_event(d, JR_DISPLAY407_PHASE_MOVE, x, y);
+        }
+    } else if (d->touch_down) {
+        d->touch_down = 0;
+        push_event(d, JR_DISPLAY407_PHASE_UP, d->touch_last_x,
+                   d->touch_last_y);
+    }
+}
+
+static int append_nal(struct jr_display407 *d, const uint8_t *nal, size_t len)
+{
+    if (!nal || !len || d->pending_len + 4 + len > d->scratch_capacity)
+        return 0;
+    uint8_t *p = d->scratch + d->pending_len;
+    p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 1;
+    for (size_t i = 0; i < len; i++) p[4 + i] = nal[i];
+    d->pending_len += 4 + len;
+    return 1;
+}
+
+static int finish_au(struct jr_display407 *d)
+{
+    size_t len = d->pending_len;
+    int has_vcl = d->pending_vcl;
+    d->pending_len = 0;
+    d->pending_vcl = 0;
+    if (!len || !has_vcl) return 1;
+    uint32_t gen = d->generation;
+    const uint8_t *rgb = NULL;
+    unsigned ow = 0, oh = 0;
+    int ok = d->ops->decode(d->ops->ctx, d->scratch, len,
+                            d->width, d->height, &rgb, &ow, &oh) == 1;
+    if (ok && d->display_owned && d->generation == gen && rgb &&
+        ow == d->width && oh == d->height)
+        ok = d->ops->present_rgb565(d->ops->ctx, rgb, ow, oh) == 1;
+    else if (ok)
+        ok = 0;
+    if (ok) d->frames_presented++;
+    else d->frames_dropped++;
+    return ok;
+}
+
+static int process_nal(struct jr_display407 *d, const uint8_t *nal, size_t len)
+{
+    if (!nal || !len) return 0;
+    unsigned type = nal[0] & 0x1f;
+    if (nal[0] & 0x80) return 0;
+    if (type == 9) { /* access unit delimiter */
+        if (d->pending_vcl && !finish_au(d)) return 0;
+        d->pending_len = 0;
+        d->pending_vcl = 0;
+        return 1;
+    }
+    if (type == 7 || type == 8) {
+        if (d->pending_vcl && !finish_au(d)) return 0;
+        return append_nal(d, nal, len);
+    }
+    if (type == 1 || type == 5) {
+        int first_mb_zero = len >= 2 && (nal[1] & 0x80u);
+        if (d->pending_vcl && first_mb_zero && !finish_au(d)) return 0;
+        if (!append_nal(d, nal, len)) return 0;
+        d->pending_vcl = 1;
+        return 1;
+    }
+    return append_nal(d, nal, len);
+}
+
+static size_t start_code_at(const uint8_t *p, size_t len, size_t i,
+                            size_t *code_len)
+{
+    if (i + 3 <= len && p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) {
+        *code_len = 3;
+        return 1;
+    }
+    if (i + 4 <= len && p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 0 &&
+        p[i + 3] == 1) {
+        *code_len = 4;
+        return 1;
+    }
+    return 0;
+}
+
+static int parse_stream(struct jr_display407 *d, const uint8_t *data,
+                        size_t len, int finalize)
+{
+    size_t i = 0;
+    int found = 0;
+    while (i < len) {
+        size_t code = 0;
+        if (!start_code_at(data, len, i, &code)) {
+            i++;
+            continue;
+        }
+        size_t start = i + code;
+        size_t j = start;
+        while (j + 3 <= len && !start_code_at(data, len, j, &code))
+            j++;
+        int next = j + 3 <= len;
+        size_t end = next ? j : len;
+        while (end > start && data[end - 1] == 0) end--;
+        if (end > start && !process_nal(d, data + start, end - start))
+            return 0;
+        found = 1;
+        if (!next) break;
+        i = j;
+    }
+    if (!found && len && !process_nal(d, data, len)) return 0;
+    if (finalize && d->pending_vcl && !finish_au(d)) return 0;
+    return 1;
+}
+
+static int contains_start_code(const uint8_t *p, size_t len)
+{
+    size_t code = 0;
+    for (size_t i = 0; i < len; i++)
+        if (start_code_at(p, len, i, &code)) return 1;
+    return 0;
+}
+
+int jr_display407_init(struct jr_display407 *d,
+                       const struct jr_display407_ops *ops)
+{
+    if (!d || !ops || !ops->display_allowed || !ops->display_restore ||
+        !ops->decode || !ops->present_rgb565 || !ops->touch_read ||
+        !ops->au_scratch || !ops->au_scratch_size ||
+        ops->touch_x_max <= ops->touch_x_min ||
+        ops->touch_y_max <= ops->touch_y_min) return -1;
+    clear_bytes(d, sizeof *d);
+    d->ops = ops;
+    d->scratch = ops->au_scratch;
+    d->scratch_capacity = ops->au_scratch_size;
+    d->active = 1;
+    return 0;
+}
+
+int jr_display407_display_allowed(void *ctx)
+{
+    struct jr_display407 *d = ctx;
+    if (!d || !d->active || !d->ops || !d->ops->display_allowed) return 0;
+    if (!d->ops->display_allowed(d->ops->ctx)) return 0;
+    d->display_owned = 1;
+    d->generation++;
+    clear_pending(d);
+    clear_touch(d);
+    return 1;
+}
+
+void jr_display407_display_restore(void *ctx)
+{
+    struct jr_display407 *d = ctx;
+    if (!d || !d->active || !d->ops) return;
+    d->display_owned = 0;
+    d->generation++;
+    clear_pending(d);
+    clear_touch(d);
+    if (d->ops->flush) d->ops->flush(d->ops->ctx);
+    d->ops->display_restore(d->ops->ctx);
+}
+
+int jr_display407_video_config(void *ctx, int width, int height, int fps,
+                               const uint8_t *extra, size_t extra_length)
+{
+    struct jr_display407 *d = ctx;
+    if (!d || !d->active || !d->display_owned || !d->ops ||
+        width <= 0 || height <= 0 || fps <= 0 ||
+        (!extra && extra_length)) return 0;
+    d->width = (unsigned)width;
+    d->height = (unsigned)height;
+    d->fps = (unsigned)fps;
+    d->generation++;
+    d->pending_len = 0;
+    d->pending_vcl = 0;
+    clear_touch(d);
+    if (extra && extra_length &&
+        contains_start_code(extra, extra_length) &&
+        !parse_stream(d, extra, extra_length, 0)) return 0;
+    return 1;
+}
+
+int jr_display407_video_frame(void *ctx, const uint8_t *data, size_t length)
+{
+    struct jr_display407 *d = ctx;
+    if (!d || !d->active || !d->display_owned || !d->ops ||
+        !d->width || !d->height || !data || !length) return 0;
+    return parse_stream(d, data, length, 1) ? 1 : 0;
+}
+
+void jr_display407_video_reset(void *ctx)
+{
+    struct jr_display407 *d = ctx;
+    if (!d || !d->active) return;
+    clear_pending(d);
+    clear_touch(d);
+    d->width = d->height = d->fps = 0;
+    d->generation++;
+    if (d->ops && d->ops->reset) d->ops->reset(d->ops->ctx);
+}
+
+void jr_display407_video_flush(void *ctx)
+{
+    struct jr_display407 *d = ctx;
+    if (!d || !d->active) return;
+    clear_pending(d);
+    clear_touch(d);
+    d->generation++;
+    d->flush_count++;
+    if (d->ops && d->ops->flush) d->ops->flush(d->ops->ctx);
+}
+
+int jr_display407_poll(void *ctx, struct rhb_event *events, unsigned count)
+{
+    struct jr_display407 *d = ctx;
+    if (!d || !d->active || !d->ops || !d->ops->touch_read) return -1;
+    if (!events && count) return -1;
+    if (!d->display_owned) return 0;
+    for (unsigned i = 0; i < JR_DISPLAY407_TOUCH_QUEUE; i++) {
+        uint16_t x = 0, y = 0;
+        int pressed = 0;
+        int rc = d->ops->touch_read(d->ops->ctx, &x, &y, &pressed);
+        if (rc < 0) return -1;
+        if (rc == 0) break;
+        process_touch(d, x, y, pressed);
+    }
+    unsigned out = 0;
+    while (out < count && d->touch_count) {
+        events[out++] = d->touch_queue[d->touch_head];
+        d->touch_head = (d->touch_head + 1) % JR_DISPLAY407_TOUCH_QUEUE;
+        d->touch_count--;
+    }
+    return (int)out;
+}
