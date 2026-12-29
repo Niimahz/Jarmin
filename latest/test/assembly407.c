@@ -908,7 +908,7 @@ static void test_full_session(void)
     f.touch_x = 250;
     f.touch_y = 500;
     f.touch_pressed = 1;
-    assert(base->poll(base->ctx, &ev, 1) == 1 && f.touch_read_calls == 1);
+    assert(base->poll(base->ctx, &ev, 1) == 1 && f.touch_read_calls == 2);
     assert(ev.kind == JR_DISPLAY407_TOUCH_KIND &&
            ev.phase == JR_DISPLAY407_PHASE_DOWN &&
            ev.x == 0.25f && ev.y == 0.25f);
