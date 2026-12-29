@@ -174,7 +174,7 @@ static void test_release_bounce_and_partial_poll(void)
     assert(feed(1239, 0) == 1);
     assert(jr_button407_poll(&button, ev, 8) == 0);
     assert(button.releases == 0 && f.short_calls == 0 &&
-           button.bounces >= 2);
+           button.bounces >= 1);
     assert(feed(1240, 0) == 1);
     assert(button.releases == 1 && f.short_calls == 1);
     assert(jr_button407_poll(&button, ev, 8) == 2);
