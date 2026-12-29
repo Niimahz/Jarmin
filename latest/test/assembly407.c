@@ -51,6 +51,8 @@ struct fake {
     int audio_route_calls, audio_route_result;
     int audio_route_seen_muted, audio_route_seen_pcm_closed;
     int audio_route_seen_bt_sets;
+    uint32_t oem_now;
+    int oem_time_calls;
     int order[32];
     unsigned order_count;
     int tokens;
@@ -484,6 +486,13 @@ static int audio_route_oem(void *ctx)
     f.audio_route_seen_pcm_closed = f.pcm_close_calls;
     f.audio_route_seen_bt_sets = f.bluetooth_set_calls;
     return f.audio_route_result ? 1 : 0;
+}
+
+static uint32_t oem_time_ms(void *ctx)
+{
+    assert(ctx == &f);
+    f.oem_time_calls++;
+    return f.oem_now;
 }
 
 static int button_read(void *ctx)
@@ -2661,6 +2670,129 @@ static void test_audio_route_handoff(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_oem_audio_retry(void)
+{
+    reset_env();
+    ops.audio_route_oem = audio_route_oem;
+    ops.oem_time_ms = oem_time_ms;
+    ops.oem_retry_ms = 100;
+    ops.oem_retry_limit = 3;
+    f.audio_route_result = 0;
+    f.oem_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+    assert(f.audio_route_calls == 1 && a.oem.audio_route_errors == 1 &&
+           a.oem.audio_routes == 0);
+    assert(a.oem.audio_retry_pending && !a.oem.audio_retry_exhausted &&
+           a.oem.audio_retry_due_ms == 1100 &&
+           a.oem.audio_retry_attempts == 0);
+    assert(f.rear == 1 && f.rear_set_calls == 1 &&
+           f.display_restore_calls == 1 && bt_is(1, 1, 3));
+
+    assert(jr_assembly407_oem_audio_retry_update(&a) == 0);
+    assert(f.audio_route_calls == 1 && a.oem.audio_retries == 0);
+    f.oem_now = 1099;
+    assert(jr_assembly407_oem_audio_retry_update(&a) == 0);
+    assert(f.audio_route_calls == 1);
+    f.audio_route_result = 1;
+    f.oem_now = 1100;
+    assert(jr_assembly407_oem_audio_retry_update(&a) == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.audio_route_calls == 2 && a.oem.audio_routes == 1 &&
+           a.oem.audio_retry_successes == 1);
+    assert(!a.oem.audio_retry_pending && !a.oem.audio_retry_exhausted &&
+           a.oem.audio_retry_attempts == 0 && a.oem.audio_retry_due_ms == 0);
+    assert(f.rear == 1 && f.rear_set_calls == 1 &&
+           f.display_restore_calls == 1 && bt_is(1, 1, 3));
+    int routes = f.audio_route_calls;
+    int bt_sets = f.bluetooth_set_calls;
+    f.oem_now = 5000;
+    assert(jr_assembly407_oem_audio_retry_update(&a) == 1);
+    assert(f.audio_route_calls == routes && f.bluetooth_set_calls == bt_sets &&
+           f.rear_set_calls == 1 && f.display_restore_calls == 1);
+
+    /* Persistent failure stops at the configured cap and stays fallback. */
+    reset_env();
+    ops.audio_route_oem = audio_route_oem;
+    ops.oem_time_ms = oem_time_ms;
+    ops.oem_retry_ms = 100;
+    ops.oem_retry_limit = 3;
+    f.audio_route_result = 0;
+    f.oem_now = 2000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+    assert(f.audio_route_calls == 1 && a.oem.audio_route_errors == 1);
+    assert(f.rear == 1 && f.rear_set_calls == 1 &&
+           f.display_restore_calls == 1 && bt_is(1, 1, 3));
+    for (unsigned i = 0; i < 3; i++) {
+        f.oem_now = 2100 + i * 100;
+        assert(jr_assembly407_oem_audio_retry_update(&a) == 0);
+        assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+        assert(f.audio_route_calls == 2 + (int)i);
+        assert(a.oem.audio_retry_attempts == i + 1 &&
+               a.oem.audio_retries == i + 1 &&
+               a.oem.audio_retry_failures == i + 1);
+        assert(f.rear_set_calls == 1 && f.display_restore_calls == 1);
+    }
+    assert(a.oem.audio_retry_exhausted && !a.oem.audio_retry_pending &&
+           a.oem.audio_retry_due_ms == 0 &&
+           a.oem.audio_retry_attempts == 3);
+    routes = f.audio_route_calls;
+    bt_sets = f.bluetooth_set_calls;
+    f.oem_now = 10000;
+    assert(jr_assembly407_oem_audio_retry_update(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK &&
+           f.audio_route_calls == routes &&
+           f.bluetooth_set_calls == bt_sets &&
+           f.rear_set_calls == 1 && f.display_restore_calls == 1);
+
+    /* After the cap, a fresh session runs a new bounded retry cycle. */
+    f.audio_route_result = 1;
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!a.oem.audio_retry_pending && !a.oem.audio_retry_exhausted &&
+           a.oem.audio_retry_attempts == 0);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    f.audio_route_result = 0;
+    f.oem_now = 20000;
+    routes = f.audio_route_calls;
+    bt_sets = f.bluetooth_set_calls;
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+    assert(a.oem.audio_retry_pending && a.oem.audio_retry_due_ms == 20100 &&
+           a.oem.audio_retry_attempts == 0);
+    f.audio_route_result = 1;
+    f.oem_now = 20100;
+    assert(jr_assembly407_oem_audio_retry_update(&a) == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.audio_route_calls == routes + 2 &&
+           f.bluetooth_set_calls == bt_sets + 2 &&
+           !a.oem.audio_retry_pending &&
+           a.oem.audio_retry_attempts == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_oem_audio_retry_update(NULL) == -1);
+}
+
 static void test_ambient_backlight(void)
 {
     reset_env();
@@ -2866,6 +2998,7 @@ int main(void)
     test_output_settings_persistence();
     test_display_idle_sleep();
     test_audio_route_handoff();
+    test_oem_audio_retry();
     test_ambient_backlight();
     test_volume_keys_persistence();
     puts("PASS assembly407: production modules wired through cold-start, "

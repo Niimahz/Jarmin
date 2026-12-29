@@ -103,6 +103,10 @@ struct jr_assembly407_ops {
     int (*rear_camera_get)(void *, int *);
     int (*rear_camera_set)(void *, int);
     int (*audio_route_oem)(void *);
+    /* Optional timed retry of the OEM audio route after a failed handoff. */
+    uint32_t (*oem_time_ms)(void *);
+    uint32_t oem_retry_ms;
+    unsigned oem_retry_limit;
     /* Optional physical OEM/rear-camera key input. */
     int (*button_read)(void *);
     uint32_t button_debounce_ms, button_long_ms;
@@ -236,4 +240,5 @@ int jr_assembly407_set_ambient_range(struct jr_assembly407 *, unsigned min,
                                      unsigned max);
 int jr_assembly407_volume_keys_update(struct jr_assembly407 *,
                                       uint32_t now_ms);
+int jr_assembly407_oem_audio_retry_update(struct jr_assembly407 *);
 #endif

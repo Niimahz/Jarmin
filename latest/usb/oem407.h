@@ -1,6 +1,7 @@
 #ifndef JR_OEM407_H
 #define JR_OEM407_H
 #include <stddef.h>
+#include <stdint.h>
 
 /* Production OEM state guard for factory Bluetooth, display and rear camera.
  * The initial factory Bluetooth and rear-camera selection are captured at
@@ -22,6 +23,11 @@ struct jr_oem407_ops {
     /* Optional platform handoff back to the factory radio/Bluetooth audio
      * route. 1 on success, 0 on failure. */
     int (*audio_route_oem)(void *);
+    /* Optional monotonic millisecond clock for timed audio-route retries.
+     * When present, retry_interval_ms and retry_max must be configured. */
+    uint32_t (*time_ms)(void *);
+    uint32_t retry_interval_ms;
+    unsigned retry_max;
 };
 
 enum jr_oem407_stage {
@@ -37,6 +43,10 @@ struct jr_oem407 {
     int rear_initial;
     unsigned entries, guards, restores, errors;
     unsigned audio_routes, audio_route_errors;
+    int audio_retry_pending, audio_retry_exhausted;
+    uint32_t audio_retry_due_ms;
+    unsigned audio_retry_attempts;
+    unsigned audio_retries, audio_retry_failures, audio_retry_successes;
 };
 
 int jr_oem407_init(struct jr_oem407 *, const struct jr_oem407_ops *);
@@ -52,5 +62,8 @@ int jr_oem407_guard(void *);
  * factory Bluetooth and display to initial. Rear camera and display are still
  * restored when the route or Bluetooth restore fails. */
 int jr_oem407_return_oem(void *);
+/* Advance the timed retry of the factory audio route after a failed return.
+ * Returns 1 once OEM is restored, 0 while waiting/falling back, -1 if idle. */
+int jr_oem407_audio_retry_update(void *);
 int jr_oem407_stage(const struct jr_oem407 *);
 #endif

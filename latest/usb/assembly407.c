@@ -426,6 +426,13 @@ static int platform_audio_route_oem(void *ctx)
     return a->ops->audio_route_oem(a->ops->ctx) ? 1 : 0;
 }
 
+static uint32_t platform_oem_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->oem_time_ms) return 0;
+    return a->ops->oem_time_ms(a->ops->ctx);
+}
+
 static void oem_display_restore(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -885,6 +892,9 @@ static int prepare_oem(struct jr_assembly407 *a,
     o->display_restore = oem_display_restore;
     o->audio_route_oem =
         ops->audio_route_oem ? platform_audio_route_oem : NULL;
+    o->time_ms = ops->oem_time_ms ? platform_oem_time_ms : NULL;
+    o->retry_interval_ms = ops->oem_retry_ms;
+    o->retry_max = ops->oem_retry_limit;
     return jr_oem407_init(&a->oem, o) == 0;
 }
 
@@ -1402,6 +1412,12 @@ int jr_assembly407_usb_guard_state(const struct jr_assembly407 *a)
     if (!a || !a->active || !a->usbguard_enabled)
         return JR_USBGUARD407_IDLE;
     return jr_usbguard407_state(&a->usbguard);
+}
+
+int jr_assembly407_oem_audio_retry_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    return jr_oem407_audio_retry_update(&a->oem);
 }
 
 int jr_assembly407_display_idle_update(struct jr_assembly407 *a)

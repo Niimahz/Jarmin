@@ -13,6 +13,8 @@ struct fake {
     struct jr_oem407_bluetooth last_set;
     int last_rear_set;
     int audio_route_calls, audio_route_result;
+    uint32_t clock_ms;
+    int time_calls;
     int order[16];
     unsigned order_count;
 };
@@ -93,6 +95,13 @@ static int audio_route_oem(void *ctx)
     return 1;
 }
 
+static uint32_t time_read(void *ctx)
+{
+    struct fake *f = ctx;
+    f->time_calls++;
+    return f->clock_ms;
+}
+
 static void fill_ops(struct env *v)
 {
     memset(v, 0, sizeof *v);
@@ -125,6 +134,23 @@ static int bt_is(const struct fake *f, int enabled, int connected,
 {
     return f->bt.enabled == enabled && f->bt.connected == connected &&
         f->bt.profile == profile;
+}
+
+static void setup_retry(struct env *v, uint32_t interval, unsigned max,
+                        int route_result)
+{
+    fill_ops(v);
+    v->ops.audio_route_oem = audio_route_oem;
+    v->ops.time_ms = time_read;
+    v->ops.retry_interval_ms = interval;
+    v->ops.retry_max = max;
+    v->f.bt.enabled = 1;
+    v->f.bt.connected = 1;
+    v->f.bt.profile = 3;
+    v->f.rear = 1;
+    v->f.clock_ms = 1000;
+    v->f.audio_route_result = route_result;
+    assert(jr_oem407_init(&v->d, &v->ops) == 0);
 }
 
 static void test_init(void)
@@ -405,6 +431,131 @@ static void test_audio_route_handoff(void)
     assert(e.f.audio_route_calls == 2 && e.d.audio_routes == 2);
 }
 
+static void test_audio_retry(void)
+{
+    struct env v;
+    fill_ops(&v);
+    v.ops.time_ms = time_read;
+    v.ops.retry_interval_ms = 0;
+    v.ops.retry_max = 3;
+    assert(jr_oem407_init(&v.d, &v.ops) < 0);
+    v.ops.retry_interval_ms = 100;
+    v.ops.retry_max = 0;
+    assert(jr_oem407_init(&v.d, &v.ops) < 0);
+    v.ops.retry_max = 33;
+    assert(jr_oem407_init(&v.d, &v.ops) < 0);
+    v.ops.retry_max = 3;
+    assert(jr_oem407_init(&v.d, &v.ops) == 0);
+
+    /* Transient route failure: timed retry restores audio and Bluetooth
+     * without redoing the display/rear-camera restore from the first try. */
+    setup_retry(&e, 100, 3, 0);
+    assert(jr_oem407_carplay(&e.d) == 1);
+    e.f.bt.enabled = 0;
+    e.f.bt.connected = 0;
+    e.f.bt.profile = 0;
+    e.f.rear = 0;
+    assert(jr_oem407_return_oem(&e.d) == 0);
+    assert(e.d.stage == JR_OEM407_FALLBACK);
+    assert(e.f.audio_route_calls == 1 && e.d.audio_route_errors == 1 &&
+           e.d.audio_routes == 0);
+    assert(e.f.rear == 1 && e.f.rear_set_calls == 1 &&
+           e.f.display_calls == 1 && bt_is(&e.f, 1, 1, 3));
+    assert(e.d.audio_retry_pending && !e.d.audio_retry_exhausted &&
+           e.d.audio_retry_due_ms == 1100 &&
+           e.d.audio_retry_attempts == 0);
+    assert(jr_oem407_audio_retry_update(&e.d) == 0);
+    assert(e.f.audio_route_calls == 1 && e.d.audio_retries == 0);
+    e.f.clock_ms = 1099;
+    assert(jr_oem407_audio_retry_update(&e.d) == 0);
+    assert(e.f.audio_route_calls == 1 && e.d.audio_retries == 0);
+    e.f.audio_route_result = 1;
+    e.f.clock_ms = 1100;
+    assert(jr_oem407_audio_retry_update(&e.d) == 1);
+    assert(e.d.stage == JR_OEM407_OEM && e.d.restores == 1);
+    assert(e.f.audio_route_calls == 2 && e.d.audio_routes == 1 &&
+           e.d.audio_route_errors == 1);
+    assert(e.f.bt_set_calls == 2 && bt_is(&e.f, 1, 1, 3));
+    assert(e.f.rear_set_calls == 1 && e.f.display_calls == 1);
+    assert(!e.d.audio_retry_pending && !e.d.audio_retry_exhausted &&
+           e.d.audio_retry_due_ms == 0 && e.d.audio_retry_attempts == 0);
+    assert(e.d.audio_retries == 1 && e.d.audio_retry_failures == 0 &&
+           e.d.audio_retry_successes == 1);
+    e.f.clock_ms = 5000;
+    assert(jr_oem407_audio_retry_update(&e.d) == 1);
+    assert(e.f.audio_route_calls == 2 && e.f.bt_set_calls == 2 &&
+           e.f.rear_set_calls == 1 && e.f.display_calls == 1);
+
+    /* Persistent failure: attempts are bounded, then fallback latches. */
+    setup_retry(&e, 100, 3, 0);
+    assert(jr_oem407_carplay(&e.d) == 1);
+    e.f.bt.enabled = 0;
+    e.f.bt.connected = 0;
+    e.f.bt.profile = 0;
+    e.f.rear = 0;
+    assert(jr_oem407_return_oem(&e.d) == 0);
+    assert(e.d.audio_retry_pending && e.d.audio_retry_due_ms == 1100);
+    for (unsigned i = 0; i < 3; i++) {
+        e.f.clock_ms = 1100 + i * 100;
+        assert(jr_oem407_audio_retry_update(&e.d) == 0);
+        assert(e.d.stage == JR_OEM407_FALLBACK);
+        assert(e.f.audio_route_calls == 2 + (int)i);
+        assert(e.f.rear_set_calls == 1 && e.f.display_calls == 1);
+        assert(e.d.audio_retry_attempts == i + 1 &&
+               e.d.audio_retries == i + 1 &&
+               e.d.audio_retry_failures == i + 1);
+    }
+    assert(e.d.audio_retry_exhausted && !e.d.audio_retry_pending &&
+           e.d.audio_retry_due_ms == 0 && e.d.audio_retry_attempts == 3);
+    assert(e.d.audio_route_errors == 4 && e.d.audio_routes == 0);
+    int routes = e.f.audio_route_calls;
+    int bt_sets = e.f.bt_set_calls;
+    e.f.clock_ms = 10000;
+    assert(jr_oem407_audio_retry_update(&e.d) == 0);
+    assert(e.d.stage == JR_OEM407_FALLBACK &&
+           e.f.audio_route_calls == routes &&
+           e.f.bt_set_calls == bt_sets &&
+           e.f.rear_set_calls == 1 && e.f.display_calls == 1);
+
+    /* A manual return after exhaustion succeeds and clears retry state. */
+    e.f.audio_route_result = 1;
+    assert(jr_oem407_return_oem(&e.d) == 1);
+    assert(e.d.stage == JR_OEM407_OEM && e.d.restores == 1);
+    assert(e.f.audio_route_calls == routes + 1 &&
+           e.d.audio_routes == 1 && e.f.display_calls == 2 &&
+           e.f.rear_set_calls == 2);
+    assert(!e.d.audio_retry_pending && !e.d.audio_retry_exhausted &&
+           e.d.audio_retry_attempts == 0 && e.d.audio_retry_due_ms == 0);
+
+    /* A fresh session repeats the bounded retry cycle from the start. */
+    assert(jr_oem407_carplay(&e.d) == 1);
+    e.f.bt.enabled = 0;
+    e.f.bt.connected = 0;
+    e.f.bt.profile = 0;
+    e.f.rear = 0;
+    e.f.clock_ms = 20000;
+    e.f.audio_route_result = 0;
+    int cycle_routes = e.f.audio_route_calls;
+    assert(jr_oem407_return_oem(&e.d) == 0);
+    assert(e.d.audio_retry_pending && !e.d.audio_retry_exhausted &&
+           e.d.audio_retry_attempts == 0 &&
+           e.d.audio_retry_due_ms == 20100);
+    e.f.clock_ms = 20100;
+    assert(jr_oem407_audio_retry_update(&e.d) == 0);
+    assert(e.d.audio_retry_attempts == 1 && e.d.audio_retry_pending &&
+           e.d.audio_retry_due_ms == 20200);
+    e.f.audio_route_result = 1;
+    e.f.clock_ms = 20200;
+    assert(jr_oem407_audio_retry_update(&e.d) == 1);
+    assert(e.d.stage == JR_OEM407_OEM && e.d.restores == 2);
+    assert(e.f.audio_route_calls == cycle_routes + 3);
+    assert(e.d.audio_retries == 5 && e.d.audio_retry_failures == 4 &&
+           e.d.audio_retry_successes == 1);
+    assert(!e.d.audio_retry_pending && !e.d.audio_retry_exhausted &&
+           e.d.audio_retry_attempts == 0);
+    assert(jr_oem407_audio_retry_update(NULL) == -1);
+}
+
 int main(void)
 {
     test_init();
@@ -413,6 +564,7 @@ int main(void)
     test_return_oem();
     test_return_failures();
     test_audio_route_handoff();
+    test_audio_retry();
     puts("PASS oem407: factory Bluetooth guarded through CarPlay/disconnect, "
          "OEM restore with rear camera and display");
     return 0;
