@@ -15,6 +15,14 @@ enum {
     JR_SETTINGS407_DEFAULT_RATE = 48000,
     JR_SETTINGS407_DEFAULT_CHANNELS = 2
 };
+enum jr_settings407_error {
+    JR_SETTINGS407_ERR_NONE = 0,
+    JR_SETTINGS407_ERR_LENGTH,
+    JR_SETTINGS407_ERR_MAGIC,
+    JR_SETTINGS407_ERR_VERSION,
+    JR_SETTINGS407_ERR_CHECKSUM,
+    JR_SETTINGS407_ERR_RANGE
+};
 
 struct jr_settings407_data {
     uint16_t touch_x_min, touch_x_max;
@@ -48,4 +56,11 @@ int jr_settings407_set_touch(struct jr_settings407 *, uint16_t x_min,
 int jr_settings407_set_audio(struct jr_settings407 *, int big_endian,
                              unsigned rate, unsigned channels);
 int jr_settings407_save(struct jr_settings407 *);
+/* Versioned blob export/parse and transactional replacement of all settings. */
+int jr_settings407_export(const struct jr_settings407 *, uint8_t *blob,
+                          size_t cap);
+int jr_settings407_parse(const uint8_t *blob, size_t length,
+                         struct jr_settings407_data *out, int *error);
+int jr_settings407_import(struct jr_settings407 *,
+                          const struct jr_settings407_data *);
 #endif

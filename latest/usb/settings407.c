@@ -112,25 +112,41 @@ static void encode_blob(const struct jr_settings407_data *d, uint8_t *blob)
     put_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4, sum);
 }
 
-static void load(struct jr_settings407 *s)
+int jr_settings407_export(const struct jr_settings407 *s, uint8_t *blob,
+                          size_t cap)
 {
-    uint8_t blob[JR_SETTINGS407_BLOB_SIZE];
-    size_t length = 0;
-    clear_bytes(blob, sizeof blob);
-    set_defaults(&s->data);
-    s->loaded_valid = 0;
-    if (!s->ops->read(s->ops->ctx, blob, sizeof blob, &length)) {
-        s->load_errors++;
-        return;
+    if (!s || !s->active || !blob || cap < JR_SETTINGS407_BLOB_SIZE)
+        return 0;
+    if (!valid_touch(&s->data) || !valid_audio(&s->data)) return 0;
+    encode_blob(&s->data, blob);
+    return JR_SETTINGS407_BLOB_SIZE;
+}
+
+int jr_settings407_parse(const uint8_t *blob, size_t length,
+                         struct jr_settings407_data *out, int *error)
+{
+    if (error) *error = JR_SETTINGS407_ERR_NONE;
+    if (!blob || !out) {
+        if (error) *error = JR_SETTINGS407_ERR_LENGTH;
+        return 0;
     }
-    if (length == 0) return;
-    if (length != JR_SETTINGS407_BLOB_SIZE ||
-        blob[0] != 'J' || blob[1] != 'S' || blob[2] != '4' ||
-        blob[3] != '7' || blob[4] != JR_SETTINGS407_VERSION ||
-        get_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4) !=
-            crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4)) {
-        s->corrupt++;
-        return;
+    if (length != JR_SETTINGS407_BLOB_SIZE) {
+        if (error) *error = JR_SETTINGS407_ERR_LENGTH;
+        return 0;
+    }
+    if (blob[0] != 'J' || blob[1] != 'S' || blob[2] != '4' ||
+        blob[3] != '7') {
+        if (error) *error = JR_SETTINGS407_ERR_MAGIC;
+        return 0;
+    }
+    if (blob[4] != JR_SETTINGS407_VERSION) {
+        if (error) *error = JR_SETTINGS407_ERR_VERSION;
+        return 0;
+    }
+    if (get_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4) !=
+        crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4)) {
+        if (error) *error = JR_SETTINGS407_ERR_CHECKSUM;
+        return 0;
     }
     struct jr_settings407_data d;
     d.touch_x_min = get_u16(blob + 10);
@@ -144,7 +160,30 @@ static void load(struct jr_settings407 *s)
     d.pcm_rate = get_u32(blob + 18);
     d.pcm_channels = get_u32(blob + 22);
     if (!valid_touch(&d) || !valid_audio(&d)) {
-        s->rejected++;
+        if (error) *error = JR_SETTINGS407_ERR_RANGE;
+        return 0;
+    }
+    copy_data(out, &d);
+    return 1;
+}
+
+static void load(struct jr_settings407 *s)
+{
+    uint8_t blob[JR_SETTINGS407_BLOB_SIZE];
+    size_t length = 0;
+    clear_bytes(blob, sizeof blob);
+    set_defaults(&s->data);
+    s->loaded_valid = 0;
+    if (!s->ops->read(s->ops->ctx, blob, sizeof blob, &length)) {
+        s->load_errors++;
+        return;
+    }
+    if (length == 0) return;
+    struct jr_settings407_data d;
+    int error = JR_SETTINGS407_ERR_NONE;
+    if (!jr_settings407_parse(blob, length, &d, &error)) {
+        if (error == JR_SETTINGS407_ERR_RANGE) s->rejected++;
+        else s->corrupt++;
         return;
     }
     copy_data(&s->data, &d);
@@ -225,6 +264,24 @@ int jr_settings407_set_audio(struct jr_settings407 *s, int big_endian,
     struct jr_settings407_data old;
     copy_data(&old, &s->data);
     copy_data(&s->data, &next);
+    if (!jr_settings407_save(s)) {
+        copy_data(&s->data, &old);
+        return 0;
+    }
+    return 1;
+}
+
+int jr_settings407_import(struct jr_settings407 *s,
+                          const struct jr_settings407_data *in)
+{
+    if (!s || !s->active || !in) return 0;
+    if (!valid_touch(in) || !valid_audio(in)) {
+        s->rejected++;
+        return 0;
+    }
+    struct jr_settings407_data old;
+    copy_data(&old, &s->data);
+    copy_data(&s->data, in);
     if (!jr_settings407_save(s)) {
         copy_data(&s->data, &old);
         return 0;

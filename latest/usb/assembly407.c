@@ -248,6 +248,104 @@ static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
                                              swap_xy, invert_x, invert_y);
 }
 
+static int platform_backup_open_write(void *ctx, const char *path)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->backup_open_write) return 0;
+    return a->ops->backup_open_write(a->ops->ctx, path) ? 1 : 0;
+}
+
+static int platform_backup_write(void *ctx, const uint8_t *data,
+                                 size_t length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->backup_write) return 0;
+    return a->ops->backup_write(a->ops->ctx, data, length) ? 1 : 0;
+}
+
+static void platform_backup_close_write(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->backup_close_write)
+        a->ops->backup_close_write(a->ops->ctx);
+}
+
+static int platform_backup_open_read(void *ctx, const char *path,
+                                     size_t *size)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->backup_open_read) return 0;
+    return a->ops->backup_open_read(a->ops->ctx, path, size) ? 1 : 0;
+}
+
+static int platform_backup_read(void *ctx, uint8_t *buffer, size_t cap,
+                                size_t *length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->backup_read) return 0;
+    return a->ops->backup_read(a->ops->ctx, buffer, cap, length) ? 1 : 0;
+}
+
+static void platform_backup_close_read(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->backup_close_read)
+        a->ops->backup_close_read(a->ops->ctx);
+}
+
+static void copy_settings_data(struct jr_settings407_data *dst,
+                               const struct jr_settings407_data *src)
+{
+    dst->touch_x_min = src->touch_x_min;
+    dst->touch_x_max = src->touch_x_max;
+    dst->touch_y_min = src->touch_y_min;
+    dst->touch_y_max = src->touch_y_max;
+    dst->swap_xy = src->swap_xy;
+    dst->invert_x = src->invert_x;
+    dst->invert_y = src->invert_y;
+    dst->pcm_big_endian = src->pcm_big_endian;
+    dst->pcm_rate = src->pcm_rate;
+    dst->pcm_channels = src->pcm_channels;
+}
+
+static int apply_settings_data(struct jr_assembly407 *a,
+                               const struct jr_settings407_data *data)
+{
+    if (!a || !a->active || !a->settings_enabled || !data) return 0;
+    const struct jr_settings407_data *current =
+        jr_settings407_data(&a->settings);
+    if (!current) return 0;
+    struct jr_settings407_data old;
+    copy_settings_data(&old, current);
+    if (!jr_settings407_import(&a->settings, data)) return 0;
+    if (!jr_display407_calibrate(&a->display, data->touch_x_min,
+                                 data->touch_x_max, data->touch_y_min,
+                                 data->touch_y_max, data->swap_xy,
+                                 data->invert_x, data->invert_y)) {
+        (void)jr_settings407_import(&a->settings, &old);
+        return 0;
+    }
+    if (!jr_media407_configure(&a->media, data->pcm_big_endian,
+                               data->pcm_rate, data->pcm_channels)) {
+        (void)jr_display407_calibrate(&a->display, old.touch_x_min,
+                                      old.touch_x_max, old.touch_y_min,
+                                      old.touch_y_max, old.swap_xy,
+                                      old.invert_x, old.invert_y);
+        (void)jr_settings407_import(&a->settings, &old);
+        return 0;
+    }
+    int be = jr_media407_pcm_big_endian(&a->media);
+    a->media_ops.pcm_big_endian = be;
+    a->bridge_ops.pcm_big_endian = be;
+    a->bridge.table.media.pcm_big_endian = be;
+    return 1;
+}
+
+static int backup_apply(void *ctx, const struct jr_settings407_data *data)
+{
+    return apply_settings_data(ctx, data);
+}
+
 /* Platform OEM adapters. Display restore is driven by display407 during the
  * coordinated session restore unless display ownership is already released. */
 static int platform_bluetooth_get(void *ctx, struct jr_oem407_bluetooth *out)
@@ -670,6 +768,35 @@ static int prepare_calibration(struct jr_assembly407 *a,
     return 1;
 }
 
+static int backup_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops->backup_open_write || ops->backup_write ||
+        ops->backup_close_write || ops->backup_open_read ||
+        ops->backup_read || ops->backup_close_read;
+}
+
+static int prepare_backup(struct jr_assembly407 *a,
+                          const struct jr_assembly407_ops *ops)
+{
+    if (!backup_configured(ops)) return 1;
+    if (!ops->backup_open_write || !ops->backup_write ||
+        !ops->backup_close_write || !ops->backup_open_read ||
+        !ops->backup_read || !ops->backup_close_read ||
+        !a->settings_enabled) return 0;
+    struct jr_backup407_ops *o = &a->backup_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    o->open_read = platform_backup_open_read;
+    o->read = platform_backup_read;
+    o->close_read = platform_backup_close_read;
+    o->apply = backup_apply;
+    if (jr_backup407_init(&a->backup, o) != 0) return 0;
+    a->backup_enabled = 1;
+    return 1;
+}
+
 static int prepare_bridge(struct jr_assembly407 *a,
                           const struct jr_assembly407_ops *ops)
 {
@@ -744,6 +871,8 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_calibration(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_CALIBRATION,
                     "assembly-calibration");
+    if (!prepare_backup(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_bridge(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
     if (!prepare_button(a, ops))
@@ -899,4 +1028,31 @@ int jr_assembly407_touch_calibration_result(const struct jr_assembly407 *a)
     if (!a || !a->active || !a->calibration_enabled)
         return JR_CALIBRATION407_RESULT_NONE;
     return jr_calibration407_result(&a->calibration);
+}
+
+int jr_assembly407_backup_settings(struct jr_assembly407 *a, const char *path)
+{
+    if (!a || !a->active || !a->backup_enabled)
+        return JR_BACKUP407_ERR_INPUT;
+    return jr_backup407_write(&a->backup, &a->settings, path);
+}
+
+int jr_assembly407_restore_settings(struct jr_assembly407 *a,
+                                    const char *path)
+{
+    if (!a || !a->active || !a->backup_enabled)
+        return JR_BACKUP407_ERR_INPUT;
+    return jr_backup407_restore(&a->backup, path);
+}
+
+int jr_assembly407_backup_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->backup_enabled)
+        return JR_BACKUP407_ERR_INPUT;
+    return jr_backup407_result(&a->backup);
+}
+
+const char *jr_assembly407_backup_message(const struct jr_assembly407 *a)
+{
+    return jr_backup407_result_name(jr_assembly407_backup_result(a));
 }

@@ -58,6 +58,14 @@ struct fake {
     int screen_circle_calls, screen_text_calls, screen_present_calls;
     int screen_header_seen, screen_hint_seen, screen_success_seen;
     int screen_green_lines, screen_orange_fills;
+    uint8_t backup_data[128];
+    size_t backup_length;
+    int backup_present;
+    int backup_open_write_calls, backup_write_calls, backup_close_write_calls;
+    int backup_open_read_calls, backup_read_calls, backup_close_read_calls;
+    int backup_open_write_fail, backup_write_fail;
+    int backup_open_read_fail, backup_read_fail;
+    size_t backup_read_pos;
 };
 
 static struct fake f;
@@ -525,6 +533,66 @@ static int screen_present(void *ctx)
     return 1;
 }
 
+static int backup_open_write(void *ctx, const char *path)
+{
+    assert(ctx == &f && path && !strcmp(path, "settings.bak"));
+    f.backup_open_write_calls++;
+    if (f.backup_open_write_fail) return 0;
+    f.backup_length = 0;
+    f.backup_present = 0;
+    return 1;
+}
+
+static int backup_write(void *ctx, const uint8_t *data, size_t length)
+{
+    assert(ctx == &f && data && length <= sizeof f.backup_data);
+    f.backup_write_calls++;
+    if (f.backup_write_fail) return 0;
+    memcpy(f.backup_data, data, length);
+    f.backup_length = length;
+    f.backup_present = 1;
+    return 1;
+}
+
+static void backup_close_write(void *ctx)
+{
+    assert(ctx == &f);
+    f.backup_close_write_calls++;
+}
+
+static int backup_open_read(void *ctx, const char *path, size_t *size)
+{
+    assert(ctx == &f && path && !strcmp(path, "settings.bak") && size);
+    f.backup_open_read_calls++;
+    if (f.backup_open_read_fail || !f.backup_present) return 0;
+    f.backup_read_pos = 0;
+    *size = f.backup_length;
+    return 1;
+}
+
+static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
+{
+    assert(ctx == &f && buffer && length && cap > 0);
+    f.backup_read_calls++;
+    if (f.backup_read_fail) return 0;
+    if (f.backup_read_pos >= f.backup_length) {
+        *length = 0;
+        return 1;
+    }
+    size_t remaining = f.backup_length - f.backup_read_pos;
+    size_t take = remaining < cap ? remaining : cap;
+    memcpy(buffer, f.backup_data + f.backup_read_pos, take);
+    f.backup_read_pos += take;
+    *length = take;
+    return 1;
+}
+
+static void backup_close_read(void *ctx)
+{
+    assert(ctx == &f);
+    f.backup_close_read_calls++;
+}
+
 static int admit(void *ctx)
 {
     assert(ctx == &f);
@@ -888,6 +956,11 @@ static void test_prep_errors(void)
     bad.screen_clear = screen_clear;
     expect_error(&bad, JR_ASSEMBLY407_ERR_CALIBRATION,
                  "assembly-calibration");
+
+    reset_env();
+    bad = ops;
+    bad.backup_open_write = backup_open_write;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
 }
 
 static void test_boot_failure_and_retry(void)
@@ -1563,6 +1636,124 @@ static void test_touch_calibration_screen(void)
            JR_CALIBRATION407_RESULT_NONE);
 }
 
+static void test_usb_settings_backup_restore(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.backup_enabled && a.settings_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_set_audio_settings(&a, 0, 48000, 2) == 1);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.backup_present && f.backup_length == 32 &&
+           f.backup_open_write_calls == 1 && f.backup_write_calls == 1 &&
+           f.backup_close_write_calls == 1);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK &&
+           !strcmp(jr_assembly407_backup_message(&a), "ok"));
+    uint8_t valid[64];
+    memcpy(valid, f.backup_data, sizeof valid);
+
+    assert(jr_assembly407_set_touch_settings(&a, 0, 500, 0, 800,
+                                             1, 1, 0) == 1);
+    assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    assert(a.display.touch_x_max == 500 && a.display.swap_xy == 1 &&
+           a.display.invert_x == 1);
+    assert(a.media.pcm_big_endian == 1 && a.media.default_rate == 44100 &&
+           a.media.default_channels == 1);
+    int writes = f.settings_write_calls;
+
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK &&
+           !strcmp(jr_assembly407_backup_message(&a), "ok"));
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 100 && d->touch_x_max == 1000 &&
+           d->touch_y_min == 200 && d->touch_y_max == 2000 &&
+           d->swap_xy == 0 && d->invert_x == 0 && d->invert_y == 0 &&
+           d->pcm_big_endian == 0 && d->pcm_rate == 48000 &&
+           d->pcm_channels == 2);
+    assert(a.display.touch_x_max == 1000 && a.display.swap_xy == 0 &&
+           a.display.invert_x == 0);
+    assert(a.media.pcm_big_endian == 0 && a.media.default_rate == 48000 &&
+           a.media.default_channels == 2);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(v2->media.pcm_big_endian == 0);
+    assert(f.settings_write_calls == writes + 1);
+
+    assert(jr_assembly407_set_touch_settings(&a, 0, 500, 0, 800,
+                                             1, 1, 0) == 1);
+    assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    writes = f.settings_write_calls;
+
+    memcpy(f.backup_data, valid, sizeof valid);
+    f.backup_length = 32;
+    f.backup_data[31] ^= 0x80;
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_CHECKSUM);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_ERR_CHECKSUM &&
+           !strcmp(jr_assembly407_backup_message(&a),
+                   "backup-checksum-mismatch"));
+    assert(f.settings_write_calls == writes);
+    assert(a.display.touch_x_max == 500 && a.display.invert_x == 1 &&
+           a.media.default_rate == 44100 && a.media.default_channels == 1);
+    assert(a.settings.rejected == 0);
+
+    memcpy(f.backup_data, valid, sizeof valid);
+    f.backup_length = 20;
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_INCOMPLETE);
+    assert(!strcmp(jr_assembly407_backup_message(&a),
+                   "backup-incomplete"));
+    assert(f.settings_write_calls == writes);
+    assert(a.display.touch_x_max == 500 && a.media.default_rate == 44100);
+
+    f.backup_present = 0;
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_FILE);
+    assert(!strcmp(jr_assembly407_backup_message(&a), "usb-file-error"));
+    assert(f.settings_write_calls == writes);
+
+    memcpy(f.backup_data, valid, sizeof valid);
+    f.backup_length = 32;
+    f.backup_present = 1;
+    f.settings_write_fail = 1;
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_SAVE);
+    assert(!strcmp(jr_assembly407_backup_message(&a), "apply-failed"));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 500 && d->swap_xy == 1 &&
+           d->pcm_big_endian == 1 && d->pcm_rate == 44100);
+    assert(a.display.touch_x_max == 500 && a.display.invert_x == 1 &&
+           a.media.pcm_big_endian == 1 && a.media.default_rate == 44100 &&
+           a.media.default_channels == 1);
+    f.settings_write_fail = 0;
+
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 1000 && d->pcm_rate == 48000 &&
+           a.display.touch_x_max == 1000 && a.media.default_rate == 48000);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_backup_settings(NULL, "settings.bak") ==
+           JR_BACKUP407_ERR_INPUT);
+    assert(jr_assembly407_restore_settings(NULL, "settings.bak") ==
+           JR_BACKUP407_ERR_INPUT);
+    assert(jr_assembly407_backup_result(NULL) == JR_BACKUP407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_backup_message(NULL), "invalid-input"));
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -1574,6 +1765,7 @@ int main(void)
     test_audio_pop_suppression();
     test_settings_persistence();
     test_touch_calibration_screen();
+    test_usb_settings_backup_restore();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;
