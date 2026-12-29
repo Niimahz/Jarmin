@@ -45,6 +45,10 @@ struct jr_display407_ops {
     uint32_t (*time_ms)(void *);
     unsigned backlight_normal, backlight_dim;
     uint32_t idle_dim_ms, idle_off_ms;
+    /* Optional ambient light callback (0..1000) and automatic brightness
+     * range in per-mille. */
+    int (*ambient_read)(void *, unsigned *level);
+    unsigned ambient_min, ambient_max;
 };
 
 struct jr_display407 {
@@ -69,6 +73,9 @@ struct jr_display407 {
     uint32_t last_activity_ms;
     unsigned backlight_writes, backlight_errors;
     unsigned dim_count, off_count, wake_count;
+    int ambient_enabled;
+    unsigned ambient_min, ambient_max;
+    unsigned ambient_reads, ambient_errors;
 };
 
 int jr_display407_init(struct jr_display407 *,
@@ -90,4 +97,6 @@ int jr_display407_idle_update(struct jr_display407 *);
 int jr_display407_idle_state(const struct jr_display407 *);
 int jr_display407_idle_inhibit(struct jr_display407 *, int inhibit);
 int jr_display407_idle_wake(struct jr_display407 *);
+int jr_display407_set_ambient_range(struct jr_display407 *, unsigned min,
+                                    unsigned max);
 #endif

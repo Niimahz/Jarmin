@@ -138,6 +138,13 @@ static uint32_t platform_display_time_ms(void *ctx)
     return a->ops->display_time_ms(a->ops->ctx);
 }
 
+static int platform_ambient_read(void *ctx, unsigned *level)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->ambient_read || !level) return 0;
+    return a->ops->ambient_read(a->ops->ctx, level) ? 1 : 0;
+}
+
 /* Platform PCM output/microphone adapters. */
 static int platform_pcm_open(void *ctx, int rate, int channels, int big_endian)
 {
@@ -802,6 +809,9 @@ static int prepare_display(struct jr_assembly407 *a,
     o->backlight_dim = ops->backlight_dim;
     o->idle_dim_ms = ops->idle_dim_ms;
     o->idle_off_ms = ops->idle_off_ms;
+    o->ambient_read = ops->ambient_read ? platform_ambient_read : NULL;
+    o->ambient_min = ops->ambient_min;
+    o->ambient_max = ops->ambient_max;
     return jr_display407_init(&a->display, o) == 0;
 }
 
@@ -1350,4 +1360,11 @@ int jr_assembly407_display_idle_state(const struct jr_assembly407 *a)
 {
     if (!a || !a->active) return JR_DISPLAY407_IDLE_AWAKE;
     return jr_display407_idle_state(&a->display);
+}
+
+int jr_assembly407_set_ambient_range(struct jr_assembly407 *a, unsigned min,
+                                     unsigned max)
+{
+    if (!a || !a->active) return 0;
+    return jr_display407_set_ambient_range(&a->display, min, max);
 }

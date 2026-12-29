@@ -72,6 +72,8 @@ struct jr_assembly407_ops {
     uint32_t (*display_time_ms)(void *);
     unsigned backlight_normal, backlight_dim;
     uint32_t idle_dim_ms, idle_off_ms;
+    int (*ambient_read)(void *, unsigned *level);
+    unsigned ambient_min, ambient_max;
     /* PCM output and microphone platform callbacks. */
     int (*pcm_open)(void *, int, int, int);
     int (*pcm_write)(void *, const uint8_t *, size_t, uint32_t);
@@ -222,4 +224,6 @@ int jr_assembly407_usb_guard_count(struct jr_assembly407 *, unsigned *count);
 int jr_assembly407_usb_guard_state(const struct jr_assembly407 *);
 int jr_assembly407_display_idle_update(struct jr_assembly407 *);
 int jr_assembly407_display_idle_state(const struct jr_assembly407 *);
+int jr_assembly407_set_ambient_range(struct jr_assembly407 *, unsigned min,
+                                     unsigned max);
 #endif

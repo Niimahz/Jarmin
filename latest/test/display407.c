@@ -31,6 +31,8 @@ struct fake {
     unsigned backlight_value;
     unsigned backlight_log[32], backlight_log_count;
     uint32_t now;
+    unsigned ambient_level;
+    int ambient_fail, ambient_calls;
     struct jr_display407 *dev;
 };
 
@@ -132,6 +134,14 @@ static uint32_t cb_time(void *ctx)
 {
     struct fake *f = ctx;
     return f->now;
+}
+
+static int cb_ambient(void *ctx, unsigned *level)
+{
+    struct fake *f = ctx;
+    f->ambient_calls++;
+    if (!f->ambient_fail) *level = f->ambient_level;
+    return f->ambient_fail ? 0 : 1;
 }
 
 static void fill_ops(struct env *v, int invert_x, int invert_y, int swap_xy,
@@ -713,6 +723,141 @@ static void test_idle_sleep_wake_restore(void)
     assert(jr_display407_idle_inhibit(&v.d, 1) == 0);
     assert(jr_display407_idle_wake(&v.d) == 0);
     assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(jr_display407_set_ambient_range(&v.d, 100, 400) == 0);
+}
+
+static void test_ambient_backlight(void)
+{
+    struct env v;
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.backlight = cb_backlight;
+    v.ops.time_ms = cb_time;
+    v.ops.backlight_normal = 1000;
+    v.ops.backlight_dim = 250;
+    v.ops.idle_dim_ms = 1000;
+    v.ops.idle_off_ms = 2500;
+    v.ops.ambient_read = cb_ambient;
+    v.ops.ambient_min = 200;
+    v.ops.ambient_max = 900;
+    v.f.now = 0;
+    v.f.ambient_level = 0;
+    assert(jr_display407_init(&v.d, &v.ops) == 0);
+    assert(v.d.idle_enabled && v.d.ambient_enabled &&
+           v.d.ambient_min == 200 && v.d.ambient_max == 900);
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(v.f.backlight_calls == 1 && v.f.backlight_value == 200 &&
+           v.d.backlight_level == 200 && v.d.ambient_reads == 1);
+    assert(jr_display407_video_config(&v.d, 320, 240, 30, NULL, 0) == 1);
+
+    v.f.ambient_level = 500;
+    v.f.now = 100;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_value == 550 && v.d.backlight_level == 550);
+    v.f.ambient_level = 1000;
+    v.f.now = 200;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_value == 900 && v.d.backlight_level == 900);
+
+    v.f.ambient_level = 2000;
+    v.f.now = 300;
+    int calls = v.f.backlight_calls;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_value == 1000 && v.d.backlight_level == 1000);
+    assert(v.d.ambient_errors == 1 && v.f.backlight_calls == calls + 1);
+    v.f.ambient_fail = 1;
+    v.f.now = 400;
+    calls = v.f.backlight_calls;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_value == 1000 && v.d.ambient_errors == 2 &&
+           v.f.backlight_calls == calls);
+    v.f.ambient_fail = 0;
+
+    /* Brightness range changes apply immediately while awake. */
+    v.f.ambient_level = 0;
+    v.f.now = 500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_value == 200);
+    int reads = v.f.ambient_reads;
+    assert(jr_display407_set_ambient_range(&v.d, 100, 400) == 1);
+    assert(v.f.backlight_value == 100 && v.d.ambient_min == 100 &&
+           v.d.ambient_max == 400 && v.f.ambient_reads == reads + 1);
+    assert(jr_display407_set_ambient_range(&v.d, 0, 400) == 0);
+    assert(jr_display407_set_ambient_range(&v.d, 100, 1001) == 0);
+    assert(jr_display407_set_ambient_range(&v.d, 500, 400) == 0);
+    assert(v.d.ambient_min == 100 && v.d.ambient_max == 400 &&
+           v.f.backlight_value == 100);
+    assert(jr_display407_set_ambient_range(NULL, 100, 400) == 0);
+    v.f.ambient_level = 500;
+    v.f.now = 600;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_value == 250);
+
+    /* Idle dim/off still override automatic brightness. */
+    v.f.ambient_level = 1000;
+    v.f.now = 1000;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_DIMMED);
+    assert(v.f.backlight_value == 250);
+    v.f.now = 2500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_OFF);
+    assert(v.f.backlight_value == 0);
+
+    /* Wake applies the latest ambient brightness and keeps the touch. */
+    v.f.ambient_level = 0;
+    v.f.now = 3000;
+    add_sample(&v, 250, 500, 1);
+    struct rhb_event ev;
+    assert(jr_display407_poll(&v.d, &ev, 1) == 1);
+    assert(ev.phase == JR_DISPLAY407_PHASE_DOWN &&
+           jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(v.f.backlight_value == 100 && v.d.backlight_level == 100);
+
+    /* OEM return reapplies ambient brightness instead of a fixed level. */
+    v.f.now = 6500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_OFF);
+    v.f.ambient_level = 1000;
+    jr_display407_display_restore(&v.d);
+    assert(!v.d.display_owned &&
+           jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(v.f.backlight_value == 400 && v.d.backlight_level == 400);
+
+    /* Calibration inhibition does not disturb the current brightness. */
+    v.f.now = 7000;
+    v.f.ambient_level = 500;
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(v.f.backlight_value == 250);
+    assert(jr_display407_idle_inhibit(&v.d, 1) == 1);
+    v.f.ambient_level = 1000;
+    v.f.now = 20000;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE &&
+           v.f.backlight_value == 250);
+    assert(jr_display407_idle_inhibit(&v.d, 0) == 1);
+    v.f.now = 20100;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_value == 400);
+
+    /* Invalid automatic brightness configurations are rejected. */
+    struct jr_display407_ops bad = v.ops;
+    bad.ambient_min = 0;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad = v.ops;
+    bad.ambient_max = 1001;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad = v.ops;
+    bad.ambient_min = 950;
+    bad.ambient_max = 900;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad = v.ops;
+    bad.ambient_read = NULL;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.ambient_read = cb_ambient;
+    v.ops.ambient_min = 200;
+    v.ops.ambient_max = 900;
+    assert(jr_display407_init(&v.d, &v.ops) < 0);
 }
 
 int main(void)
@@ -727,6 +872,7 @@ int main(void)
     test_touch_queue_and_errors();
     test_calibration_update();
     test_idle_sleep_wake_restore();
+    test_ambient_backlight();
     puts("PASS display407: Annex-B video presentation and calibrated touch events");
     return 0;
 }

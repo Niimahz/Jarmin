@@ -78,6 +78,8 @@ struct fake {
     uint32_t display_now;
     int backlight_calls;
     unsigned backlight_value;
+    unsigned ambient_level;
+    int ambient_fail, ambient_calls;
     uint32_t usb_now;
     unsigned usb_count;
     int usb_count_result, usb_count_calls;
@@ -672,6 +674,15 @@ static uint32_t display_time_ms(void *ctx)
     return f.display_now;
 }
 
+static int ambient_read(void *ctx, unsigned *level)
+{
+    assert(ctx == &f && level);
+    f.ambient_calls++;
+    if (f.ambient_fail) return 0;
+    *level = f.ambient_level;
+    return 1;
+}
+
 static uint32_t usb_time_ms(void *ctx)
 {
     assert(ctx == &f);
@@ -1169,6 +1180,10 @@ static void test_prep_errors(void)
     reset_env();
     bad = ops;
     bad.backlight = backlight;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
+    reset_env();
+    bad = ops;
+    bad.ambient_read = ambient_read;
     expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
 }
 
@@ -2568,6 +2583,81 @@ static void test_audio_route_handoff(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_ambient_backlight(void)
+{
+    reset_env();
+    ops.backlight = backlight;
+    ops.display_time_ms = display_time_ms;
+    ops.backlight_normal = 1000;
+    ops.backlight_dim = 250;
+    ops.idle_dim_ms = 1000;
+    ops.idle_off_ms = 2500;
+    ops.ambient_read = ambient_read;
+    ops.ambient_min = 200;
+    ops.ambient_max = 900;
+    f.display_now = 0;
+    f.ambient_level = 0;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.display.idle_enabled && a.display.ambient_enabled);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.backlight_value == 200 && f.ambient_calls >= 1);
+
+    f.ambient_level = 500;
+    f.display_now = 100;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(f.backlight_value == 550);
+    f.ambient_level = 2000;
+    f.display_now = 200;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(f.backlight_value == 1000 && a.display.ambient_errors == 1);
+    f.ambient_fail = 1;
+    f.ambient_level = 500;
+    f.display_now = 300;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(f.backlight_value == 1000 && a.display.ambient_errors == 2);
+    f.ambient_fail = 0;
+
+    f.ambient_level = 0;
+    f.display_now = 400;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(f.backlight_value == 200);
+    assert(jr_assembly407_set_ambient_range(&a, 100, 400) == 1);
+    assert(f.backlight_value == 100);
+    assert(jr_assembly407_set_ambient_range(&a, 0, 400) == 0);
+    assert(jr_assembly407_set_ambient_range(&a, 500, 400) == 0);
+    assert(a.display.ambient_min == 100 && a.display.ambient_max == 400);
+    f.ambient_level = 1000;
+    f.display_now = 500;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(f.backlight_value == 400);
+
+    f.display_now = 1000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_DIMMED);
+    assert(f.backlight_value == 250);
+    f.display_now = 2500;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) == JR_DISPLAY407_IDLE_OFF);
+    assert(f.backlight_value == 0);
+
+    f.ambient_level = 500;
+    base->display_restore(base->ctx);
+    assert(!a.display.display_owned);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(f.backlight_value == 250);
+    f.display_now = 90000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_set_ambient_range(&a, 100, 400) == 0);
+    assert(jr_assembly407_set_ambient_range(NULL, 100, 400) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -2587,6 +2677,7 @@ int main(void)
     test_output_settings_persistence();
     test_display_idle_sleep();
     test_audio_route_handoff();
+    test_ambient_backlight();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;
