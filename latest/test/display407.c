@@ -777,7 +777,7 @@ static void test_ambient_backlight(void)
     v.f.now = 500;
     assert(jr_display407_idle_update(&v.d) == 1);
     assert(v.f.backlight_value == 200);
-    int reads = v.d.ambient_reads;
+    unsigned reads = v.d.ambient_reads;
     assert(jr_display407_set_ambient_range(&v.d, 100, 400) == 1);
     assert(v.f.backlight_value == 100 && v.d.ambient_min == 100 &&
            v.d.ambient_max == 400 && v.d.ambient_reads == reads + 1);
