@@ -167,15 +167,15 @@ static void test_release_bounce_and_partial_poll(void)
     assert(jr_button407_poll(&button, ev, 8) == 1);
     assert(ev[0].phase == JR_BUTTON407_PHASE_DOWN);
 
-    assert(feed(1200, 0) == 1);
-    assert(feed(1210, 0) == 1);
-    assert(feed(1215, 1) == 1);
-    assert(feed(1220, 0) == 1);
-    assert(feed(1239, 0) == 1);
+    assert(feed(1130, 0) == 1);
+    assert(feed(1140, 0) == 1);
+    assert(feed(1145, 1) == 1);
+    assert(feed(1150, 0) == 1);
+    assert(feed(1169, 0) == 1);
     assert(jr_button407_poll(&button, ev, 8) == 0);
     assert(button.releases == 0 && f.short_calls == 0 &&
            button.bounces >= 1);
-    assert(feed(1240, 0) == 1);
+    assert(feed(1170, 0) == 1);
     assert(button.releases == 1 && f.short_calls == 1);
     assert(jr_button407_poll(&button, ev, 8) == 2);
     assert(ev[0].phase == JR_BUTTON407_PHASE_SHORT &&
