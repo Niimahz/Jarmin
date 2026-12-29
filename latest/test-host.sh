@@ -45,6 +45,8 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/snapshot.c usb/r
 "$build/replay_front" "$build/front-recorded.replay"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_report.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/report_front.c -o "$build/report_front"
 "$build/report_front" front-routes.json
+cc -std=c11 -Wall -Wextra -Werror -Iusb -Iradio test/bridge407.c usb/bridge407.c -o "$build/bridge407"
+"$build/bridge407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_bind.c radio/pnd_profile.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c usb/usb_probe.c test/front_recovery.c -o "$build/front_recovery"
 "$build/front_recovery"
 cc -std=c11 -Wall -Wextra -Werror -Iusb radio/early_usb.c radio/front_audio.c radio/snapshot.c usb/radio_decode.c usb/front_probe.c test/front_audio.c -o "$build/front_audio"

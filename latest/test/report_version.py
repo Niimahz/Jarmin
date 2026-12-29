@@ -55,6 +55,7 @@ CHAIN_SCRIPTS = (
     'test/record_chain.c',
     'test/replay_chain.c',
     'test/long_cycle.c',
+    'test/bridge407.c',
 )
 
 REPORT_SCHEMAS = {
