@@ -73,8 +73,8 @@ struct jr_display407 {
     unsigned frames_presented, frames_dropped, flush_count;
     unsigned touch_events, touches_dropped;
     int idle_enabled, idle_state, idle_inhibited;
-    unsigned backlight_level;
-    uint32_t last_activity_ms;
+    unsigned backlight_level, backlight_normal, backlight_dim;
+    uint32_t last_activity_ms, idle_dim_ms, idle_off_ms;
     unsigned backlight_writes, backlight_errors;
     unsigned dim_count, off_count, wake_count;
     int ambient_enabled;
@@ -105,6 +105,18 @@ int jr_display407_idle_update(struct jr_display407 *);
 int jr_display407_idle_state(const struct jr_display407 *);
 int jr_display407_idle_inhibit(struct jr_display407 *, int inhibit);
 int jr_display407_idle_wake(struct jr_display407 *);
+/* Validate and apply LCD backlight, idle timing and ambient brightness range.
+ * The new configuration is kept when valid; an owned, uninhibited display
+ * refreshes its current backlight immediately. */
+int jr_display407_configure_power(struct jr_display407 *, unsigned normal,
+                                  unsigned dim, uint32_t idle_dim_ms,
+                                  uint32_t idle_off_ms, unsigned ambient_min,
+                                  unsigned ambient_max);
+int jr_display407_idle_config_valid(unsigned normal, unsigned dim,
+                                    uint32_t idle_dim_ms,
+                                    uint32_t idle_off_ms);
+int jr_display407_ambient_config_valid(unsigned ambient_min,
+                                       unsigned ambient_max);
 int jr_display407_set_ambient_range(struct jr_display407 *, unsigned min,
                                     unsigned max);
 /* Check the CarPlay video stream for a missing-frame stall and run bounded

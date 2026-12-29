@@ -60,7 +60,7 @@ struct fake {
     int tokens;
     int button_raw, button_read_calls, button_error;
     int volume_mask, volume_read_calls, volume_read_error;
-    uint8_t settings_data[64];
+    uint8_t settings_data[JR_SETTINGS407_BLOB_SIZE];
     size_t settings_length;
     int settings_present, settings_read_fail, settings_write_fail;
     int settings_read_calls, settings_write_calls;
@@ -1946,7 +1946,7 @@ static void test_usb_settings_backup_restore(void)
            f.backup_close_write_calls == 1);
     assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK &&
            !strcmp(jr_assembly407_backup_message(&a), "ok"));
-    uint8_t valid[64];
+    uint8_t valid[JR_SETTINGS407_BLOB_SIZE];
     memcpy(valid, f.backup_data, sizeof valid);
 
     assert(jr_assembly407_set_touch_settings(&a, 0, 500, 0, 800,
@@ -3336,6 +3336,169 @@ static void test_ambient_backlight(void)
     assert(jr_assembly407_set_ambient_range(NULL, 100, 400) == 0);
 }
 
+static void test_display_settings_persistence(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backlight = backlight;
+    ops.display_time_ms = display_time_ms;
+    ops.backlight_normal = 1000;
+    ops.backlight_dim = 300;
+    ops.idle_dim_ms = 5000;
+    ops.idle_off_ms = 10000;
+    ops.ambient_read = ambient_read;
+    ops.ambient_min = 100;
+    ops.ambient_max = 700;
+    f.display_now = 0;
+    f.ambient_level = 500;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.backup_enabled);
+    assert(a.display.idle_enabled && a.display.ambient_enabled);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->backlight_normal ==
+                JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           d->backlight_dim == JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM &&
+           d->idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           d->idle_off_ms == JR_SETTINGS407_DEFAULT_IDLE_OFF_MS &&
+           d->ambient_min == JR_SETTINGS407_DEFAULT_AMBIENT_MIN &&
+           d->ambient_max == JR_SETTINGS407_DEFAULT_AMBIENT_MAX);
+    assert(a.display.backlight_normal ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           a.display.backlight_dim ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM &&
+           a.display.idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           a.display.idle_off_ms == JR_SETTINGS407_DEFAULT_IDLE_OFF_MS &&
+           a.display.ambient_min == JR_SETTINGS407_DEFAULT_AMBIENT_MIN &&
+           a.display.ambient_max == JR_SETTINGS407_DEFAULT_AMBIENT_MAX);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.backlight_value == 550 && f.ambient_calls >= 1);
+
+    int writes = f.settings_write_calls;
+    assert(jr_assembly407_set_display_settings(&a, 0, 100, 1000, 2000,
+                                               100, 500) == 0);
+    assert(jr_assembly407_set_display_settings(&a, 1000, 1000, 1000, 2000,
+                                               100, 500) == 0);
+    assert(jr_assembly407_set_display_settings(&a, 1000, 100, 1000, 1000,
+                                               100, 500) == 0);
+    assert(f.settings_write_calls == writes && a.settings.rejected == 3);
+    assert(a.display.backlight_normal ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           a.display.backlight_dim ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM &&
+           a.display.idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           a.display.idle_off_ms == JR_SETTINGS407_DEFAULT_IDLE_OFF_MS &&
+           f.backlight_value == 550);
+
+    assert(jr_assembly407_set_display_settings(&a, 900, 150, 1200, 3000,
+                                               150, 750) == 1);
+    assert(f.settings_write_calls == writes + 1 && f.settings_present &&
+           f.settings_length == JR_SETTINGS407_BLOB_SIZE &&
+           a.settings.writes == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->backlight_normal == 900 && d->backlight_dim == 150 &&
+           d->idle_dim_ms == 1200 && d->idle_off_ms == 3000 &&
+           d->ambient_min == 150 && d->ambient_max == 750);
+    assert(a.display.backlight_normal == 900 &&
+           a.display.backlight_dim == 150 &&
+           a.display.idle_dim_ms == 1200 &&
+           a.display.idle_off_ms == 3000 && a.display.ambient_min == 150 &&
+           a.display.ambient_max == 750 && f.backlight_value == 450);
+
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.backup_present && f.backup_length == JR_SETTINGS407_BLOB_SIZE);
+
+    assert(jr_assembly407_set_display_settings(&a, 800, 100, 2000, 5000,
+                                               100, 500) == 1);
+    assert(a.display.backlight_normal == 800 &&
+           a.display.backlight_dim == 100 &&
+           a.display.idle_dim_ms == 2000 &&
+           a.display.idle_off_ms == 5000 && a.display.ambient_min == 100 &&
+           a.display.ambient_max == 500 && f.backlight_value == 300);
+
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->backlight_normal == 900 && d->backlight_dim == 150 &&
+           d->idle_dim_ms == 1200 && d->idle_off_ms == 3000 &&
+           d->ambient_min == 150 && d->ambient_max == 750);
+    assert(a.display.backlight_normal == 900 &&
+           a.display.backlight_dim == 150 &&
+           a.display.idle_dim_ms == 1200 &&
+           a.display.idle_off_ms == 3000 && a.display.ambient_min == 150 &&
+           a.display.ambient_max == 750 && f.backlight_value == 450);
+
+    f.display_now = 1200;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_DIMMED);
+    assert(f.backlight_value == 150);
+    f.display_now = 3000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) == JR_DISPLAY407_IDLE_OFF);
+    assert(f.backlight_value == 0);
+
+    assert(jr_assembly407_shutdown(&a) == 0);
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.settings.loaded_valid &&
+           a.settings.corrupt == 0 && a.settings.rejected == 0);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->backlight_normal == 900 && d->backlight_dim == 150 &&
+           d->idle_dim_ms == 1200 && d->idle_off_ms == 3000 &&
+           d->ambient_min == 150 && d->ambient_max == 750);
+    assert(a.display.backlight_normal == 900 &&
+           a.display.backlight_dim == 150 &&
+           a.display.idle_dim_ms == 1200 &&
+           a.display.idle_off_ms == 3000 && a.display.ambient_min == 150 &&
+           a.display.ambient_max == 750);
+    base = jr_assembly407_bridge(&a);
+    f.ambient_level = 500;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.backlight_value == 450);
+
+    f.settings_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    assert(jr_assembly407_shutdown(&a) == 0);
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && !a.settings.loaded_valid &&
+           a.settings.corrupt == 1 && a.settings.rejected == 0);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->backlight_normal ==
+                JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           d->backlight_dim == JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM &&
+           d->idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           d->idle_off_ms == JR_SETTINGS407_DEFAULT_IDLE_OFF_MS &&
+           d->ambient_min == JR_SETTINGS407_DEFAULT_AMBIENT_MIN &&
+           d->ambient_max == JR_SETTINGS407_DEFAULT_AMBIENT_MAX);
+    assert(a.display.backlight_normal ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           a.display.backlight_dim ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM &&
+           a.display.idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           a.display.idle_off_ms == JR_SETTINGS407_DEFAULT_IDLE_OFF_MS &&
+           a.display.ambient_min == JR_SETTINGS407_DEFAULT_AMBIENT_MIN &&
+           a.display.ambient_max == JR_SETTINGS407_DEFAULT_AMBIENT_MAX);
+    base = jr_assembly407_bridge(&a);
+    f.ambient_level = 500;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.backlight_value == 550);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_set_display_settings(NULL, 1000, 200, 1000, 2500,
+                                               200, 900) == 0);
+    assert(jr_assembly407_set_display_settings(&a, 1000, 200, 1000, 2500,
+                                               200, 900) == 0);
+}
+
 static void test_volume_keys_persistence(void)
 {
     reset_env();
@@ -3472,6 +3635,7 @@ int main(void)
     test_audio_route_handoff();
     test_oem_audio_retry();
     test_ambient_backlight();
+    test_display_settings_persistence();
     test_volume_keys_persistence();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");

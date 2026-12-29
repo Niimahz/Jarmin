@@ -352,6 +352,23 @@ static void copy_settings_data(struct jr_settings407_data *dst,
     dst->output_gain = src->output_gain;
     dst->output_muted = src->output_muted;
     dst->mic = src->mic;
+    dst->backlight_normal = src->backlight_normal;
+    dst->backlight_dim = src->backlight_dim;
+    dst->idle_dim_ms = src->idle_dim_ms;
+    dst->idle_off_ms = src->idle_off_ms;
+    dst->ambient_min = src->ambient_min;
+    dst->ambient_max = src->ambient_max;
+}
+
+static int apply_display_power(struct jr_assembly407 *a,
+                               const struct jr_settings407_data *data)
+{
+    if (!a || !data) return 0;
+    return jr_display407_configure_power(&a->display,
+                                         data->backlight_normal,
+                                         data->backlight_dim,
+                                         data->idle_dim_ms, data->idle_off_ms,
+                                         data->ambient_min, data->ambient_max);
 }
 
 static int apply_settings_data(struct jr_assembly407 *a,
@@ -392,6 +409,19 @@ static int apply_settings_data(struct jr_assembly407 *a,
     }
     if (!jr_media407_set_output(&a->media, data->output_gain,
                                 data->output_muted)) {
+        (void)jr_media407_configure_mic(&a->media, &old.mic);
+        (void)jr_media407_configure(&a->media, old.pcm_big_endian,
+                                    old.pcm_rate, old.pcm_channels);
+        (void)jr_display407_calibrate(&a->display, old.touch_x_min,
+                                      old.touch_x_max, old.touch_y_min,
+                                      old.touch_y_max, old.swap_xy,
+                                      old.invert_x, old.invert_y);
+        (void)jr_settings407_import(&a->settings, &old);
+        return 0;
+    }
+    if (!apply_display_power(a, data)) {
+        (void)jr_media407_set_output(&a->media, old.output_gain,
+                                     old.output_muted);
         (void)jr_media407_configure_mic(&a->media, &old.mic);
         (void)jr_media407_configure(&a->media, old.pcm_big_endian,
                                     old.pcm_rate, old.pcm_channels);
@@ -975,7 +1005,8 @@ static int prepare_settings(struct jr_assembly407 *a,
                                data->pcm_rate, data->pcm_channels) ||
         !jr_media407_configure_mic(&a->media, &data->mic) ||
         !jr_media407_set_output(&a->media, data->output_gain,
-                                data->output_muted))
+                                data->output_muted) ||
+        !apply_display_power(a, data))
         return 0;
     a->settings_enabled = 1;
     return 1;
@@ -1350,6 +1381,24 @@ int jr_assembly407_set_mic_config(struct jr_assembly407 *a,
         jr_settings407_data(&a->settings);
     if (!data) return 0;
     return jr_media407_configure_mic(&a->media, &data->mic);
+}
+
+int jr_assembly407_set_display_settings(struct jr_assembly407 *a,
+                                        unsigned backlight_normal,
+                                        unsigned backlight_dim,
+                                        uint32_t idle_dim_ms,
+                                        uint32_t idle_off_ms,
+                                        unsigned ambient_min,
+                                        unsigned ambient_max)
+{
+    if (!a || !a->active || !a->settings_enabled) return 0;
+    if (!jr_settings407_set_display(&a->settings, backlight_normal,
+                                    backlight_dim, idle_dim_ms, idle_off_ms,
+                                    ambient_min, ambient_max)) return 0;
+    const struct jr_settings407_data *data =
+        jr_settings407_data(&a->settings);
+    if (!data) return 0;
+    return apply_display_power(a, data);
 }
 
 const struct jr_settings407_data *jr_assembly407_settings(

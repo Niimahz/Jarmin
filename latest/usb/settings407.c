@@ -1,4 +1,5 @@
 #include "settings407.h"
+#include "display407.h"
 
 static void clear_bytes(void *p, size_t n)
 {
@@ -22,6 +23,12 @@ static void copy_data(struct jr_settings407_data *dst,
     dst->output_gain = src->output_gain;
     dst->output_muted = src->output_muted;
     dst->mic = src->mic;
+    dst->backlight_normal = src->backlight_normal;
+    dst->backlight_dim = src->backlight_dim;
+    dst->idle_dim_ms = src->idle_dim_ms;
+    dst->idle_off_ms = src->idle_off_ms;
+    dst->ambient_min = src->ambient_min;
+    dst->ambient_max = src->ambient_max;
 }
 
 static int valid_flag(int value)
@@ -54,6 +61,14 @@ static int valid_mic(const struct jr_settings407_data *d)
     return jr_media407_mic_config_valid(&d->mic);
 }
 
+static int valid_display(const struct jr_settings407_data *d)
+{
+    return jr_display407_idle_config_valid(d->backlight_normal,
+                                           d->backlight_dim,
+                                           d->idle_dim_ms, d->idle_off_ms) &&
+        jr_display407_ambient_config_valid(d->ambient_min, d->ambient_max);
+}
+
 static void set_defaults(struct jr_settings407_data *d)
 {
     d->touch_x_min = 0;
@@ -67,6 +82,12 @@ static void set_defaults(struct jr_settings407_data *d)
     d->output_gain = JR_SETTINGS407_DEFAULT_OUTPUT_GAIN;
     d->output_muted = JR_SETTINGS407_DEFAULT_OUTPUT_MUTED;
     jr_media407_default_mic_config(&d->mic);
+    d->backlight_normal = JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL;
+    d->backlight_dim = JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM;
+    d->idle_dim_ms = JR_SETTINGS407_DEFAULT_IDLE_DIM_MS;
+    d->idle_off_ms = JR_SETTINGS407_DEFAULT_IDLE_OFF_MS;
+    d->ambient_min = JR_SETTINGS407_DEFAULT_AMBIENT_MIN;
+    d->ambient_max = JR_SETTINGS407_DEFAULT_AMBIENT_MAX;
 }
 
 static uint32_t crc32(const uint8_t *p, size_t n)
@@ -137,6 +158,12 @@ static void encode_blob(const struct jr_settings407_data *d, uint8_t *blob)
     put_u16(blob + 48, d->mic.min_gain_q8);
     put_u16(blob + 50, d->mic.max_gain_q8);
     put_u16(blob + 52, d->mic.highpass_hz);
+    put_u16(blob + 54, (uint16_t)d->backlight_normal);
+    put_u16(blob + 56, (uint16_t)d->backlight_dim);
+    put_u32(blob + 58, d->idle_dim_ms);
+    put_u32(blob + 62, d->idle_off_ms);
+    put_u16(blob + 66, (uint16_t)d->ambient_min);
+    put_u16(blob + 68, (uint16_t)d->ambient_max);
     uint32_t sum = crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4);
     put_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4, sum);
 }
@@ -147,7 +174,8 @@ int jr_settings407_export(const struct jr_settings407 *s, uint8_t *blob,
     if (!s || !s->active || !blob || cap < JR_SETTINGS407_BLOB_SIZE)
         return 0;
     if (!valid_touch(&s->data) || !valid_audio(&s->data) ||
-        !valid_output(&s->data) || !valid_mic(&s->data)) return 0;
+        !valid_output(&s->data) || !valid_mic(&s->data) ||
+        !valid_display(&s->data)) return 0;
     encode_blob(&s->data, blob);
     return JR_SETTINGS407_BLOB_SIZE;
 }
@@ -162,6 +190,7 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
     }
     size_t size = 0;
     if (length == JR_SETTINGS407_LEGACY_BLOB_SIZE) size = length;
+    else if (length == JR_SETTINGS407_V3_BLOB_SIZE) size = length;
     else if (length == JR_SETTINGS407_BLOB_SIZE) size = length;
     else {
         if (error) *error = JR_SETTINGS407_ERR_LENGTH;
@@ -177,6 +206,11 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
             if (error) *error = JR_SETTINGS407_ERR_VERSION;
             return 0;
         }
+    } else if (size == JR_SETTINGS407_V3_BLOB_SIZE) {
+        if (blob[4] != JR_SETTINGS407_V3_VERSION) {
+            if (error) *error = JR_SETTINGS407_ERR_VERSION;
+            return 0;
+        }
     } else if (blob[4] != JR_SETTINGS407_VERSION) {
         if (error) *error = JR_SETTINGS407_ERR_VERSION;
         return 0;
@@ -186,6 +220,7 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
         return 0;
     }
     struct jr_settings407_data d;
+    set_defaults(&d);
     d.touch_x_min = get_u16(blob + 10);
     d.touch_x_max = get_u16(blob + 12);
     d.touch_y_min = get_u16(blob + 14);
@@ -196,15 +231,12 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
     d.pcm_big_endian = blob[8];
     d.pcm_rate = get_u32(blob + 18);
     d.pcm_channels = get_u32(blob + 22);
-    jr_media407_default_mic_config(&d.mic);
-    if (blob[4] == 1) {
-        d.output_gain = JR_SETTINGS407_DEFAULT_OUTPUT_GAIN;
-        d.output_muted = JR_SETTINGS407_DEFAULT_OUTPUT_MUTED;
-    } else {
+    if (blob[4] != 1) {
         d.output_gain = get_u16(blob + 26);
         d.output_muted = blob[9];
     }
-    if (size == JR_SETTINGS407_BLOB_SIZE) {
+    if (size == JR_SETTINGS407_V3_BLOB_SIZE ||
+        size == JR_SETTINGS407_BLOB_SIZE) {
         d.mic.gate_threshold = (int32_t)get_u32(blob + 28);
         d.mic.target_level = (int32_t)get_u32(blob + 32);
         d.mic.limiter_threshold = (int32_t)get_u32(blob + 36);
@@ -216,8 +248,16 @@ int jr_settings407_parse(const uint8_t *blob, size_t length,
         d.mic.max_gain_q8 = get_u16(blob + 50);
         d.mic.highpass_hz = get_u16(blob + 52);
     }
+    if (size == JR_SETTINGS407_BLOB_SIZE) {
+        d.backlight_normal = get_u16(blob + 54);
+        d.backlight_dim = get_u16(blob + 56);
+        d.idle_dim_ms = get_u32(blob + 58);
+        d.idle_off_ms = get_u32(blob + 62);
+        d.ambient_min = get_u16(blob + 66);
+        d.ambient_max = get_u16(blob + 68);
+    }
     if (!valid_touch(&d) || !valid_audio(&d) || !valid_output(&d) ||
-        !valid_mic(&d)) {
+        !valid_mic(&d) || !valid_display(&d)) {
         if (error) *error = JR_SETTINGS407_ERR_RANGE;
         return 0;
     }
@@ -372,12 +412,40 @@ int jr_settings407_set_mic(struct jr_settings407 *s,
     return 1;
 }
 
+int jr_settings407_set_display(struct jr_settings407 *s, unsigned normal,
+                               unsigned dim, uint32_t idle_dim_ms,
+                               uint32_t idle_off_ms, unsigned ambient_min,
+                               unsigned ambient_max)
+{
+    if (!s || !s->active) return 0;
+    struct jr_settings407_data next;
+    copy_data(&next, &s->data);
+    next.backlight_normal = normal;
+    next.backlight_dim = dim;
+    next.idle_dim_ms = idle_dim_ms;
+    next.idle_off_ms = idle_off_ms;
+    next.ambient_min = ambient_min;
+    next.ambient_max = ambient_max;
+    if (!valid_display(&next)) {
+        s->rejected++;
+        return 0;
+    }
+    struct jr_settings407_data old;
+    copy_data(&old, &s->data);
+    copy_data(&s->data, &next);
+    if (!jr_settings407_save(s)) {
+        copy_data(&s->data, &old);
+        return 0;
+    }
+    return 1;
+}
+
 int jr_settings407_import(struct jr_settings407 *s,
                           const struct jr_settings407_data *in)
 {
     if (!s || !s->active || !in) return 0;
     if (!valid_touch(in) || !valid_audio(in) || !valid_output(in) ||
-        !valid_mic(in)) {
+        !valid_mic(in) || !valid_display(in)) {
         s->rejected++;
         return 0;
     }

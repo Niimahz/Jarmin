@@ -40,7 +40,7 @@ static void backlight_set(struct jr_display407 *d, unsigned level)
 
 static unsigned normal_brightness(struct jr_display407 *d)
 {
-    unsigned fallback = d->ops->backlight_normal;
+    unsigned fallback = d->backlight_normal;
     if (!d->ambient_enabled) return fallback;
     unsigned level = 0;
     if (!d->ops->ambient_read ||
@@ -110,13 +110,13 @@ int jr_display407_idle_update(struct jr_display407 *d)
     if (!d->display_owned) return 1;
     uint32_t idle = now - d->last_activity_ms;
     if (d->idle_state == JR_DISPLAY407_IDLE_AWAKE &&
-        idle >= d->ops->idle_dim_ms) {
+        idle >= d->idle_dim_ms) {
         d->idle_state = JR_DISPLAY407_IDLE_DIMMED;
         d->dim_count++;
-        backlight_set(d, d->ops->backlight_dim);
+        backlight_set(d, d->backlight_dim);
     }
     if (d->idle_state == JR_DISPLAY407_IDLE_DIMMED &&
-        idle >= d->ops->idle_off_ms) {
+        idle >= d->idle_off_ms) {
         d->idle_state = JR_DISPLAY407_IDLE_OFF;
         d->off_count++;
         backlight_set(d, 0);
@@ -124,6 +124,49 @@ int jr_display407_idle_update(struct jr_display407 *d)
     if (d->idle_state == JR_DISPLAY407_IDLE_AWAKE) {
         unsigned target = normal_brightness(d);
         if (target != d->backlight_level) backlight_set(d, target);
+    }
+    return 1;
+}
+
+int jr_display407_idle_config_valid(unsigned normal, unsigned dim,
+                                    uint32_t idle_dim_ms,
+                                    uint32_t idle_off_ms)
+{
+    return normal >= 1 && normal <= 1000 && dim >= 1 && dim < normal &&
+        idle_dim_ms && idle_off_ms > idle_dim_ms;
+}
+
+int jr_display407_ambient_config_valid(unsigned ambient_min,
+                                       unsigned ambient_max)
+{
+    return ambient_min >= 1 && ambient_max <= 1000 &&
+        ambient_min <= ambient_max;
+}
+
+int jr_display407_configure_power(struct jr_display407 *d, unsigned normal,
+                                  unsigned dim, uint32_t idle_dim_ms,
+                                  uint32_t idle_off_ms, unsigned ambient_min,
+                                  unsigned ambient_max)
+{
+    if (!d || !d->active || !d->ops ||
+        !jr_display407_idle_config_valid(normal, dim, idle_dim_ms,
+                                         idle_off_ms) ||
+        !jr_display407_ambient_config_valid(ambient_min, ambient_max))
+        return 0;
+    d->backlight_normal = normal;
+    d->backlight_dim = dim;
+    d->idle_dim_ms = idle_dim_ms;
+    d->idle_off_ms = idle_off_ms;
+    d->ambient_min = ambient_min;
+    d->ambient_max = ambient_max;
+    if (!d->idle_enabled || !d->display_owned || d->idle_inhibited)
+        return 1;
+    if (d->idle_state == JR_DISPLAY407_IDLE_AWAKE) {
+        unsigned target = normal_brightness(d);
+        if (target != d->backlight_level) backlight_set(d, target);
+    } else if (d->idle_state == JR_DISPLAY407_IDLE_DIMMED &&
+               d->backlight_level != d->backlight_dim) {
+        backlight_set(d, d->backlight_dim);
     }
     return 1;
 }
@@ -363,19 +406,17 @@ int jr_display407_init(struct jr_display407 *d,
         ops->ambient_read || ops->ambient_min || ops->ambient_max;
     if (idle_requested) {
         if (!ops->backlight || !ops->time_ms ||
-            !ops->backlight_normal || ops->backlight_normal > 1000 ||
-            !ops->backlight_dim ||
-            ops->backlight_dim >= ops->backlight_normal ||
-            !ops->idle_dim_ms || !ops->idle_off_ms ||
-            ops->idle_off_ms <= ops->idle_dim_ms) return -1;
+            !jr_display407_idle_config_valid(ops->backlight_normal,
+                                             ops->backlight_dim,
+                                             ops->idle_dim_ms,
+                                             ops->idle_off_ms)) return -1;
     }
     int ambient_requested = ops->ambient_read || ops->ambient_min ||
         ops->ambient_max;
     if (ambient_requested) {
-        if (!ops->ambient_read || !ops->ambient_min ||
-            ops->ambient_min > 1000 || !ops->ambient_max ||
-            ops->ambient_max > 1000 ||
-            ops->ambient_min > ops->ambient_max) return -1;
+        if (!ops->ambient_read ||
+            !jr_display407_ambient_config_valid(ops->ambient_min,
+                                                ops->ambient_max)) return -1;
     }
     int stall_requested = ops->video_stall_ms || ops->video_recovery_limit;
     if (stall_requested) {
@@ -395,6 +436,10 @@ int jr_display407_init(struct jr_display407 *d,
     d->scratch_capacity = ops->au_scratch_size;
     d->idle_enabled = idle_requested ? 1 : 0;
     d->idle_state = JR_DISPLAY407_IDLE_AWAKE;
+    d->backlight_normal = ops->backlight_normal;
+    d->backlight_dim = ops->backlight_dim;
+    d->idle_dim_ms = ops->idle_dim_ms;
+    d->idle_off_ms = ops->idle_off_ms;
     if (d->idle_enabled) d->backlight_level = ops->backlight_normal;
     d->ambient_enabled = ambient_requested ? 1 : 0;
     d->ambient_min = ops->ambient_min;

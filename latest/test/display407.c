@@ -860,6 +860,57 @@ static void test_ambient_backlight(void)
     assert(jr_display407_init(&v.d, &v.ops) < 0);
 }
 
+static void test_power_configuration(void)
+{
+    struct env v;
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.backlight = cb_backlight;
+    v.ops.time_ms = cb_time;
+    v.ops.backlight_normal = 1000;
+    v.ops.backlight_dim = 250;
+    v.ops.idle_dim_ms = 1000;
+    v.ops.idle_off_ms = 2500;
+    v.ops.ambient_read = cb_ambient;
+    v.ops.ambient_min = 200;
+    v.ops.ambient_max = 900;
+    v.f.now = 0;
+    v.f.ambient_level = 0;
+    assert(jr_display407_init(&v.d, &v.ops) == 0);
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(v.f.backlight_value == 200);
+    int calls = v.f.backlight_calls;
+    assert(jr_display407_configure_power(&v.d, 900, 150, 1200, 3000,
+                                         100, 500) == 1);
+    assert(v.d.backlight_normal == 900 && v.d.backlight_dim == 150 &&
+           v.d.idle_dim_ms == 1200 && v.d.idle_off_ms == 3000 &&
+           v.d.ambient_min == 100 && v.d.ambient_max == 500);
+    assert(v.f.backlight_calls == calls + 1 && v.f.backlight_value == 100);
+    assert(jr_display407_configure_power(&v.d, 900, 900, 1200, 3000,
+                                         100, 500) == 0);
+    assert(v.d.backlight_dim == 150 && v.f.backlight_value == 100);
+    assert(jr_display407_configure_power(&v.d, 900, 150, 1200, 3000,
+                                         600, 500) == 0);
+    assert(v.d.ambient_min == 100 && v.d.ambient_max == 500);
+
+    v.f.now = 1200;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_DIMMED);
+    assert(v.f.backlight_value == 150);
+    assert(jr_display407_configure_power(&v.d, 900, 180, 1200, 3000,
+                                         100, 500) == 1);
+    assert(v.d.backlight_dim == 180 && v.f.backlight_value == 180);
+    assert(jr_display407_configure_power(NULL, 900, 180, 1200, 3000,
+                                         100, 500) == 0);
+
+    fill_ops(&v, 0, 0, 0, 0);
+    assert(jr_display407_init(&v.d, &v.ops) == 0);
+    assert(jr_display407_configure_power(&v.d, 900, 150, 1200, 3000,
+                                         100, 500) == 1);
+    assert(v.d.backlight_normal == 900 && v.d.backlight_dim == 150 &&
+           v.d.idle_dim_ms == 1200 && v.d.idle_off_ms == 3000 &&
+           v.f.backlight_calls == 0);
+}
+
 static void test_video_stall_recovery(void)
 {
     struct env v;
@@ -972,6 +1023,7 @@ int main(void)
     test_calibration_update();
     test_idle_sleep_wake_restore();
     test_ambient_backlight();
+    test_power_configuration();
     test_video_stall_recovery();
     puts("PASS display407: Annex-B video presentation and calibrated touch events");
     return 0;

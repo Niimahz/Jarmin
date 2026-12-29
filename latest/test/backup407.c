@@ -19,7 +19,7 @@ struct usb_file {
 };
 
 struct dev_store {
-    uint8_t data[64];
+    uint8_t data[JR_SETTINGS407_BLOB_SIZE];
     size_t length;
     int present, write_calls;
 };
@@ -56,10 +56,14 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
+static void fix_crc_len(uint8_t *blob, size_t length)
+{
+    put_u32(blob + length - 4, crc32(blob, length - 4));
+}
+
 static void fix_crc(uint8_t *blob)
 {
-    put_u32(blob + JR_SETTINGS407_BLOB_SIZE - 4,
-            crc32(blob, JR_SETTINGS407_BLOB_SIZE - 4));
+    fix_crc_len(blob, JR_SETTINGS407_BLOB_SIZE);
 }
 
 static int dev_read(void *ctx, uint8_t *buf, size_t cap, size_t *length)
@@ -195,6 +199,8 @@ static void setup_valid_backup(void)
     reset_env();
     f.usb.read_chunk = 7;
     set_settings(100, 1000, 200, 2000, 0, 0, 0, 0, 48000, 2);
+    assert(jr_settings407_set_display(&f.settings, 900, 150, 2000, 4000,
+                                      100, 800) == 1);
     assert(jr_backup407_write(&f.backup, &f.settings, "settings.bak") ==
            JR_BACKUP407_OK);
     assert(f.backup.backups == 1 && f.backup.result == JR_BACKUP407_OK);
@@ -209,6 +215,8 @@ static void setup_valid_backup(void)
            (int)sizeof expected);
     assert(!memcmp(f.usb.data, expected, sizeof expected));
     set_settings(0, 500, 0, 800, 1, 1, 0, 1, 44100, 1);
+    assert(jr_settings407_set_display(&f.settings, 800, 100, 1500, 3000,
+                                      50, 400) == 1);
     f.usb.open_read_calls = f.usb.read_calls = f.usb.close_read_calls = 0;
     f.usb.apply_calls = 0;
 }
@@ -229,7 +237,10 @@ static void assert_current_alternate(void)
            d->touch_y_min == 0 && d->touch_y_max == 800 &&
            d->swap_xy == 1 && d->invert_x == 1 && d->invert_y == 0 &&
            d->pcm_big_endian == 1 && d->pcm_rate == 44100 &&
-           d->pcm_channels == 1);
+           d->pcm_channels == 1 && d->backlight_normal == 800 &&
+           d->backlight_dim == 100 && d->idle_dim_ms == 1500 &&
+           d->idle_off_ms == 3000 && d->ambient_min == 50 &&
+           d->ambient_max == 400);
 }
 
 static void assert_source_settings(void)
@@ -239,7 +250,10 @@ static void assert_source_settings(void)
            d->touch_y_min == 200 && d->touch_y_max == 2000 &&
            d->swap_xy == 0 && d->invert_x == 0 && d->invert_y == 0 &&
            d->pcm_big_endian == 0 && d->pcm_rate == 48000 &&
-           d->pcm_channels == 2);
+           d->pcm_channels == 2 && d->backlight_normal == 900 &&
+           d->backlight_dim == 150 && d->idle_dim_ms == 2000 &&
+           d->idle_off_ms == 4000 && d->ambient_min == 100 &&
+           d->ambient_max == 800);
 }
 
 static void test_init_and_write_errors(void)
@@ -305,6 +319,33 @@ static void test_valid_restore(void)
     assert(f.backup.restores == 1 && f.backup.result == JR_BACKUP407_OK);
 }
 
+static void test_v3_restore_migration(void)
+{
+    setup_valid_backup();
+    uint8_t v3[JR_SETTINGS407_V3_BLOB_SIZE];
+    memset(v3, 0, sizeof v3);
+    memcpy(v3, f.usb.data, 54);
+    v3[4] = JR_SETTINGS407_V3_VERSION;
+    fix_crc_len(v3, sizeof v3);
+    memcpy(f.usb.data, v3, sizeof v3);
+    f.usb.length = sizeof v3;
+    f.usb.present = 1;
+    f.usb.apply_calls = 0;
+    assert(backup_restore_expect(JR_BACKUP407_OK) == JR_BACKUP407_OK);
+    assert(f.usb.apply_calls == 1 && f.backup.restores == 1);
+    const struct jr_settings407_data *d = jr_settings407_data(&f.settings);
+    assert(d && d->touch_x_min == 100 && d->touch_x_max == 1000 &&
+           d->pcm_big_endian == 0 && d->pcm_rate == 48000 &&
+           d->pcm_channels == 2 &&
+           d->backlight_normal ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           d->backlight_dim == JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM &&
+           d->idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           d->idle_off_ms == JR_SETTINGS407_DEFAULT_IDLE_OFF_MS &&
+           d->ambient_min == JR_SETTINGS407_DEFAULT_AMBIENT_MIN &&
+           d->ambient_max == JR_SETTINGS407_DEFAULT_AMBIENT_MAX);
+}
+
 static void test_corrupt_and_version_magic(void)
 {
     setup_valid_backup();
@@ -320,7 +361,7 @@ static void test_corrupt_and_version_magic(void)
     assert(f.usb.close_read_calls == 1);
 
     memcpy(f.usb.data, valid, sizeof valid);
-    f.usb.data[4] = 4;
+    f.usb.data[4] = (uint8_t)(JR_SETTINGS407_VERSION + 1);
     assert(backup_restore_expect(JR_BACKUP407_ERR_VERSION) ==
            JR_BACKUP407_ERR_VERSION);
     assert(strcmp(jr_backup407_result_name(f.backup.result),
@@ -416,6 +457,7 @@ int main(void)
 {
     test_init_and_write_errors();
     test_valid_restore();
+    test_v3_restore_migration();
     test_corrupt_and_version_magic();
     test_incomplete_size_and_range();
     test_file_and_apply_failures();

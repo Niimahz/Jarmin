@@ -127,6 +127,7 @@ int jr_backup407_restore(struct jr_backup407 *b, const char *path)
     if (total < JR_SETTINGS407_LEGACY_BLOB_SIZE)
         return fail(b, JR_BACKUP407_ERR_INCOMPLETE);
     if (total != JR_SETTINGS407_LEGACY_BLOB_SIZE &&
+        total != JR_SETTINGS407_V3_BLOB_SIZE &&
         total != JR_SETTINGS407_BLOB_SIZE)
         return fail(b, JR_BACKUP407_ERR_SIZE);
     struct jr_settings407_data data;

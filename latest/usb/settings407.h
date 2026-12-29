@@ -5,13 +5,17 @@
 #include "media407.h"
 
 /* Persistent device settings with versioned blob and CRC32 checksum. Touch
- * calibration, default audio path settings, output gain/mute and the complete
- * microphone filter/AGC configuration are loaded through the storage callbacks
- * at init; corrupt or out-of-range blobs are rejected and safe defaults are
- * used. Version 1 and 2 blobs are migrated with output/microphone fields at
- * their defaults. Valid changes are written back with a fresh checksum. */
-enum { JR_SETTINGS407_VERSION = 3 };
-enum { JR_SETTINGS407_BLOB_SIZE = 64 };
+ * calibration, default audio path settings, output gain/mute, microphone
+ * filter/AGC configuration and LCD backlight/idle/ambient settings are loaded
+ * through the storage callbacks at init; corrupt or out-of-range blobs are
+ * rejected and safe defaults are used. Version 1 and 2 blobs are migrated with
+ * output/microphone/display fields at their defaults, and version 3 blobs with
+ * display fields at their defaults. Valid changes are written back with a
+ * fresh checksum. */
+enum { JR_SETTINGS407_VERSION = 4 };
+enum { JR_SETTINGS407_V3_VERSION = 3 };
+enum { JR_SETTINGS407_BLOB_SIZE = 80 };
+enum { JR_SETTINGS407_V3_BLOB_SIZE = 64 };
 enum { JR_SETTINGS407_LEGACY_BLOB_SIZE = 32 };
 enum {
     JR_SETTINGS407_DEFAULT_X_MAX = 4095,
@@ -19,7 +23,13 @@ enum {
     JR_SETTINGS407_DEFAULT_RATE = 48000,
     JR_SETTINGS407_DEFAULT_CHANNELS = 2,
     JR_SETTINGS407_DEFAULT_OUTPUT_GAIN = 800,
-    JR_SETTINGS407_DEFAULT_OUTPUT_MUTED = 0
+    JR_SETTINGS407_DEFAULT_OUTPUT_MUTED = 0,
+    JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL = 1000,
+    JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM = 200,
+    JR_SETTINGS407_DEFAULT_IDLE_DIM_MS = 1000,
+    JR_SETTINGS407_DEFAULT_IDLE_OFF_MS = 2500,
+    JR_SETTINGS407_DEFAULT_AMBIENT_MIN = 200,
+    JR_SETTINGS407_DEFAULT_AMBIENT_MAX = 900
 };
 enum jr_settings407_error {
     JR_SETTINGS407_ERR_NONE = 0,
@@ -39,6 +49,9 @@ struct jr_settings407_data {
     unsigned output_gain;
     int output_muted;
     struct jr_media407_mic_config mic;
+    unsigned backlight_normal, backlight_dim;
+    uint32_t idle_dim_ms, idle_off_ms;
+    unsigned ambient_min, ambient_max;
 };
 
 struct jr_settings407_ops {
@@ -68,6 +81,10 @@ int jr_settings407_set_output(struct jr_settings407 *, unsigned gain,
                               int muted);
 int jr_settings407_set_mic(struct jr_settings407 *,
                            const struct jr_media407_mic_config *);
+int jr_settings407_set_display(struct jr_settings407 *, unsigned normal,
+                               unsigned dim, uint32_t idle_dim_ms,
+                               uint32_t idle_off_ms, unsigned ambient_min,
+                               unsigned ambient_max);
 int jr_settings407_save(struct jr_settings407 *);
 /* Versioned blob export/parse and transactional replacement of all settings. */
 int jr_settings407_export(const struct jr_settings407 *, uint8_t *blob,
