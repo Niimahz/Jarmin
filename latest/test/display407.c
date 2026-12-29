@@ -363,12 +363,12 @@ static void test_scratch_limit(void)
     assert(jr_display407_video_config(&e.d, 320, 240, 30, NULL, 0) == 1);
     uint8_t frame[64];
     size_t n = 0;
-    n = put_nal(frame, n, idr, 4);
-    n = put_nal(frame, n, idr, 4);
-    n = put_nal(frame, n, idr, 4);
+    n = put_nal(frame, n, sps, sizeof sps);
+    n = put_nal(frame, n, pps, sizeof pps);
+    n = put_nal(frame, n, idr, sizeof idr);
     assert(jr_display407_video_frame(&e.d, frame, n) == 0);
     assert(e.f.decode_calls == 0 && e.d.frames_dropped == 0);
-    assert(e.d.pending_len == 16 && e.d.pending_vcl == 1);
+    assert(e.d.pending_len == 16 && e.d.pending_vcl == 0);
 }
 
 static void queue_two_events(void)
