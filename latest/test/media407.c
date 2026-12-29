@@ -261,7 +261,7 @@ static void test_endian_and_rtp(void)
 static void test_mic(void)
 {
     setup(&e, 0);
-    const int16_t smp[2] = {1, 2};
+    int16_t smp[2] = {1, 2};
     size_t got = 99;
     uint32_t ts = 99;
     int calls = e.f.mic_read_calls;
