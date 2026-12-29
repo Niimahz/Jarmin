@@ -25,6 +25,8 @@ struct fake {
     int mic_config_calls, mic_config_result;
     struct jr_media407_mic_config mic_config_value;
     int output_control_calls, output_fail_remaining;
+    int output_reset_calls;
+    uint32_t now;
     int output_muted;
     unsigned output_gain;
     int muted_at_close;
@@ -134,6 +136,18 @@ static int output_control(void *ctx, int muted, unsigned gain)
     return 1;
 }
 
+static void output_reset(void *ctx)
+{
+    struct fake *f = ctx;
+    f->output_reset_calls++;
+}
+
+static uint32_t stall_time(void *ctx)
+{
+    struct fake *f = ctx;
+    return f->now;
+}
+
 static void fill_ops(struct env *v, int big_endian, size_t scratch_size)
 {
     memset(v, 0, sizeof *v);
@@ -146,6 +160,7 @@ static void fill_ops(struct env *v, int big_endian, size_t scratch_size)
     o->mic_read = mic_read;
     o->mic_close = mic_close;
     o->output_control = output_control;
+    o->reset_output = output_reset;
     o->initial_gain = 800;
     o->pcm_big_endian = big_endian;
     o->pcm_scratch = v->scratch;
@@ -1000,6 +1015,97 @@ static void test_output_configuration(void)
     jr_media407_stop_pcm(&e.d);
 }
 
+static void test_audio_stall_recovery(void)
+{
+    struct env v;
+    fill_ops(&v, 0, 0);
+    v.ops.audio_stall_ms = 100;
+    assert(jr_media407_init(&v.d, &v.ops) < 0);
+    v.ops.audio_recovery_limit = 33;
+    assert(jr_media407_init(&v.d, &v.ops) < 0);
+    v.ops.audio_recovery_limit = 0;
+    assert(jr_media407_init(&v.d, &v.ops) < 0);
+    fill_ops(&v, 0, 0);
+    v.ops.audio_recovery_limit = 2;
+    assert(jr_media407_init(&v.d, &v.ops) < 0);
+    fill_ops(&v, 0, 0);
+    v.ops.audio_stall_ms = 100;
+    v.ops.audio_recovery_limit = 2;
+    assert(jr_media407_init(&v.d, &v.ops) == 0);
+    assert(!v.d.audio_stall_enabled);
+    assert(jr_media407_open_pcm16(&v.d, 48000, 2) == 1);
+    assert(jr_media407_audio_stall_update(&v.d) == 0);
+    assert(v.f.output_reset_calls == 0);
+
+    fill_ops(&e, 0, 0);
+    e.ops.time_ms = stall_time;
+    e.ops.audio_stall_ms = 100;
+    e.ops.audio_recovery_limit = 2;
+    e.f.now = 1000;
+    assert(jr_media407_init(&e.d, &e.ops) == 0);
+    assert(e.d.audio_stall_enabled);
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 1);
+    assert(e.d.audio_stall_watch && !e.d.audio_stalled &&
+           e.d.audio_last_ms == 1000);
+    assert(e.f.output_reset_calls == 0 &&
+           e.f.output_control_calls == 4 && !e.f.output_muted);
+    assert(jr_media407_audio_stall_update(&e.d) == 0);
+    e.f.now = 1099;
+    assert(jr_media407_audio_stall_update(&e.d) == 0);
+    assert(e.f.output_reset_calls == 0 && e.f.output_control_calls == 4);
+    e.f.now = 1100;
+    assert(jr_media407_audio_stall_update(&e.d) == 1);
+    assert(e.f.output_reset_calls == 1 && e.f.output_control_calls == 12);
+    assert(e.d.audio_stalled && e.d.audio_stall_attempts == 1 &&
+           e.d.audio_stalls == 1);
+    assert(!e.d.output_muted && !e.f.output_muted &&
+           e.f.output_gain == 800 && e.d.mutes == 1 && e.d.unmutes == 2);
+    assert(jr_media407_audio_stall_update(&e.d) == 0);
+    e.f.now = 1200;
+    assert(jr_media407_audio_stall_update(&e.d) == 1);
+    assert(e.f.output_reset_calls == 2 &&
+           e.d.audio_stall_attempts == 2);
+    int controls = e.f.output_control_calls;
+    int resets = e.f.output_reset_calls;
+    e.f.now = 2000;
+    assert(jr_media407_audio_stall_update(&e.d) == 0);
+    assert(e.f.output_control_calls == controls &&
+           e.f.output_reset_calls == resets &&
+           e.d.audio_stall_attempts == 2);
+
+    const int16_t pcm[2] = {1, 2};
+    e.f.now = 2100;
+    assert(jr_media407_write_pcm16(&e.d, pcm, 1, 0) == 1);
+    assert(!e.d.audio_stalled && e.d.audio_stall_attempts == 0 &&
+           e.d.audio_recoveries == 1 && e.d.audio_last_ms == 2100);
+    e.f.now = 2200;
+    assert(jr_media407_audio_stall_update(&e.d) == 1);
+    assert(e.d.audio_stalls == 2 && e.d.audio_stall_attempts == 1 &&
+           e.f.output_reset_calls == resets + 1);
+
+    e.f.now = 2250;
+    assert(jr_media407_open_pcm16(&e.d, 48000, 2) == 1);
+    assert(!e.d.audio_stalled && e.d.audio_stall_attempts == 0 &&
+           e.d.audio_stall_watch && e.d.audio_last_ms == 2250);
+    e.f.now = 2349;
+    assert(jr_media407_audio_stall_update(&e.d) == 0);
+    e.f.now = 2350;
+    assert(jr_media407_audio_stall_update(&e.d) == 1);
+    assert(e.d.audio_stalls == 3 && e.d.audio_stall_attempts == 1);
+
+    jr_media407_stop_pcm(&e.d);
+    assert(!e.d.pcm_open && !e.d.audio_stalled &&
+           e.d.audio_stall_attempts == 0 && !e.d.audio_stall_watch &&
+           e.d.audio_last_ms == 0);
+    controls = e.f.output_control_calls;
+    resets = e.f.output_reset_calls;
+    e.f.now = 5000;
+    assert(jr_media407_audio_stall_update(&e.d) == 0);
+    assert(e.f.output_control_calls == controls &&
+           e.f.output_reset_calls == resets);
+    assert(jr_media407_audio_stall_update(NULL) == -1);
+}
+
 int main(void)
 {
     test_init();
@@ -1011,6 +1117,7 @@ int main(void)
     test_pop_suppression();
     test_default_format_config();
     test_output_configuration();
+    test_audio_stall_recovery();
     puts("PASS media407: PCM16 endian conversion, RTP timing, microphone capture");
     return 0;
 }

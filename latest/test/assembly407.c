@@ -22,6 +22,8 @@ struct fake {
     int pcm_control_calls, pcm_control_fail_remaining;
     int pcm_muted;
     unsigned pcm_gain;
+    uint32_t audio_now;
+    int audio_time_calls;
     int muted_at_close;
     unsigned gain_at_close;
     unsigned pcm_rate, pcm_channels;
@@ -692,6 +694,13 @@ static uint32_t display_time_ms(void *ctx)
 {
     assert(ctx == &f);
     return f.display_now;
+}
+
+static uint32_t audio_time_ms(void *ctx)
+{
+    assert(ctx == &f);
+    f.audio_time_calls++;
+    return f.audio_now;
 }
 
 static int ambient_read(void *ctx, unsigned *level)
@@ -2962,6 +2971,92 @@ static void test_video_stall_recovery(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_audio_stall_recovery(void)
+{
+    reset_env();
+    ops.audio_time_ms = audio_time_ms;
+    ops.audio_stall_ms = 100;
+    ops.audio_recovery_limit = 2;
+    f.audio_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.media.audio_stall_enabled);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(a.media.audio_stall_watch && !a.media.audio_stalled &&
+           a.media.audio_last_ms == 1000);
+    assert(f.pcm_open_calls == 1 && !f.pcm_muted &&
+           f.pcm_control_calls == 4);
+    assert(jr_assembly407_audio_stall_update(&a) == 0);
+    f.audio_now = 1099;
+    assert(jr_assembly407_audio_stall_update(&a) == 0);
+    int resets = f.audio_reset_calls;
+    int controls = f.pcm_control_calls;
+    f.audio_now = 1100;
+    assert(jr_assembly407_audio_stall_update(&a) == 1);
+    assert(f.audio_reset_calls == resets + 1 &&
+           f.pcm_control_calls == controls + 8);
+    assert(a.media.audio_stalled &&
+           a.media.audio_stall_attempts == 1 &&
+           a.media.audio_stalls == 1);
+    assert(!f.pcm_muted && f.pcm_gain == 800 &&
+           jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY &&
+           a.bridge.display_owned);
+    const int16_t pcm[2] = {(int16_t)0x1234, (int16_t)0xabcd};
+    assert(v2->media.write_pcm16(v2->media.ctx, pcm, 1, 0) == 1);
+    assert(f.pcm_write_calls == 1 && !a.media.audio_stalled &&
+           a.media.audio_stall_attempts == 0 &&
+           a.media.audio_recoveries == 1 &&
+           a.media.audio_last_ms == 1100);
+
+    f.audio_now = 1200;
+    assert(jr_assembly407_audio_stall_update(&a) == 1);
+    assert(a.media.audio_stalls == 2 &&
+           a.media.audio_stall_attempts == 1);
+    f.audio_now = 1300;
+    assert(jr_assembly407_audio_stall_update(&a) == 1);
+    assert(a.media.audio_stall_attempts == 2);
+    resets = f.audio_reset_calls;
+    controls = f.pcm_control_calls;
+    f.audio_now = 2000;
+    assert(jr_assembly407_audio_stall_update(&a) == 0);
+    assert(f.audio_reset_calls == resets &&
+           f.pcm_control_calls == controls);
+
+    base->display_restore(base->ctx);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!a.media.pcm_open && !a.media.audio_stalled &&
+           a.media.audio_stall_attempts == 0 &&
+           !a.media.audio_stall_watch && a.media.audio_last_ms == 0);
+    resets = f.audio_reset_calls;
+    controls = f.pcm_control_calls;
+    f.audio_now = 5000;
+    assert(jr_assembly407_audio_stall_update(&a) == 0);
+    assert(f.audio_reset_calls == resets &&
+           f.pcm_control_calls == controls);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_audio_stall_update(NULL) == -1);
+
+    reset_env();
+    ops.audio_stall_ms = 100;
+    ops.audio_recovery_limit = 2;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.media.audio_stall_enabled);
+    base = jr_assembly407_bridge(&a);
+    v2 = (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    f.audio_now = 99999;
+    assert(jr_assembly407_audio_stall_update(&a) == 0);
+    assert(f.audio_reset_calls == 0 && f.pcm_control_calls == 4);
+    assert(v2->media.write_pcm16(v2->media.ctx, pcm, 1, 0) == 1);
+    assert(f.pcm_write_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void test_audio_route_handoff(void)
 {
     reset_env();
@@ -3373,6 +3468,7 @@ int main(void)
     test_output_settings_persistence();
     test_display_idle_sleep();
     test_video_stall_recovery();
+    test_audio_stall_recovery();
     test_audio_route_handoff();
     test_oem_audio_retry();
     test_ambient_backlight();

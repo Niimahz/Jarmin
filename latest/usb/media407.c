@@ -379,6 +379,44 @@ static void output_mute(struct jr_media407 *d)
     d->current_gain = d->initial_gain;
 }
 
+static uint32_t audio_now(struct jr_media407 *d)
+{
+    if (!d || !d->ops || !d->ops->time_ms) return 0;
+    return d->ops->time_ms(d->ops->ctx);
+}
+
+static void audio_stall_clear(struct jr_media407 *d)
+{
+    d->audio_stalled = 0;
+    d->audio_stall_attempts = 0;
+}
+
+static void audio_stall_stop(struct jr_media407 *d)
+{
+    d->audio_stall_watch = 0;
+    audio_stall_clear(d);
+    d->audio_last_ms = 0;
+}
+
+static void audio_stall_start(struct jr_media407 *d)
+{
+    if (d->audio_stall_enabled) {
+        d->audio_stall_watch = 1;
+        audio_stall_clear(d);
+        d->audio_last_ms = audio_now(d);
+    } else {
+        audio_stall_stop(d);
+    }
+}
+
+static void audio_stall_mark(struct jr_media407 *d)
+{
+    if (!d->audio_stall_enabled || !d->audio_stall_watch) return;
+    if (d->audio_stalled) d->audio_recoveries++;
+    audio_stall_clear(d);
+    d->audio_last_ms = audio_now(d);
+}
+
 int jr_media407_init(struct jr_media407 *d,
                      const struct jr_media407_ops *ops)
 {
@@ -387,12 +425,21 @@ int jr_media407_init(struct jr_media407 *d,
         !ops->mic_close || !ops->output_control || !ops->initial_gain ||
         ops->initial_gain > 1000 || !ops->pcm_scratch ||
         !ops->pcm_scratch_size) return -1;
+    int stall_requested = ops->audio_stall_ms || ops->audio_recovery_limit;
+    if (stall_requested) {
+        if (!ops->audio_stall_ms || !ops->audio_recovery_limit ||
+            ops->audio_recovery_limit > 32) return -1;
+    }
     clear_bytes(d, sizeof *d);
     d->ops = ops;
     d->pcm_big_endian = ops->pcm_big_endian ? 1 : 0;
     d->initial_gain = ops->initial_gain;
     d->current_gain = ops->initial_gain;
     d->output_muted = 1;
+    d->audio_stall_ms = ops->audio_stall_ms;
+    d->audio_recovery_limit = ops->audio_recovery_limit;
+    d->audio_stall_enabled =
+        (stall_requested && ops->time_ms) ? 1 : 0;
     d->default_rate = 48000;
     d->default_channels = 2;
     d->scratch = ops->pcm_scratch;
@@ -476,6 +523,7 @@ int jr_media407_open_pcm16(void *ctx, int rate, int channels)
         channels = (int)d->default_channels;
     }
     if (!valid_format(rate, channels)) return 0;
+    audio_stall_stop(d);
     if (d->pcm_open) jr_media407_stop_pcm(d);
     if (!d->ops->sink_open(d->ops->ctx, rate, channels, big_endian(d)))
         return 0;
@@ -493,6 +541,7 @@ int jr_media407_open_pcm16(void *ctx, int rate, int channels)
         }
         d->output_muted = 1;
         d->current_gain = d->initial_gain;
+        audio_stall_start(d);
         return 1;
     }
     if (!output_unmute(d)) {
@@ -501,6 +550,7 @@ int jr_media407_open_pcm16(void *ctx, int rate, int channels)
         d->rate = d->channels = 0;
         return 0;
     }
+    audio_stall_start(d);
     return 1;
 }
 
@@ -553,6 +603,7 @@ int jr_media407_write_pcm16(void *ctx, const int16_t *samples, size_t frames,
     d->expected_ts = timestamp + (uint32_t)frames;
     d->pcm_packets++;
     d->pcm_frames += (unsigned)frames;
+    audio_stall_mark(d);
     return 1;
 }
 
@@ -568,6 +619,7 @@ void jr_media407_stop_pcm(void *ctx)
     d->rate = d->channels = 0;
     d->expected_ts = 0;
     d->have_ts = 0;
+    audio_stall_stop(d);
 }
 
 void jr_media407_mute_output(void *ctx)
@@ -584,6 +636,29 @@ int jr_media407_unmute_output(void *ctx)
     if (d->output_configured_muted) return 0;
     if (!d->output_muted) return 1;
     return output_unmute(d);
+}
+
+int jr_media407_audio_stall_update(void *ctx)
+{
+    struct jr_media407 *d = ctx;
+    if (!d || !d->active || !d->ops) return -1;
+    if (!d->audio_stall_enabled) return 0;
+    if (!d->pcm_open || !d->audio_stall_watch) return 0;
+    uint32_t now = audio_now(d);
+    if ((uint32_t)(now - d->audio_last_ms) < d->audio_stall_ms) return 0;
+    if (!d->audio_stalled) {
+        d->audio_stalled = 1;
+        d->audio_stall_attempts = 0;
+        d->audio_stalls++;
+    }
+    if (d->audio_stall_attempts >= d->audio_recovery_limit) return 0;
+    d->audio_stall_attempts++;
+    d->audio_recovery_attempts++;
+    if (d->ops->reset_output) d->ops->reset_output(d->ops->ctx);
+    if (!d->output_muted) output_mute(d);
+    if (!d->output_configured_muted) (void)output_unmute(d);
+    d->audio_last_ms = now;
+    return 1;
 }
 
 int jr_media407_mic_start(void *ctx, int rate, int channels,

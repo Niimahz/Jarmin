@@ -40,6 +40,12 @@ struct jr_media407_ops {
     /* Output stage mute/gain control. gain is per-mille (1..1000); muted
      * silences the DAC before the sink is stopped. 1 on success. */
     int (*output_control)(void *, int muted, unsigned gain);
+    /* Optional platform audio-path reset used for stall recovery. */
+    void (*reset_output)(void *);
+    /* Optional PCM stall watchdog clock and bounds. */
+    uint32_t (*time_ms)(void *);
+    uint32_t audio_stall_ms;
+    unsigned audio_recovery_limit;
     unsigned initial_gain;
     /* 1 when the hardware PCM path uses big-endian 16-bit samples. */
     int pcm_big_endian;
@@ -54,6 +60,10 @@ struct jr_media407 {
     int output_muted, output_configured_muted;
     unsigned initial_gain, current_gain;
     unsigned mutes, unmutes, backend_errors;
+    int audio_stall_enabled, audio_stall_watch, audio_stalled;
+    uint32_t audio_last_ms, audio_stall_ms;
+    unsigned audio_recovery_limit, audio_stall_attempts;
+    unsigned audio_stalls, audio_recovery_attempts, audio_recoveries;
     unsigned default_rate, default_channels;
     unsigned rate, channels;
     uint32_t expected_ts;
@@ -104,6 +114,9 @@ void jr_media407_stop_pcm(void *);
 /* Fade down and mute/resume the open PCM output without closing the sink. */
 void jr_media407_mute_output(void *);
 int jr_media407_unmute_output(void *);
+/* Check the open PCM path for a missing-frame stall and run bounded safe
+ * reset/mute-unmute recovery. 1 when recovery ran, 0 otherwise, -1 inactive. */
+int jr_media407_audio_stall_update(void *);
 /* Microphone capture with its own RTP timestamp. */
 int jr_media407_mic_start(void *, int rate, int channels, uint32_t timestamp);
 int jr_media407_mic_read(void *, int16_t *, size_t cap_frames, size_t *frames,

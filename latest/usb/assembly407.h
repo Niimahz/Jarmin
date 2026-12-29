@@ -92,6 +92,10 @@ struct jr_assembly407_ops {
     int pcm_big_endian;
     uint8_t *pcm_scratch;
     size_t pcm_scratch_size;
+    /* Optional PCM output stall watchdog using audio_time_ms. */
+    uint32_t (*audio_time_ms)(void *);
+    uint32_t audio_stall_ms;
+    unsigned audio_recovery_limit;
     int mic_rate, mic_channels;
     uint32_t mic_timestamp;
     /* Network and identity platform callbacks. */
@@ -245,6 +249,7 @@ int jr_assembly407_usb_guard_state(const struct jr_assembly407 *);
 int jr_assembly407_display_idle_update(struct jr_assembly407 *);
 int jr_assembly407_display_idle_state(const struct jr_assembly407 *);
 int jr_assembly407_video_stall_update(struct jr_assembly407 *);
+int jr_assembly407_audio_stall_update(struct jr_assembly407 *);
 int jr_assembly407_set_ambient_range(struct jr_assembly407 *, unsigned min,
                                      unsigned max);
 int jr_assembly407_volume_keys_update(struct jr_assembly407 *,

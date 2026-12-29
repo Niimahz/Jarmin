@@ -205,6 +205,20 @@ static int platform_pcm_control(void *ctx, int muted, unsigned gain)
     return a->ops->pcm_control(a->ops->ctx, muted, gain) ? 1 : 0;
 }
 
+static void platform_pcm_reset(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (a && a->ops && a->ops->audio_reset)
+        a->ops->audio_reset(a->ops->ctx);
+}
+
+static uint32_t platform_audio_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->audio_time_ms) return 0;
+    return a->ops->audio_time_ms(a->ops->ctx);
+}
+
 static int platform_settings_read(void *ctx, uint8_t *buf, size_t cap,
                                   size_t *length)
 {
@@ -892,6 +906,10 @@ static int prepare_media(struct jr_assembly407 *a,
     o->mic_close = platform_mic_close;
     o->mic_config = ops->mic_config ? platform_mic_config : NULL;
     o->output_control = platform_pcm_control;
+    o->reset_output = ops->audio_reset ? platform_pcm_reset : NULL;
+    o->time_ms = ops->audio_time_ms ? platform_audio_time_ms : NULL;
+    o->audio_stall_ms = ops->audio_stall_ms;
+    o->audio_recovery_limit = ops->audio_recovery_limit;
     o->initial_gain = ops->pcm_initial_gain;
     o->pcm_big_endian = ops->pcm_big_endian;
     o->pcm_scratch = ops->pcm_scratch;
@@ -1470,6 +1488,12 @@ int jr_assembly407_video_stall_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
     return jr_display407_video_stall_update(&a->display);
+}
+
+int jr_assembly407_audio_stall_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    return jr_media407_audio_stall_update(&a->media);
 }
 
 int jr_assembly407_set_ambient_range(struct jr_assembly407 *a, unsigned min,
