@@ -72,6 +72,9 @@ struct fake {
     int thermal_fail;
     uint32_t thermal_now;
     int thermal_read_calls, thermal_time_calls, thermal_shutdown_calls;
+    uint32_t display_now;
+    int backlight_calls;
+    unsigned backlight_value;
     uint32_t usb_now;
     unsigned usb_count;
     int usb_count_result, usb_count_calls;
@@ -642,6 +645,20 @@ static void thermal_shutdown(void *ctx)
     f.thermal_shutdown_calls++;
 }
 
+static int backlight(void *ctx, unsigned level)
+{
+    assert(ctx == &f);
+    f.backlight_calls++;
+    f.backlight_value = level;
+    return 1;
+}
+
+static uint32_t display_time_ms(void *ctx)
+{
+    assert(ctx == &f);
+    return f.display_now;
+}
+
 static uint32_t usb_time_ms(void *ctx)
 {
     assert(ctx == &f);
@@ -1135,6 +1152,11 @@ static void test_prep_errors(void)
     bad.usb_time_ms = usb_time_ms;
     expect_error(&bad, JR_ASSEMBLY407_ERR_USBGUARD,
                  "assembly-usbguard");
+
+    reset_env();
+    bad = ops;
+    bad.backlight = backlight;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_DISPLAY, "assembly-display");
 }
 
 static void test_boot_failure_and_retry(void)
@@ -2157,6 +2179,128 @@ static void test_mic_processing_wiring(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_display_idle_sleep(void)
+{
+    reset_env();
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.display.idle_enabled);
+    assert(jr_assembly407_display_idle_update(&a) == 0);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    ops.backlight = backlight;
+    ops.display_time_ms = display_time_ms;
+    ops.backlight_normal = 1000;
+    ops.backlight_dim = 200;
+    ops.idle_dim_ms = 1000;
+    ops.idle_off_ms = 2500;
+    ops.button_read = button_read;
+    ops.button_debounce_ms = 30;
+    ops.button_long_ms = 500;
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.screen_clear = screen_clear;
+    ops.screen_fill = screen_fill;
+    ops.screen_line = screen_line;
+    ops.screen_circle = screen_circle;
+    ops.screen_text = screen_text;
+    ops.screen_present = screen_present;
+    ops.calibration_timeout_ms = 1000;
+    ops.calibration_success_ms = 200;
+    f.display_now = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.display.idle_enabled && a.calibration_enabled);
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(f.backlight_calls == 1 && f.backlight_value == 1000);
+    assert(base->video_config(base->ctx, 640, 480, 30, NULL, 0) == 1);
+    f.display_now = 1000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_DIMMED);
+    assert(f.backlight_value == 200);
+    f.display_now = 2500;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_OFF);
+    assert(f.backlight_value == 0);
+
+    /* Waking touch is delivered as a normal CarPlay touch event. */
+    f.touch_available = 1;
+    f.touch_x = 250;
+    f.touch_y = 500;
+    f.touch_pressed = 1;
+    struct rhb_event ev;
+    memset(&ev, 0, sizeof ev);
+    assert(base->poll(base->ctx, &ev, 1) == 1);
+    assert(ev.kind == JR_DISPLAY407_TOUCH_KIND &&
+           ev.phase == JR_DISPLAY407_PHASE_DOWN &&
+           ev.x == 0.25f && ev.y == 0.25f);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(f.backlight_value == 1000);
+
+    /* A physical key press wakes immediately. */
+    f.display_now = 6000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_OFF);
+    f.display_now = 7000;
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 7000) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(f.backlight_value == 1000);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 7030) == 1);
+    assert(jr_assembly407_button_update(&a, 7060) == 1);
+
+    /* Calibration inhibits sleep for its whole run. */
+    f.display_now = 8000;
+    assert(jr_assembly407_touch_calibration_start(&a, 8000) == 1);
+    assert(a.display.idle_inhibited);
+    int writes = f.backlight_calls;
+    f.display_now = 20000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(f.backlight_calls == writes);
+    assert(jr_assembly407_touch_calibration_update(&a, 9000) == 0);
+    assert(jr_assembly407_touch_calibration_state(&a) ==
+           JR_CALIBRATION407_DONE);
+    assert(!a.display.idle_inhibited);
+    f.display_now = 21000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_DIMMED);
+
+    /* Returning to OEM restores the initial brightness. */
+    f.display_now = 22500;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_OFF);
+    base->display_restore(base->ctx);
+    assert(!a.display.display_owned);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(f.backlight_value == 1000);
+    writes = f.backlight_calls;
+    f.display_now = 90000;
+    assert(jr_assembly407_display_idle_update(&a) == 1);
+    assert(jr_assembly407_display_idle_state(&a) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+    assert(f.backlight_calls == writes);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_display_idle_update(&a) == -1);
+    assert(jr_assembly407_display_idle_state(NULL) ==
+           JR_DISPLAY407_IDLE_AWAKE);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -2172,6 +2316,7 @@ int main(void)
     test_thermal_safe_shutdown();
     test_usb_guard_recovery();
     test_mic_processing_wiring();
+    test_display_idle_sleep();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

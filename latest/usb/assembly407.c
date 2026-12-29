@@ -124,6 +124,20 @@ static void platform_video_flush(void *ctx)
         a->ops->video_flush(a->ops->ctx);
 }
 
+static int platform_backlight(void *ctx, unsigned level)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->backlight) return 0;
+    return a->ops->backlight(a->ops->ctx, level) ? 1 : 0;
+}
+
+static uint32_t platform_display_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->display_time_ms) return 0;
+    return a->ops->display_time_ms(a->ops->ctx);
+}
+
 /* Platform PCM output/microphone adapters. */
 static int platform_pcm_open(void *ctx, int rate, int channels, int big_endian)
 {
@@ -570,7 +584,10 @@ static int platform_button_read(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops || !a->ops->button_read) return -1;
-    return a->ops->button_read(a->ops->ctx);
+    int pressed = a->ops->button_read(a->ops->ctx);
+    if (pressed > 0 && a->display.idle_enabled)
+        (void)jr_display407_idle_wake(&a->display);
+    return pressed;
 }
 
 /* Bridge407 provider callbacks. */
@@ -759,6 +776,12 @@ static int prepare_display(struct jr_assembly407 *a,
     o->flush = platform_video_flush;
     o->au_scratch = ops->au_scratch;
     o->au_scratch_size = ops->au_scratch_size;
+    o->backlight = ops->backlight ? platform_backlight : NULL;
+    o->time_ms = ops->display_time_ms ? platform_display_time_ms : NULL;
+    o->backlight_normal = ops->backlight_normal;
+    o->backlight_dim = ops->backlight_dim;
+    o->idle_dim_ms = ops->idle_dim_ms;
+    o->idle_off_ms = ops->idle_off_ms;
     return jr_display407_init(&a->display, o) == 0;
 }
 
@@ -1178,14 +1201,19 @@ int jr_assembly407_touch_calibration_start(struct jr_assembly407 *a,
                                            uint32_t now_ms)
 {
     if (!a || !a->active || !a->calibration_enabled) return 0;
-    return jr_calibration407_start(&a->calibration, now_ms);
+    if (!jr_calibration407_start(&a->calibration, now_ms)) return 0;
+    (void)jr_display407_idle_inhibit(&a->display, 1);
+    return 1;
 }
 
 int jr_assembly407_touch_calibration_update(struct jr_assembly407 *a,
                                             uint32_t now_ms)
 {
     if (!a || !a->active || !a->calibration_enabled) return -1;
-    return jr_calibration407_update(&a->calibration, now_ms);
+    int result = jr_calibration407_update(&a->calibration, now_ms);
+    int running = jr_calibration407_running(&a->calibration);
+    (void)jr_display407_idle_inhibit(&a->display, running ? 1 : 0);
+    return result;
 }
 
 int jr_assembly407_touch_calibration_running(const struct jr_assembly407 *a)
@@ -1273,4 +1301,17 @@ int jr_assembly407_usb_guard_state(const struct jr_assembly407 *a)
     if (!a || !a->active || !a->usbguard_enabled)
         return JR_USBGUARD407_IDLE;
     return jr_usbguard407_state(&a->usbguard);
+}
+
+int jr_assembly407_display_idle_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->display.idle_enabled) return 0;
+    return jr_display407_idle_update(&a->display);
+}
+
+int jr_assembly407_display_idle_state(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return JR_DISPLAY407_IDLE_AWAKE;
+    return jr_display407_idle_state(&a->display);
 }

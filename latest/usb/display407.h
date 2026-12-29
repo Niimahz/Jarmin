@@ -16,6 +16,11 @@ enum {
     JR_DISPLAY407_PHASE_UP = 3
 };
 enum { JR_DISPLAY407_TOUCH_QUEUE = 8 };
+enum {
+    JR_DISPLAY407_IDLE_AWAKE = 0,
+    JR_DISPLAY407_IDLE_DIMMED = 1,
+    JR_DISPLAY407_IDLE_OFF = 2
+};
 
 struct jr_display407_ops {
     void *ctx;
@@ -34,6 +39,12 @@ struct jr_display407_ops {
     void (*flush)(void *);
     uint8_t *au_scratch;
     size_t au_scratch_size;
+    /* Optional LCD idle sleep manager. Backlight levels are per-mille
+     * (1..1000) and time_ms is the platform millisecond clock. */
+    int (*backlight)(void *, unsigned level);
+    uint32_t (*time_ms)(void *);
+    unsigned backlight_normal, backlight_dim;
+    uint32_t idle_dim_ms, idle_off_ms;
 };
 
 struct jr_display407 {
@@ -53,6 +64,11 @@ struct jr_display407 {
     uint32_t touch_last_x, touch_last_y;
     unsigned frames_presented, frames_dropped, flush_count;
     unsigned touch_events, touches_dropped;
+    int idle_enabled, idle_state, idle_inhibited;
+    unsigned backlight_level;
+    uint32_t last_activity_ms;
+    unsigned backlight_writes, backlight_errors;
+    unsigned dim_count, off_count, wake_count;
 };
 
 int jr_display407_init(struct jr_display407 *,
@@ -68,4 +84,10 @@ int jr_display407_video_frame(void *, const uint8_t *, size_t);
 void jr_display407_video_reset(void *);
 void jr_display407_video_flush(void *);
 int jr_display407_poll(void *, struct rhb_event *, unsigned);
+/* Advance LCD idle dimming/off timing, apply an inhibit for calibration and
+ * wake immediately on touch/key/session activity. */
+int jr_display407_idle_update(struct jr_display407 *);
+int jr_display407_idle_state(const struct jr_display407 *);
+int jr_display407_idle_inhibit(struct jr_display407 *, int inhibit);
+int jr_display407_idle_wake(struct jr_display407 *);
 #endif

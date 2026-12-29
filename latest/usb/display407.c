@@ -21,6 +21,87 @@ static void clear_pending(struct jr_display407 *d)
     d->pending_vcl = 0;
 }
 
+static uint32_t idle_now(struct jr_display407 *d)
+{
+    if (!d || !d->ops || !d->ops->time_ms) return 0;
+    return d->ops->time_ms(d->ops->ctx);
+}
+
+static void backlight_set(struct jr_display407 *d, unsigned level)
+{
+    if (!d || !d->idle_enabled || !d->ops || !d->ops->backlight) return;
+    d->backlight_writes++;
+    if (!d->ops->backlight(d->ops->ctx, level)) {
+        d->backlight_errors++;
+        return;
+    }
+    d->backlight_level = level;
+}
+
+static void idle_activity(struct jr_display407 *d)
+{
+    if (!d || !d->idle_enabled) return;
+    d->last_activity_ms = idle_now(d);
+    if (d->idle_state != JR_DISPLAY407_IDLE_AWAKE) {
+        d->idle_state = JR_DISPLAY407_IDLE_AWAKE;
+        backlight_set(d, d->ops->backlight_normal);
+        d->wake_count++;
+    }
+}
+
+int jr_display407_idle_wake(struct jr_display407 *d)
+{
+    if (!d || !d->active || !d->ops || !d->idle_enabled) return 0;
+    idle_activity(d);
+    return 1;
+}
+
+int jr_display407_idle_inhibit(struct jr_display407 *d, int inhibit)
+{
+    if (!d || !d->active || !d->ops || !d->idle_enabled) return 0;
+    int wanted = inhibit ? 1 : 0;
+    if (wanted == d->idle_inhibited) return 1;
+    d->idle_inhibited = wanted;
+    if (wanted) {
+        idle_activity(d);
+    } else {
+        d->last_activity_ms = idle_now(d);
+    }
+    return 1;
+}
+
+int jr_display407_idle_state(const struct jr_display407 *d)
+{
+    if (!d || !d->active || !d->idle_enabled) return JR_DISPLAY407_IDLE_AWAKE;
+    return d->idle_state;
+}
+
+int jr_display407_idle_update(struct jr_display407 *d)
+{
+    if (!d || !d->active || !d->ops) return -1;
+    if (!d->idle_enabled) return 0;
+    uint32_t now = idle_now(d);
+    if (d->idle_inhibited) {
+        d->last_activity_ms = now;
+        return 1;
+    }
+    if (!d->display_owned) return 1;
+    uint32_t idle = now - d->last_activity_ms;
+    if (d->idle_state == JR_DISPLAY407_IDLE_AWAKE &&
+        idle >= d->ops->idle_dim_ms) {
+        d->idle_state = JR_DISPLAY407_IDLE_DIMMED;
+        d->dim_count++;
+        backlight_set(d, d->ops->backlight_dim);
+    }
+    if (d->idle_state == JR_DISPLAY407_IDLE_DIMMED &&
+        idle >= d->ops->idle_off_ms) {
+        d->idle_state = JR_DISPLAY407_IDLE_OFF;
+        d->off_count++;
+        backlight_set(d, 0);
+    }
+    return 1;
+}
+
 static float fixed_to_float(uint32_t q16)
 {
     union { uint32_t u; float f; } v;
@@ -236,6 +317,16 @@ int jr_display407_init(struct jr_display407 *d,
         !ops->au_scratch || !ops->au_scratch_size ||
         ops->touch_x_max <= ops->touch_x_min ||
         ops->touch_y_max <= ops->touch_y_min) return -1;
+    int idle_requested = ops->backlight || ops->backlight_normal ||
+        ops->backlight_dim || ops->idle_dim_ms || ops->idle_off_ms;
+    if (idle_requested) {
+        if (!ops->backlight || !ops->time_ms ||
+            !ops->backlight_normal || ops->backlight_normal > 1000 ||
+            !ops->backlight_dim ||
+            ops->backlight_dim >= ops->backlight_normal ||
+            !ops->idle_dim_ms || !ops->idle_off_ms ||
+            ops->idle_off_ms <= ops->idle_dim_ms) return -1;
+    }
     clear_bytes(d, sizeof *d);
     d->ops = ops;
     d->touch_x_min = ops->touch_x_min;
@@ -247,6 +338,9 @@ int jr_display407_init(struct jr_display407 *d,
     d->invert_y = ops->invert_y ? 1 : 0;
     d->scratch = ops->au_scratch;
     d->scratch_capacity = ops->au_scratch_size;
+    d->idle_enabled = idle_requested ? 1 : 0;
+    d->idle_state = JR_DISPLAY407_IDLE_AWAKE;
+    if (d->idle_enabled) d->backlight_level = ops->backlight_normal;
     d->active = 1;
     return 0;
 }
@@ -275,6 +369,11 @@ int jr_display407_display_allowed(void *ctx)
     d->generation++;
     clear_pending(d);
     clear_touch(d);
+    if (d->idle_enabled) {
+        d->idle_state = JR_DISPLAY407_IDLE_AWAKE;
+        d->last_activity_ms = idle_now(d);
+        backlight_set(d, d->ops->backlight_normal);
+    }
     return 1;
 }
 
@@ -286,6 +385,12 @@ void jr_display407_display_restore(void *ctx)
     d->generation++;
     clear_pending(d);
     clear_touch(d);
+    if (d->idle_enabled) {
+        d->idle_inhibited = 0;
+        d->idle_state = JR_DISPLAY407_IDLE_AWAKE;
+        d->last_activity_ms = idle_now(d);
+        backlight_set(d, d->ops->backlight_normal);
+    }
     if (d->ops->flush) d->ops->flush(d->ops->ctx);
     d->ops->display_restore(d->ops->ctx);
 }
@@ -315,6 +420,7 @@ int jr_display407_video_frame(void *ctx, const uint8_t *data, size_t length)
     struct jr_display407 *d = ctx;
     if (!d || !d->active || !d->display_owned || !d->ops ||
         !d->width || !d->height || !data || !length) return 0;
+    idle_activity(d);
     return parse_stream(d, data, length, 1) ? 1 : 0;
 }
 
@@ -352,6 +458,7 @@ int jr_display407_poll(void *ctx, struct rhb_event *events, unsigned count)
         int rc = d->ops->touch_read(d->ops->ctx, &x, &y, &pressed);
         if (rc < 0) return -1;
         if (rc == 0) break;
+        idle_activity(d);
         process_touch(d, x, y, pressed);
     }
     unsigned out = 0;

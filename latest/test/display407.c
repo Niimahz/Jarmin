@@ -27,6 +27,10 @@ struct fake {
     unsigned sample_count, sample_pos;
     int touch_error_at;
     unsigned touch_reads;
+    int backlight_calls, backlight_fail;
+    unsigned backlight_value;
+    unsigned backlight_log[32], backlight_log_count;
+    uint32_t now;
     struct jr_display407 *dev;
 };
 
@@ -111,6 +115,23 @@ static void cb_reset(void *ctx)
 {
     struct fake *f = ctx;
     f->reset_calls++;
+}
+
+static int cb_backlight(void *ctx, unsigned level)
+{
+    struct fake *f = ctx;
+    f->backlight_calls++;
+    if (f->backlight_fail) return 0;
+    f->backlight_value = level;
+    if (f->backlight_log_count < 32)
+        f->backlight_log[f->backlight_log_count++] = level;
+    return 1;
+}
+
+static uint32_t cb_time(void *ctx)
+{
+    struct fake *f = ctx;
+    return f->now;
 }
 
 static void fill_ops(struct env *v, int invert_x, int invert_y, int swap_xy,
@@ -216,6 +237,29 @@ static void test_init(void)
     bad = v.ops;
     bad.touch_y_max = bad.touch_y_min;
     assert(jr_display407_init(&v.d, &bad) < 0);
+    bad = v.ops;
+    bad.backlight_normal = 1000;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad = v.ops;
+    bad.backlight = cb_backlight;
+    bad.backlight_normal = 1000;
+    bad.backlight_dim = 250;
+    bad.idle_dim_ms = 1000;
+    bad.idle_off_ms = 2000;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad.time_ms = cb_time;
+    bad.backlight_normal = 0;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad.backlight_normal = 1000;
+    bad.backlight_dim = 1000;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad.backlight_dim = 250;
+    bad.idle_off_ms = 1000;
+    assert(jr_display407_init(&v.d, &bad) < 0);
+    bad.idle_off_ms = 2000;
+    assert(jr_display407_init(&v.d, &bad) == 0);
+    assert(v.d.idle_enabled && v.d.idle_state == JR_DISPLAY407_IDLE_AWAKE &&
+           v.d.backlight_level == 1000);
     assert(jr_display407_init(&v.d, &v.ops) == 0);
     assert(v.d.active && v.d.ops == &v.ops && v.d.scratch == v.scratch &&
            v.d.scratch_capacity == sizeof v.scratch);
@@ -552,6 +596,125 @@ static void test_calibration_update(void)
     assert(jr_display407_calibrate(NULL, 0, 1, 0, 1, 0, 0, 0) == 0);
 }
 
+static void test_idle_sleep_wake_restore(void)
+{
+    struct env v;
+    fill_ops(&v, 0, 0, 0, 0);
+    v.ops.backlight = cb_backlight;
+    v.ops.time_ms = cb_time;
+    v.ops.backlight_normal = 1000;
+    v.ops.backlight_dim = 250;
+    v.ops.idle_dim_ms = 1000;
+    v.ops.idle_off_ms = 2500;
+    v.f.now = 0;
+    assert(jr_display407_init(&v.d, &v.ops) == 0);
+    assert(v.d.idle_enabled);
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(v.f.backlight_calls == 0 &&
+           jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(v.f.backlight_calls == 1 && v.f.backlight_value == 1000 &&
+           v.d.backlight_level == 1000);
+    assert(jr_display407_video_config(&v.d, 320, 240, 30, NULL, 0) == 1);
+
+    v.f.now = 999;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    v.f.now = 1000;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_DIMMED);
+    assert(v.f.backlight_value == 250 && v.d.dim_count == 1);
+    v.f.now = 2499;
+    assert(jr_display407_idle_update(&v.d) == 1 && v.d.off_count == 0);
+    v.f.now = 2500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_OFF);
+    assert(v.f.backlight_value == 0 && v.d.off_count == 1);
+    assert(v.f.backlight_log_count == 3 &&
+           v.f.backlight_log[0] == 1000 &&
+           v.f.backlight_log[1] == 250 &&
+           v.f.backlight_log[2] == 0);
+
+    /* First touch wakes immediately and the same event is delivered. */
+    v.f.now = 3000;
+    add_sample(&v, 250, 500, 1);
+    struct rhb_event ev[2];
+    assert(jr_display407_poll(&v.d, ev, 2) == 1);
+    assert(ev[0].kind == JR_DISPLAY407_TOUCH_KIND &&
+           ev[0].phase == JR_DISPLAY407_PHASE_DOWN &&
+           ev[0].x == 0.25f && ev[0].y == 0.25f);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(v.d.wake_count == 1);
+    assert(v.f.backlight_value == 1000);
+
+    /* Video frame wakes the panel and remains an activity source. */
+    v.f.now = 5500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_OFF);
+    uint8_t frame[16];
+    size_t fn = put_nal(frame, 0, idr, sizeof idr);
+    v.f.now = 6000;
+    assert(jr_display407_video_frame(&v.d, frame, fn) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(v.d.wake_count == 2 && v.f.backlight_value == 1000);
+    v.f.now = 8000;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_DIMMED);
+    v.f.now = 8499;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_DIMMED);
+    v.f.now = 8500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_OFF);
+
+    /* Session start wakes immediately and restores normal brightness. */
+    v.f.now = 9000;
+    assert(jr_display407_display_allowed(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE &&
+           v.f.backlight_value == 1000);
+    int writes = v.f.backlight_calls;
+    /* Calibration inhibits sleep completely. */
+    assert(jr_display407_idle_inhibit(&v.d, 1) == 1);
+    v.f.now = 50000;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE &&
+           v.f.backlight_calls == writes);
+    assert(jr_display407_idle_inhibit(&v.d, 0) == 1);
+    v.f.now = 50500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    v.f.now = 51000;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_DIMMED);
+    v.f.now = 53500;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_OFF);
+
+    /* Return to OEM restores the initial brightness and stays awake. */
+    jr_display407_display_restore(&v.d);
+    assert(!v.d.display_owned);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(v.f.backlight_value == 1000);
+    writes = v.f.backlight_calls;
+    v.f.now = 90000;
+    assert(jr_display407_idle_update(&v.d) == 1);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE &&
+           v.f.backlight_calls == writes);
+    assert(v.d.idle_inhibited == 0);
+    assert(jr_display407_idle_wake(NULL) == 0);
+    assert(jr_display407_idle_state(NULL) == JR_DISPLAY407_IDLE_AWAKE);
+    assert(jr_display407_idle_update(NULL) == -1);
+
+    /* Disabled manager ignores wake/inhibit/update. */
+    fill_ops(&v, 0, 0, 0, 0);
+    assert(jr_display407_init(&v.d, &v.ops) == 0);
+    assert(!v.d.idle_enabled);
+    assert(jr_display407_idle_update(&v.d) == 0);
+    assert(jr_display407_idle_inhibit(&v.d, 1) == 0);
+    assert(jr_display407_idle_wake(&v.d) == 0);
+    assert(jr_display407_idle_state(&v.d) == JR_DISPLAY407_IDLE_AWAKE);
+}
+
 int main(void)
 {
     test_init();
@@ -563,6 +726,7 @@ int main(void)
     test_touch_calibration();
     test_touch_queue_and_errors();
     test_calibration_update();
+    test_idle_sleep_wake_restore();
     puts("PASS display407: Annex-B video presentation and calibrated touch events");
     return 0;
 }
