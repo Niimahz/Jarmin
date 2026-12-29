@@ -626,17 +626,13 @@ int jr_net407_mdns_handle(struct jr_net407 *d, const uint8_t *query,
     char service[JR_NET407_MDNS_LABEL + 32];
     char host_name[JR_NET407_MDNS_LABEL + 16];
     size_t p = 0;
-    const char *labels[4] = {
-        d->mdns.instance, "_allplay", "_tcp", "local"
-    };
-    size_t lengths[4] = {
-        text_length(d->mdns.instance), 8, 4, 5
-    };
-    for (unsigned i = 0; i < 4; i++) {
+    const char *service_labels[3] = {"_allplay", "_tcp", "local"};
+    size_t service_lengths[3] = {8, 4, 5};
+    for (unsigned i = 0; i < 3; i++) {
         if (p && p + 1 < sizeof service) service[p++] = '.';
-        if (p + lengths[i] >= sizeof service) return 0;
-        for (size_t j = 0; j < lengths[i]; j++)
-            service[p++] = lower_ascii(labels[i][j]);
+        if (p + service_lengths[i] >= sizeof service) return 0;
+        for (size_t j = 0; j < service_lengths[i]; j++)
+            service[p++] = lower_ascii(service_labels[i][j]);
     }
     service[p] = 0;
     p = 0;
