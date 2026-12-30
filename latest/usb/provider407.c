@@ -881,14 +881,15 @@ int jr_provider407_boot(struct jr_provider407 *p,
                              "provider-entropy");
     }
     build_interface(p);
+    p->ready = 1;
     int result = jr_boot407_cold_start(&p->device, &p->interface,
                                        client, front, status);
     if (result != 0) {
         p->active = 0;
+        p->ready = 0;
         if (active_provider == p) active_provider = NULL;
         return result;
     }
-    p->ready = 1;
     return 0;
 }
 
