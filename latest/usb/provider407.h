@@ -64,6 +64,8 @@ struct jr_provider407_rng_driver {
 struct jr_provider407_task {
     int used;
     int finished;
+    void *stack_base;
+    uint32_t stack_words;
     uintptr_t handle;
     struct jr_provider407 *owner;
     uint32_t (*fn)(void *);

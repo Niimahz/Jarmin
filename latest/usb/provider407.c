@@ -394,6 +394,8 @@ static void *provider_task_create(void *ctx, const char *name,
     slot->owner = p;
     slot->fn = fn;
     slot->arg = arg;
+    slot->stack_base = slot->stack;
+    slot->stack_words = stack_size / 4u;
     p->sem_init_fn(slot->semaphore, 0);
     if (slot->semaphore[6] != JR_PROVIDER407_SEM_MAGIC) {
         clear_bytes(slot, sizeof *slot);
