@@ -2,7 +2,7 @@
 import os
 from ring import old,new
 from run_host import BASE
-release=os.getenv('JR_CPU0','50.01.01')
+release=os.getenv('JR_CPU0','50.00.07')
 if release not in ('50.00.07','50.01.01'):raise ValueError(release)
 current=release=='50.01.01'
 rom=new if current else old

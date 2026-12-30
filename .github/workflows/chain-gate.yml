@@ -129,7 +129,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu0: ['50.00.07', '50.01.01']
+        cpu0: ['50.00.07']
     env:
       JR_CPU0: ${{ matrix.cpu0 }}
       # Set the repository or environment variable JR_BUDGET_FAIL=1 (or dispatch
@@ -454,7 +454,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu0: ['50.00.07', '50.01.01']
+        cpu0: ['50.00.07']
     steps:
       - name: Checkout
         uses: actions/checkout@v4

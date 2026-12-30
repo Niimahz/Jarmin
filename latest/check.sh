@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 test "$#" = 2
-export JR_CPU0="${JR_CPU0:-50.01.01}"
+export JR_CPU0="${JR_CPU0:-50.00.07}"
 export JR_UART_PROFILE=stock
 timings=chain-timings.json
 rm -f "$timings"

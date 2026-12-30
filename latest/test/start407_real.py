@@ -61,7 +61,7 @@ def ordered(trace, seq):
                 break
         assert found, (item, trace)
 
-def run_startup(release='50.01.01'):
+def run_startup(release='50.00.07'):
     u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     u.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A8)
     with open('receiver-407-usb.LAB.elf', 'rb') as f:
@@ -211,6 +211,6 @@ def run_startup(release='50.01.01'):
     return report
 
 if __name__ == '__main__':
-    report = run_startup(os.getenv('JR_CPU0', '50.01.01'))
+    report = run_startup(os.getenv('JR_CPU0', '50.00.07'))
     Path('start407-real.json').write_text(json.dumps(report, indent=2))
     print('PASS jr_start407 real 4.07 SRAM startup with 4096+-byte heap through jr_front_open')

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build recovery-first Jarmin install packages for Garmin 4.07 (50.00.07) and
-50.01.01 (Garmin 5.11).
+"""Build recovery-first Jarmin install packages for Garmin 4.07 (50.00.07).
+The active target is exclusively 50.00.07 / Garmin 4.07; 50.01.01 metadata is
+kept only for historical compatibility checks and is not selected by default.
 
 Packages contain a flat Jarmin ELF image, full stock CPU0/GCD restore blobs,
 hardware/version compatibility IDs and CRC32 checks matching usb/install407.c.
@@ -37,6 +38,7 @@ RELEASES = {
         'garmin_label': '5.11',
     },
 }
+TARGET_RELEASE = '50.00.07'
 
 
 def crc32(data):
@@ -282,7 +284,7 @@ def build_from_inputs(stock_iso, firmware_zip, jarmin_elf, out_dir,
     jarmin_bytes = Path(jarmin_elf).read_bytes()
     jarmin = parse_elf32_flat(jarmin_bytes)
     refs = refs or _load_refs(__file__)
-    selected = list(releases or RELEASES.keys())
+    selected = list(releases or (TARGET_RELEASE,))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results = {}
