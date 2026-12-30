@@ -90,6 +90,71 @@ def find_xrefs(image, site):
     return refs
 
 
+def follow_code(image, addr, thumb, limit=180):
+    base = compat.GARMIN_BASE
+    pc = addr
+    mode = thumb
+    known = {}
+    count = 0
+    print('TRACE 0x%x mode=%s' % (addr, 'thumb' if thumb else 'arm'))
+    while count < limit:
+        off = pc - base
+        if off < 0 or off + 4 > len(image):
+            break
+        md = Cs(CS_ARCH_ARM, CS_MODE_THUMB if mode else CS_MODE_ARM)
+        ins = next(md.disasm(image[off:off + 4], pc, count=1), None)
+        if ins is None:
+            print('  %08x <undecoded>' % pc)
+            break
+        print('  %08x %s %s' % (ins.address, ins.mnemonic, ins.op_str))
+        count += 1
+        next_pc = ins.address + ins.size
+        next_mode = mode
+        if ins.mnemonic == 'adr':
+            parts = [p.strip() for p in ins.op_str.split(',')]
+            reg = parts[0]
+            imm = int(parts[1].lstrip('#'), 0)
+            if mode:
+                # Capstone gives the absolute target for Thumb ADR.
+                target = imm
+            else:
+                target = imm
+            known[reg] = target
+        elif ins.mnemonic == 'add' and 'pc' in ins.op_str:
+            parts = [p.strip() for p in ins.op_str.split(',')]
+            if len(parts) == 3 and parts[1] == 'pc':
+                reg = parts[0]
+                try:
+                    imm = int(parts[2].lstrip('#'), 0)
+                except ValueError:
+                    imm = None
+                if imm is not None:
+                    known[reg] = (ins.address + (4 if mode else 8) + imm)
+        elif ins.mnemonic == 'bx' and ins.op_str in known:
+            target = known[ins.op_str]
+            next_mode = bool(target & 1)
+            next_pc = target & ~1
+            print('   -> switch to 0x%x %s' % (
+                next_pc, 'thumb' if next_mode else 'arm'))
+        elif ins.mnemonic == 'bx' and ins.op_str == 'lr':
+            break
+        elif ins.mnemonic == 'pop' and 'pc' in ins.op_str:
+            break
+        if ins.mnemonic.startswith('b') and ins.mnemonic not in (
+                'bl', 'bx', 'bic', 'bfi', 'bics') and not \
+                ins.mnemonic.startswith('b.'):
+            op = ins.op_str.strip()
+            if op.startswith('#') and not ins.mnemonic.startswith(
+                    ('beq', 'bne', 'bgt', 'blt', 'bge', 'ble', 'bhi',
+                     'blo', 'bhs', 'bls', 'bmi', 'bpl', 'bvs', 'bvc')):
+                try:
+                    next_pc = int(op[1:], 0)
+                    next_mode = mode
+                except ValueError:
+                    pass
+        pc, mode = next_pc, next_mode
+
+
 def show_function_around(image, addr, thumb, limit=70):
     base = compat.GARMIN_BASE
     off = addr - base
@@ -151,9 +216,12 @@ def main(argv):
         for addr in (0x807418d8, 0x807cdd08, 0x807cdd94):
             off = addr - compat.GARMIN_BASE
             chunk = image[off:off + 48]
-            print('DATA 0x%x %s' % (addr, ' '.join('%02x' % b for b in chunk)))
+            words = struct.unpack('<%dI' % (len(chunk) // 4), chunk)
+            print('DATA 0x%x %s' % (
+                addr, ' '.join('%08x' % w for w in words)))
         for addr in GROUPS[group]:
             show_code(image, addr)
+        follow_code(image, 0x801af710, True, 140)
         return 0
     for addr in GROUPS[group]:
         show_code(image, addr)
