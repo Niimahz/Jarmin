@@ -1468,6 +1468,7 @@ static void test_full_session(void)
     int phone_closes = f.close_phone_calls;
     int udp_closes = f.udp_close_calls;
     int tcp_closes = f.tcp_close_calls;
+    int unbinds = f.ncm_unbind_calls;
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(!jr_assembly407_booted(&a));
     assert(f.close_phone_calls == phone_closes + 1);
@@ -1475,6 +1476,7 @@ static void test_full_session(void)
     assert(f.pcm_close_calls == 2 && f.mic_close_calls == 2);
     assert(f.udp_close_calls == udp_closes + 2);
     assert(f.tcp_close_calls == tcp_closes + 2);
+    assert(f.ncm_unbind_calls == unbinds + 1);
     assert(!a.net.handles[0].active && !a.net.handles[1].active &&
            !a.net.handles[2].active);
     assert(bt_is(1, 1, 3) && f.rear == 1);

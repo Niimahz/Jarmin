@@ -468,6 +468,43 @@ int main(void)
     assert(jr_net407_mdns_handle(&d3, query, qlen, answer,
                                  sizeof answer, &used) == 0);
 
+    /* Shutdown closes mDNS/handles, unbinds NCM and is idempotent. */
+    struct jr_net407 d4;
+    struct fake f4;
+    memset(&f4, 0, sizeof f4);
+    struct jr_net407_backend backend4;
+    init_backend(&backend4, &f4);
+    assert(jr_net407_init(&d4, &backend4) == 0);
+    assert(jr_net407_ncm_prepare(&d4, &p, "ncm0", &ncm) == 1);
+    void *udp4 = net->udp_bind(&d4, 4100, NULL);
+    assert(udp4);
+    void *list4 = net->tcp_listen(&d4, "::", 8181, NULL);
+    assert(list4);
+    void *conn4 = net->tcp_accept(&d4, list4, 50);
+    assert(conn4);
+    void *mdns4 = jr_net407_mdns_start(&d4, "Jarmin", 8080, records, 2);
+    assert(mdns4);
+    assert(jr_net407_ncm_prepare(&d4, &p, "usb2", &ncm) == 1);
+    assert(f4.close_calls == 2 && f4.udp_close_calls == 2 &&
+           f4.ncm_unbind_calls == 1 && !strcmp(ncm.ifname, "usb2"));
+    assert(jr_net407_ncm_ready(&d4));
+    udp4 = net->udp_bind(&d4, 4100, NULL);
+    assert(udp4);
+    list4 = net->tcp_listen(&d4, "::", 8181, NULL);
+    assert(list4);
+    conn4 = net->tcp_accept(&d4, list4, 50);
+    assert(conn4);
+    mdns4 = jr_net407_mdns_start(&d4, "Jarmin", 8080, records, 2);
+    assert(mdns4);
+    jr_net407_shutdown(&d4);
+    assert(f4.close_calls == 4 && f4.udp_close_calls == 4 &&
+           f4.ncm_unbind_calls == 2);
+    assert(!d4.ncm_ready && !d4.active && !d4.mdns.active);
+    assert(jr_net407_net(&d4) == NULL);
+    jr_net407_shutdown(&d4);
+    assert(f4.close_calls == 4 && f4.udp_close_calls == 4 &&
+           f4.ncm_unbind_calls == 2);
+
     puts("PASS net407: NCM/MAC/IPv6, rhb_net handles, mDNS PTR/SRV/TXT/AAAA");
     return 0;
 }

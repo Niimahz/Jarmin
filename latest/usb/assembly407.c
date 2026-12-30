@@ -1297,19 +1297,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
         jr_oem407_return_oem(&a->oem);
     if (a->display.display_owned)
         jr_display407_display_restore(&a->display);
-    if (a->net.active) {
-        if (a->net.mdns.active)
-            jr_net407_mdns_stop(&a->net, &a->net.mdns);
-        for (unsigned i = 0; i < JR_NET407_HANDLES; i++) {
-            struct jr_net407_handle *h = &a->net.handles[i];
-            if (!h->active) continue;
-            if (h->type == JR_NET407_H_TCP_LISTEN ||
-                h->type == JR_NET407_H_TCP_CONN)
-                a->net.net.tcp_close(a->net.net.ctx, h);
-            else if (h->type == JR_NET407_H_UDP)
-                a->net.net.udp_close(a->net.net.ctx, h);
-        }
-    }
+    jr_net407_shutdown(&a->net);
     a->active = 0;
     a->booted = 0;
     return 0;

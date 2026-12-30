@@ -75,4 +75,8 @@ void jr_net407_mdns_stop(void *, void *);
 int jr_net407_mdns_handle(struct jr_net407 *, const uint8_t *, size_t,
                           uint8_t *, size_t, size_t *);
 int jr_net407_mdns_poll(struct jr_net407 *, int timeout_ms);
+/* Stop mDNS, close every live handle and unbind the NCM interface. Idempotent;
+ * blocked backend calls are expected to wake through the backend close/unbind
+ * path. */
+void jr_net407_shutdown(struct jr_net407 *);
 #endif

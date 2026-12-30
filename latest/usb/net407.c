@@ -189,6 +189,7 @@ static void *net_udp_bind(void *, uint16_t, uint16_t *);
 static int net_udp_recv(void *, void *, uint8_t *, size_t, int);
 static int net_udp_reply(void *, void *, const uint8_t *, size_t);
 static void net_udp_close(void *, void *);
+static void close_net_handles(struct jr_net407 *);
 
 int jr_net407_init(struct jr_net407 *d,
                    const struct jr_net407_backend *backend)
@@ -245,6 +246,8 @@ int jr_net407_ncm_prepare(void *ctx, const struct rhb_phone *phone,
     const char *name = requested && requested[0] ? requested : "ncm0";
     size_t len = text_length(name);
     if (!valid_ifname(name, len)) return 0;
+    if (d->mdns.active) jr_net407_mdns_stop(d, &d->mdns);
+    close_net_handles(d);
     if (d->ncm_ready && d->backend->ncm_unbind)
         d->backend->ncm_unbind(d->backend->ctx, d->ifname);
     d->ncm_ready = 0;
@@ -280,6 +283,30 @@ int jr_net407_network_ipv6(void *ctx, const char *name, char *out,
     if (!d || !d->active || !d->ncm_ready || !out) return 0;
     if (name && name[0] && !same_text(name, d->ifname)) return 0;
     return copy_limited(out, cap, d->ipv6) ? 1 : 0;
+}
+
+static void close_net_handles(struct jr_net407 *d)
+{
+    for (unsigned i = 0; i < JR_NET407_HANDLES; i++) {
+        struct jr_net407_handle *h = &d->handles[i];
+        if (!h->active) continue;
+        if (h->type == JR_NET407_H_TCP_LISTEN ||
+            h->type == JR_NET407_H_TCP_CONN)
+            net_tcp_close(d, h);
+        else if (h->type == JR_NET407_H_UDP)
+            net_udp_close(d, h);
+    }
+}
+
+void jr_net407_shutdown(struct jr_net407 *d)
+{
+    if (!d || !d->active) return;
+    if (d->mdns.active) jr_net407_mdns_stop(d, &d->mdns);
+    close_net_handles(d);
+    if (d->ncm_ready && d->backend && d->backend->ncm_unbind)
+        d->backend->ncm_unbind(d->backend->ctx, d->ifname);
+    d->ncm_ready = 0;
+    d->active = 0;
 }
 
 static void *net_tcp_listen(void *ctx, const char *host, uint16_t port,
