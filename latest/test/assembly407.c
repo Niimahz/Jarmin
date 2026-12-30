@@ -5073,24 +5073,25 @@ static void test_eventlog_usb_export_restore(void)
         JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
     assert(jr_assembly407_eventlog_record(&a,
         JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
-    assert(jr_assembly407_eventlog_count(&a) == 2);
+    assert(jr_assembly407_eventlog_count(&a) == 3);
 
     assert(jr_assembly407_eventlog_export(&a) == JR_EVENTLOGUSB407_OK);
     assert(jr_assembly407_eventlog_usb_result(&a) == JR_EVENTLOGUSB407_OK);
     assert(!strcmp(jr_assembly407_eventlog_usb_message(&a), "ok"));
     assert(f.backup_log_present &&
            f.backup_log_length == JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
-               2 * JR_EVENTLOG407_RECORD_SIZE);
+               3 * JR_EVENTLOG407_RECORD_SIZE);
     assert(f.backup_log_open_write_calls == 1 &&
            f.backup_log_write_calls == 1 &&
            f.backup_log_close_write_calls == 1);
-    assert(jr_assembly407_eventlog_count(&a) == 3);
+    assert(jr_assembly407_eventlog_count(&a) == 4);
     int count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
-    assert(count == 3 &&
-           rows[0].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
-           rows[1].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
-           rows[2].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_OK &&
-           rows[2].code == 0);
+    assert(count == 4 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR &&
+           rows[1].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[2].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[3].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_OK &&
+           rows[3].code == 0);
     uint8_t package[600];
     size_t package_length = f.backup_log_length;
     memcpy(package, f.backup_log_data, package_length);
@@ -5102,15 +5103,16 @@ static void test_eventlog_usb_export_restore(void)
     assert(f.backup_log_open_read_calls == 1 &&
            f.backup_log_read_calls >= 1 &&
            f.backup_log_close_read_calls == 1);
-    assert(jr_assembly407_eventlog_count(&a) == 3);
+    assert(jr_assembly407_eventlog_count(&a) == 4);
     count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
-    assert(count == 3 &&
-           rows[0].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
-           rows[0].code == 2 &&
-           rows[1].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
-           rows[1].code == 1 &&
-           rows[2].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_OK &&
-           rows[2].code == 0);
+    assert(count == 4 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR &&
+           rows[1].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[1].code == 2 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[2].code == 1 &&
+           rows[3].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_OK &&
+           rows[3].code == 0);
 
     f.backup_log_data[package_length - 1] ^= 0x40;
     assert(jr_assembly407_eventlog_restore(&a) ==
@@ -5119,17 +5121,18 @@ static void test_eventlog_usb_export_restore(void)
            JR_EVENTLOGUSB407_ERR_CHECKSUM);
     assert(!strcmp(jr_assembly407_eventlog_usb_message(&a),
                    "eventlog-checksum-mismatch"));
-    assert(jr_assembly407_eventlog_count(&a) == 4);
+    assert(jr_assembly407_eventlog_count(&a) == 5);
     count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
-    assert(count == 4 &&
-           rows[0].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
-           rows[1].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
-           rows[2].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_OK &&
-           rows[3].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID &&
-           rows[3].code == JR_EVENTLOGUSB407_ERR_CHECKSUM);
+    assert(count == 5 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR &&
+           rows[1].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[2].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[3].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_OK &&
+           rows[4].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID &&
+           rows[4].code == JR_EVENTLOGUSB407_ERR_CHECKSUM);
     assert(jr_assembly407_eventlog_restore(&a) ==
            JR_EVENTLOGUSB407_ERR_CHECKSUM);
-    assert(jr_assembly407_eventlog_count(&a) == 4);
+    assert(jr_assembly407_eventlog_count(&a) == 5);
 
     memcpy(f.backup_log_data, package, package_length);
     f.backup_log_data[4] = JR_EVENTLOG407_PACKAGE_VERSION + 1;
@@ -5137,21 +5140,21 @@ static void test_eventlog_usb_export_restore(void)
            JR_EVENTLOGUSB407_ERR_VERSION);
     assert(!strcmp(jr_assembly407_eventlog_usb_message(&a),
                    "eventlog-version-mismatch"));
-    assert(jr_assembly407_eventlog_count(&a) == 5);
+    assert(jr_assembly407_eventlog_count(&a) == 6);
     count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
-    assert(count == 5 &&
-           rows[4].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID &&
-           rows[4].code == JR_EVENTLOGUSB407_ERR_VERSION);
+    assert(count == 6 &&
+           rows[5].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID &&
+           rows[5].code == JR_EVENTLOGUSB407_ERR_VERSION);
 
     f.backup_log_present = 0;
     assert(jr_assembly407_eventlog_restore(&a) == JR_EVENTLOGUSB407_ERR_FILE);
     assert(!strcmp(jr_assembly407_eventlog_usb_message(&a),
                    "usb-file-error"));
-    assert(jr_assembly407_eventlog_count(&a) == 6);
+    assert(jr_assembly407_eventlog_count(&a) == 7);
     count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
-    assert(count == 6 &&
-           rows[5].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR &&
-           rows[5].code == JR_EVENTLOGUSB407_ERR_FILE);
+    assert(count == 7 &&
+           rows[6].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR &&
+           rows[6].code == JR_EVENTLOGUSB407_ERR_FILE);
 
     /* Event-log export failure never stops settings backup. */
     f.backup_log_open_write_fail = 1;
@@ -5161,20 +5164,20 @@ static void test_eventlog_usb_export_restore(void)
     assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK);
     assert(f.backup_present && f.backup_length == JR_SETTINGS407_BLOB_SIZE);
     assert(f.backup_log_open_write_calls == log_writes + 1);
-    assert(jr_assembly407_eventlog_count(&a) == 8);
+    assert(jr_assembly407_eventlog_count(&a) == 9);
     count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
-    assert(count == 8 &&
-           rows[6].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
-           rows[6].code == 0 &&
-           rows[7].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_ERROR &&
-           rows[7].code == JR_EVENTLOGUSB407_ERR_FILE);
+    assert(count == 9 &&
+           rows[7].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
+           rows[7].code == 0 &&
+           rows[8].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_ERROR &&
+           rows[8].code == JR_EVENTLOGUSB407_ERR_FILE);
 
     /* Event-log export failure never stops OEM return during shutdown. */
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
     assert(!jr_assembly407_booted(&a));
     count = jr_eventlog407_snapshot(&a.eventlog, rows, 16);
-    assert(count >= 8);
+    assert(count >= 9);
     assert(rows[count - 1].type ==
            JR_EVENTLOG407_EVENT_LOG_EXPORT_ERROR);
     assert(rows[count - 1].code == JR_EVENTLOGUSB407_ERR_FILE);
