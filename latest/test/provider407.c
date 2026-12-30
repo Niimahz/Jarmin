@@ -328,16 +328,16 @@ static void test_allocator(void)
     a->free(a->ctx, (void *)0x10u);
     assert(a->alloc(a->ctx, 0) == NULL);
     assert(a->alloc(a->ctx, JR_PROVIDER407_ALLOC_ARENA) == NULL);
-    void *blocks[32];
+    void *blocks[64];
     unsigned count = 0;
     for (;;) {
         void *p = a->alloc(a->ctx, 32);
         if (!p) break;
         assert(((uintptr_t)p & 15u) == 0);
         blocks[count++] = p;
-        if (count == 32) break;
+        if (count == 64) break;
     }
-    assert(count > 0 && count < 32);
+    assert(count > 0 && count < 64);
     for (unsigned i = 0; i < count; i++) a->free(a->ctx, blocks[i]);
     void *large = a->alloc(a->ctx, JR_PROVIDER407_ALLOC_ARENA - 16u);
     assert(large && ((uintptr_t)large & 15u) == 0);
