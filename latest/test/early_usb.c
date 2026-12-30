@@ -74,6 +74,7 @@ int main(void)
     remote=(struct jarmin_radio_state){0};
     stale=0;
     vendor_low=0xac;
+    d[8]=0xac;
     struct jr_enumerated_usb dash[2]={{9,d,18},{0,NULL,0}};
     expected_probes=probes+1;
     assert(jr_radio_enumerated(&dash_sender,dash,probe,send,NULL)==JR_FRONT_NEGOTIATE);
