@@ -692,27 +692,27 @@ static int runtime_getpid(void)
 static unsigned runtime_getid(int which)
 {
     (void)which;
-    return runtime_provider() ? 0u : 0u;
+    return 0;
 }
 
 static int runtime_link(const char *oldpath, const char *newpath)
 {
     (void)oldpath;
     (void)newpath;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int runtime_unlink(const char *path)
 {
     (void)path;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int runtime_truncate(const char *path, uint32_t length)
 {
     (void)path;
     (void)length;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 /* I/O table (9 slots): POSIX-style descriptor hooks. No filesystem or
@@ -723,13 +723,13 @@ static int io_open(const char *path, int flags, int mode)
     (void)path;
     (void)flags;
     (void)mode;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int io_close(int fd)
 {
     (void)fd;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int io_read(int fd, void *buffer, size_t length)
@@ -737,7 +737,7 @@ static int io_read(int fd, void *buffer, size_t length)
     (void)fd;
     (void)buffer;
     (void)length;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int io_write(int fd, const void *buffer, size_t length)
@@ -745,7 +745,7 @@ static int io_write(int fd, const void *buffer, size_t length)
     (void)fd;
     (void)buffer;
     (void)length;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int io_seek(int fd, int offset, int whence)
@@ -753,21 +753,21 @@ static int io_seek(int fd, int offset, int whence)
     (void)fd;
     (void)offset;
     (void)whence;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int io_stat(const char *path, void *status)
 {
     (void)path;
     (void)status;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int io_fstat(int fd, void *status)
 {
     (void)fd;
     (void)status;
-    return runtime_provider() ? -1 : -1;
+    return -1;
 }
 
 static int io_isatty(int fd)
