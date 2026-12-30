@@ -62,7 +62,8 @@ enum {
     F_DCP_SQCLR = 0x0100, F_DCP_CCPL = 0x0004,
     F_PIPE_ACLRM = 0x0200, F_PIPE_SQCLR = 0x0100,
     F_PIPE_PBUSY = 0x0020, F_PIPE_DIR = 0x0010,
-    F_PIPE_BULK = 0x4000, F_PIPE_SHTNAK = 0x0080,
+    F_PIPE_BULK = 0x4000, F_PIPE_DBLB = 0x0200,
+    F_PIPE_SHTNAK = 0x0080,
     F_PIPE_EPNUM = 0x000F
 };
 
@@ -565,8 +566,9 @@ static void run_device_flow(unsigned slot)
     fake_setup(&x.f, 0x00, 9, 1, 0, 0, F_CS_WRND);
     assert(jr_r8_usb407_service(&x.dev) >= 1);
     assert(jr_r8_usb407_configured(&x.dev) == 1);
-    assert(x.f.pipe_cfg[3] == (F_PIPE_BULK | F_PIPE_DIR | 1));
-    assert(x.f.pipe_cfg[4] == (F_PIPE_BULK | F_PIPE_SHTNAK | 2));
+    assert(x.f.pipe_cfg[3] == (F_PIPE_BULK | F_PIPE_DBLB | F_PIPE_DIR | 1));
+    assert(x.f.pipe_cfg[4] ==
+           (F_PIPE_BULK | F_PIPE_DBLB | F_PIPE_SHTNAK | 2));
     assert((x.f.pipe_maxp[3] & 0x7FF) == 512);
     assert((x.f.pipe_maxp[4] & 0x7FF) == 512);
     assert((x.f.pipe_ctr[4] & F_DCP_PID) == F_PID_BUF);

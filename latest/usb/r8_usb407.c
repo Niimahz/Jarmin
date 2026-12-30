@@ -975,7 +975,15 @@ int jr_r8_usb407_init(struct jr_r8_usb407 *d,
         (!cfg->read16 && cfg->write16))
         return JR_R8_USB407_ERR_INPUT;
     clear_bytes(d, sizeof *d);
-    d->cfg = *cfg;
+    d->cfg.ctx = cfg->ctx;
+    d->cfg.regs = cfg->regs;
+    d->cfg.slot = cfg->slot;
+    d->cfg.slot_mask = cfg->slot_mask;
+    d->cfg.port0_route = cfg->port0_route;
+    d->cfg.time_ms = cfg->time_ms;
+    d->cfg.read16 = cfg->read16;
+    d->cfg.write16 = cfg->write16;
+    d->cfg.write8 = cfg->write8;
     d->regs = cfg->regs;
     d->slot_mask = mask;
     d->ep0_maxp = R8_EP0_MAXP;
