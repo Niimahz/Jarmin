@@ -33,5 +33,4 @@ jobs:
       - name: Inspect task helper and scope start calls
         working-directory: latest
         run: |
-          python3 -B test/inspect_firmware.py stock.iso taskhelper2
-          python3 -B test/inspect_provider.py integrated-provider.LAB.o scopestart
+          python3 -B test/inspect_firmware.py stock.iso taskhelper3

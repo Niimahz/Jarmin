@@ -33,6 +33,7 @@ GROUPS = {
     'taskpath': (),
     'taskhelper': (0x80289f2c,),
     'taskhelper2': (0x8028a874,),
+    'taskhelper3': (0x801ab040,),
 }
 
 ARM_ADDRESSES = {0x801b0938, 0x801af728}
