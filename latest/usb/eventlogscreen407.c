@@ -251,6 +251,15 @@ static void render(struct jr_eventlogscreen407 *s)
     draw_clamped(s, margin + 6, content_y + 5 + 8 * status_scale + 3,
                  page_text, JR_EVENTLOGSCREEN407_GRAY,
                  (width - margin * 2 - 12) / 6);
+    if (s->clear_failed) {
+        const char *failed = "CLEAR FAILED";
+        int failed_w = text_length(failed) * 6;
+        int failed_x = width - margin - 6 - failed_w;
+        if (failed_x < margin + 6) failed_x = margin + 6;
+        o->draw_text(o->ctx, failed_x,
+                     content_y + 5 + 8 * status_scale + 3, failed,
+                     JR_EVENTLOGSCREEN407_RED, 1);
+    }
 
     if (!s->available) {
         int message_y = list_y + list_h / 2 - 4;
@@ -320,38 +329,58 @@ static void render(struct jr_eventlogscreen407 *s)
                  JR_EVENTLOGSCREEN407_WHITE, 1);
     const char *prev_label = "PREV";
     const char *next_label = "NEXT";
-    int label_w = text_length(prev_label) * 6;
-    int button_w = label_w + 12;
-    if (button_w < 28) button_w = 28;
-    int gap = 4;
-    int next_x = width - margin - button_w;
-    int prev_x = next_x - gap - button_w;
-    if (prev_x < margin + 4) prev_x = margin + 4;
-    if (next_x < prev_x + button_w + gap)
-        next_x = prev_x + button_w + gap;
+    const char *clear_label = s->clear_pending ? "CONFIRM" : "CLEAR";
+    int compact = width < 360;
+    int button_pad = compact ? 2 : 16;
+    int gap = compact ? 2 : 6;
+    int prev_w = text_length(prev_label) * 6 + button_pad * 2;
+    int clear_w = text_length(clear_label) * 6 + button_pad * 2;
+    int next_w = text_length(next_label) * 6 + button_pad * 2;
+    if (prev_w < 20) prev_w = 20;
+    if (clear_w < 20) clear_w = 20;
+    if (next_w < 20) next_w = 20;
+    int next_x = width - margin - next_w;
+    int clear_x = next_x - gap - clear_w;
+    int prev_x = clear_x - gap - prev_w;
+    if (prev_x < margin + 4) {
+        prev_x = margin + 4;
+        clear_x = prev_x + prev_w + gap;
+        next_x = clear_x + clear_w + gap;
+    }
     s->prev_x = prev_x;
     s->prev_y = footer_y;
-    s->prev_w = button_w;
+    s->prev_w = prev_w;
     s->prev_h = footer_h;
+    s->clear_x = clear_x;
+    s->clear_y = footer_y;
+    s->clear_w = clear_w;
+    s->clear_h = footer_h;
     s->next_x = next_x;
     s->next_y = footer_y;
-    s->next_w = button_w;
+    s->next_w = next_w;
     s->next_h = footer_h;
     int have_prev = s->page > 0;
     int have_next = s->page + 1 < s->page_count;
-    o->fill_rect(o->ctx, prev_x, footer_y, button_w, footer_h,
+    o->fill_rect(o->ctx, prev_x, footer_y, prev_w, footer_h,
                  have_prev ? JR_EVENTLOGSCREEN407_BUTTON :
                              JR_EVENTLOGSCREEN407_CARD);
-    o->fill_rect(o->ctx, next_x, footer_y, button_w, footer_h,
+    o->fill_rect(o->ctx, clear_x, footer_y, clear_w, footer_h,
+                 s->clear_pending ? JR_EVENTLOGSCREEN407_BUTTON_ACTIVE :
+                                    JR_EVENTLOGSCREEN407_BUTTON);
+    o->fill_rect(o->ctx, next_x, footer_y, next_w, footer_h,
                  have_next ? JR_EVENTLOGSCREEN407_BUTTON :
                              JR_EVENTLOGSCREEN407_CARD);
-    int prev_text_x = prev_x + (button_w - label_w) / 2;
-    int next_text_x = next_x + (button_w - text_length(next_label) * 6) / 2;
+    int prev_text_x = prev_x + (prev_w - text_length(prev_label) * 6) / 2;
+    int clear_text_x = clear_x + (clear_w - text_length(clear_label) * 6) / 2;
+    int next_text_x = next_x + (next_w - text_length(next_label) * 6) / 2;
     if (prev_text_x < 0) prev_text_x = 0;
+    if (clear_text_x < 0) clear_text_x = 0;
     if (next_text_x < 0) next_text_x = 0;
     o->draw_text(o->ctx, prev_text_x, hint_y, prev_label,
                  have_prev ? JR_EVENTLOGSCREEN407_WHITE :
                              JR_EVENTLOGSCREEN407_GRAY, 1);
+    o->draw_text(o->ctx, clear_text_x, hint_y, clear_label,
+                 JR_EVENTLOGSCREEN407_WHITE, 1);
     o->draw_text(o->ctx, next_text_x, hint_y, next_label,
                  have_next ? JR_EVENTLOGSCREEN407_WHITE :
                              JR_EVENTLOGSCREEN407_GRAY, 1);
@@ -374,8 +403,9 @@ int jr_eventlogscreen407_init(struct jr_eventlogscreen407 *s,
 {
     if (!s || !ops || !ops->clear || !ops->fill_rect || !ops->draw_line ||
         !ops->draw_circle || !ops->draw_text || !ops->present ||
-        !ops->touch_read || !ops->read_log || ops->width < 200 ||
-        ops->width > 4096 || ops->height < 200 || ops->height > 4096)
+        !ops->touch_read || !ops->read_log || !ops->clear_log ||
+        ops->width < 200 || ops->width > 4096 ||
+        ops->height < 200 || ops->height > 4096)
         return -1;
     clear_bytes(s, sizeof *s);
     s->ops = ops;
@@ -393,9 +423,9 @@ int jr_eventlogscreen407_running(const struct jr_eventlogscreen407 *s)
     return s && s->active && s->open ? 1 : 0;
 }
 
-int jr_eventlogscreen407_open(struct jr_eventlogscreen407 *s)
+static int load_snapshot(struct jr_eventlogscreen407 *s)
 {
-    if (!s || !s->active || !s->ops) return 0;
+    if (!s || !s->active || !s->ops || !s->ops->read_log) return 0;
     struct jr_eventlogscreen407_snapshot snap;
     clear_bytes(&snap, sizeof snap);
     int ok = s->ops->read_log(s->ops->ctx, &snap) == 1;
@@ -414,10 +444,19 @@ int jr_eventlogscreen407_open(struct jr_eventlogscreen407 *s)
         for (unsigned i = 0; i < count; i++)
             s->records[i] = snap.records[i];
     }
+    return ok;
+}
+
+int jr_eventlogscreen407_open(struct jr_eventlogscreen407 *s)
+{
+    if (!s || !s->active || !s->ops) return 0;
+    (void)load_snapshot(s);
     s->page = 0;
     update_page_count(s);
     s->open = 1;
     s->touch_down = 0;
+    s->clear_pending = 0;
+    s->clear_failed = 0;
     for (unsigned key = 0; key < 2; key++) {
         s->key_stable[key] = 0;
         s->key_candidate[key] = 0;
@@ -435,7 +474,25 @@ int jr_eventlogscreen407_close(struct jr_eventlogscreen407 *s)
     int was_open = s->open;
     s->open = 0;
     s->touch_down = 0;
+    s->clear_pending = 0;
     return was_open;
+}
+
+static void run_clear(struct jr_eventlogscreen407 *s)
+{
+    s->clear_attempts++;
+    s->clear_pending = 0;
+    if (s->ops->clear_log(s->ops->ctx) == 1) {
+        s->clear_ok++;
+        s->clear_failed = 0;
+        (void)load_snapshot(s);
+        s->page = 0;
+        update_page_count(s);
+    } else {
+        s->clear_errors++;
+        s->clear_failed = 1;
+    }
+    render(s);
 }
 
 static int change_page(struct jr_eventlogscreen407 *s, int delta)
@@ -522,14 +579,33 @@ int jr_eventlogscreen407_update(struct jr_eventlogscreen407 *s)
         }
         if (s->touch_down) continue;
         s->touch_down = 1;
-        if ((int)x >= s->prev_x && (int)y >= s->prev_y &&
+        int in_prev = (int)x >= s->prev_x && (int)y >= s->prev_y &&
             (int)x < s->prev_x + s->prev_w &&
-            (int)y < s->prev_y + s->prev_h) {
-            (void)change_page(s, -1);
-        } else if ((int)x >= s->next_x && (int)y >= s->next_y &&
-                   (int)x < s->next_x + s->next_w &&
-                   (int)y < s->next_y + s->next_h) {
-            (void)change_page(s, 1);
+            (int)y < s->prev_y + s->prev_h;
+        int in_clear = (int)x >= s->clear_x && (int)y >= s->clear_y &&
+            (int)x < s->clear_x + s->clear_w &&
+            (int)y < s->clear_y + s->clear_h;
+        int in_next = (int)x >= s->next_x && (int)y >= s->next_y &&
+            (int)x < s->next_x + s->next_w &&
+            (int)y < s->next_y + s->next_h;
+        if (in_clear) {
+            if (!s->clear_pending) {
+                s->clear_pending = 1;
+                s->clear_failed = 0;
+                render(s);
+            } else {
+                run_clear(s);
+            }
+        } else {
+            int cancelled = s->clear_pending;
+            if (cancelled) s->clear_pending = 0;
+            if (in_prev) {
+                if (!change_page(s, -1) && cancelled) render(s);
+            } else if (in_next) {
+                if (!change_page(s, 1) && cancelled) render(s);
+            } else if (cancelled) {
+                render(s);
+            }
         }
     }
     return 1;

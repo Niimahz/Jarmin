@@ -489,6 +489,60 @@ static void test_package_export_import(void)
     assert(other.count == 2);
 }
 
+static void test_clear(void)
+{
+    reset_fake();
+    ops.max_records = 4;
+    f.now = 100;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(log.count == 2);
+    assert(jr_eventlog407_clear(NULL) == 0);
+    assert(jr_eventlog407_clear(&log) == 1);
+    assert(log.count == 0 && log.next_sequence == 1 && !log.dirty);
+    struct jr_eventlog407_record rows[4];
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 0);
+    assert(f.length == JR_EVENTLOG407_HEADER_SIZE +
+                       4 * JR_EVENTLOG407_RECORD_SIZE);
+    assert(f.blob[8] == 0 && f.blob[9] == 0);
+    struct jr_eventlog407 reloaded;
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 0 && reloaded.corrupt == 0 &&
+           reloaded.next_sequence == 1);
+    assert(jr_eventlog407_record(&reloaded,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    assert(jr_eventlog407_snapshot(&reloaded, rows, 4) == 1);
+    assert(rows[0].sequence == 1 && rows[0].code == 1);
+
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 0) == 1);
+    f.write_fail = 1;
+    assert(jr_eventlog407_clear(&log) == 0);
+    assert(log.count == 1 && log.write_errors == 1);
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 1);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_OEM_RETURN);
+    f.write_fail = 0;
+    assert(jr_eventlog407_clear(&log) == 1);
+    assert(log.count == 0);
+
+    reset_fake();
+    ops.max_records = 4;
+    f.read_fail = 1;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(log.corrupt == 1 && log.load_errors == 1);
+    f.read_fail = 0;
+    assert(jr_eventlog407_clear(&log) == 1);
+    assert(log.corrupt == 0 && log.load_errors == 0);
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 0 && reloaded.corrupt == 0);
+}
+
 int main(void)
 {
     test_init_validation_and_empty();
@@ -498,7 +552,8 @@ int main(void)
     test_write_errors();
     test_dedup();
     test_package_export_import();
+    test_clear();
     puts("PASS eventlog407: rotation, CRC/version recovery, reboot reload, "
-         "write errors, dedup, snapshots and package export/import");
+         "write errors, dedup, snapshots, package export/import and clear");
     return 0;
 }

@@ -11,6 +11,8 @@ struct fake {
     struct jr_eventlog407_record src_records[JR_EVENTLOGSCREEN407_MAX_RECORDS];
     int read_fail;
     unsigned read_calls;
+    int clear_result;
+    unsigned log_clear_calls;
     int touch_available, touch_pressed, touch_fail;
     uint16_t touch_x, touch_y;
     int key_mask, key_fail;
@@ -22,6 +24,7 @@ struct fake {
     int error_row_seen, warn_row_seen, info_row_seen;
     int time_code_seen, no_time_seen, no_events_seen, corrupt_msg_seen;
     int healthy_color_seen, corrupt_color_seen, unavailable_color_seen;
+    int clear_button_seen, confirm_seen, clear_failed_seen;
 };
 
 static struct fake f;
@@ -41,6 +44,7 @@ static int touch_read_cb(void *ctx, uint16_t *x, uint16_t *y, int *pressed);
 static uint32_t time_cb(void *ctx);
 static int keys_read_cb(void *ctx);
 static int read_log_cb(void *ctx, struct jr_eventlogscreen407_snapshot *out);
+static int clear_log_cb(void *ctx);
 
 static void reset_fake(void)
 {
@@ -61,9 +65,11 @@ static void reset_fake(void)
     ops.keys_read = keys_read_cb;
     ops.key_debounce_ms = 30;
     ops.read_log = read_log_cb;
+    ops.clear_log = clear_log_cb;
     ops.timeout_ms = 5000;
     f.now = 100;
     f.src_available = 1;
+    f.clear_result = 1;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -143,6 +149,9 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "T=-- C=0")) f.no_time_seen = 1;
     if (!strcmp(text, "NO EVENTS LOGGED")) f.no_events_seen = 1;
     if (!strcmp(text, "LOG CORRUPT")) f.corrupt_msg_seen = 1;
+    if (!strcmp(text, "CLEAR")) f.clear_button_seen = 1;
+    if (!strcmp(text, "CONFIRM")) f.confirm_seen = 1;
+    if (!strcmp(text, "CLEAR FAILED")) f.clear_failed_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -195,6 +204,17 @@ static int read_log_cb(void *ctx, struct jr_eventlogscreen407_snapshot *out)
     return 1;
 }
 
+static int clear_log_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.log_clear_calls++;
+    if (!f.clear_result) return 0;
+    f.src_count = 0;
+    f.src_corrupt = 0;
+    f.src_available = 1;
+    return 1;
+}
+
 static void tap(int x, int y)
 {
     f.touch_available = 1;
@@ -244,6 +264,9 @@ static void test_init_validation(void)
     assert(jr_eventlogscreen407_init(&screen, &bad) < 0);
     bad = ops;
     bad.touch_read = NULL;
+    assert(jr_eventlogscreen407_init(&screen, &bad) < 0);
+    bad = ops;
+    bad.clear_log = NULL;
     assert(jr_eventlogscreen407_init(&screen, &bad) < 0);
     bad = ops;
     bad.width = 100;
@@ -353,6 +376,64 @@ static void test_render_rows_and_paging(void)
     assert(jr_eventlogscreen407_close(&screen) == 0);
 }
 
+static void tap_clear(void)
+{
+    int x = screen.clear_x + screen.clear_w / 2;
+    int y = screen.clear_y + screen.clear_h / 2;
+    tap(x, y);
+}
+
+static void test_clear_action(void)
+{
+    reset_fake();
+    fill_fixture_records();
+    assert(jr_eventlogscreen407_init(&screen, &ops) == 0);
+    assert(jr_eventlogscreen407_open(&screen) == 1);
+    assert(f.clear_button_seen);
+    assert(screen.clear_x > screen.prev_x &&
+           screen.clear_x + screen.clear_w <= screen.next_x);
+
+    tap_clear();
+    assert(screen.clear_pending && f.log_clear_calls == 0 &&
+           screen.count == 14);
+    assert(f.confirm_seen);
+    tap((int)screen.width / 2, (int)screen.height / 2);
+    assert(!screen.clear_pending && f.log_clear_calls == 0 &&
+           screen.count == 14 && screen.page_count == 3);
+
+    tap_clear();
+    assert(screen.clear_pending);
+    tap_clear();
+    assert(f.log_clear_calls == 1 && screen.clear_attempts == 1 &&
+           screen.clear_ok == 1 && screen.clear_errors == 0 &&
+           !screen.clear_pending && !screen.clear_failed);
+    assert(screen.count == 0 && screen.available && !screen.corrupt &&
+           screen.page_count == 1 && screen.page == 0);
+    assert(f.no_events_seen && f.read_calls == 2);
+    assert(jr_eventlogscreen407_close(&screen) == 1);
+
+    reset_fake();
+    fill_fixture_records();
+    f.clear_result = 0;
+    assert(jr_eventlogscreen407_init(&screen, &ops) == 0);
+    assert(jr_eventlogscreen407_open(&screen) == 1);
+    tap_clear();
+    assert(screen.clear_pending);
+    tap_clear();
+    assert(f.log_clear_calls == 1 && screen.clear_attempts == 1 &&
+           screen.clear_ok == 0 && screen.clear_errors == 1 &&
+           screen.clear_failed && !screen.clear_pending);
+    assert(screen.count == 14 && screen.page_count == 3 &&
+           f.clear_failed_seen);
+    f.clear_result = 1;
+    tap_clear();
+    assert(screen.clear_pending && !screen.clear_failed);
+    tap_clear();
+    assert(screen.clear_attempts == 2 && screen.clear_ok == 1 &&
+           screen.clear_errors == 1 && !screen.clear_failed &&
+           screen.count == 0 && f.no_events_seen);
+}
+
 static void test_messages_and_status(void)
 {
     /* Empty but healthy log. */
@@ -421,6 +502,7 @@ int main(void)
 {
     test_init_validation();
     test_render_rows_and_paging();
+    test_clear_action();
     test_messages_and_status();
     test_timeout_and_no_time();
     puts("PASS eventlogscreen407: Event Log rendering, severity colours, "

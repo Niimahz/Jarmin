@@ -418,3 +418,28 @@ int jr_eventlog407_import(struct jr_eventlog407 *log, const uint8_t *blob,
     log->dirty = 0;
     return JR_EVENTLOG407_PACKAGE_OK;
 }
+
+int jr_eventlog407_clear(struct jr_eventlog407 *log)
+{
+    if (!log || !log->active || !log->ops || !log->ops->write) return 0;
+    struct jr_eventlog407 next;
+    clear_bytes(&next, sizeof next);
+    next.max_records = log->max_records;
+    next.count = 0;
+    next.next_sequence = 1;
+    write_header(&next);
+    if (!log->ops->write(log->ops->ctx, next.storage,
+                         blob_size(log->max_records))) {
+        log->write_errors++;
+        return 0;
+    }
+    clear_bytes(log->storage, sizeof log->storage);
+    for (size_t i = 0; i < blob_size(log->max_records); i++)
+        log->storage[i] = next.storage[i];
+    log->count = 0;
+    log->next_sequence = 1;
+    log->dirty = 0;
+    log->corrupt = 0;
+    log->load_errors = 0;
+    return 1;
+}

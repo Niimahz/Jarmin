@@ -84,7 +84,8 @@ struct fake {
     int bs_reset_ok_seen, bs_reset_fail_seen;
     int es_header_seen, es_records_seen, es_healthy_seen;
     int es_unavailable_seen, es_exit_seen, es_prev_seen, es_next_seen;
-    int es_export_row_seen;
+    int es_export_row_seen, es_no_events_seen, es_clear_seen;
+    int es_confirm_seen, es_clear_failed_seen;
     uint8_t eventlog_blob[600];
     size_t eventlog_length;
     int eventlog_read_fail, eventlog_write_fail;
@@ -679,6 +680,10 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "NEXT")) f.es_next_seen = 1;
     if (!strcmp(text, "#9 LOG EXPORT OK x1")) f.es_export_row_seen = 1;
     if (!strcmp(text, "OEM KEY: EXIT")) f.es_exit_seen = 1;
+    if (!strcmp(text, "NO EVENTS LOGGED")) f.es_no_events_seen = 1;
+    if (!strcmp(text, "CLEAR")) f.es_clear_seen = 1;
+    if (!strcmp(text, "CONFIRM")) f.es_confirm_seen = 1;
+    if (!strcmp(text, "CLEAR FAILED")) f.es_clear_failed_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -5558,6 +5563,92 @@ static void test_factory_reset(void)
     f.settings_write_fail = 0;
 }
 
+static void test_eventlog_screen_clear(void)
+{
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.eventlog_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.eventlog_enabled && a.eventlogscreen_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_PND_ERROR, -5) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 3);
+    assert(jr_assembly407_eventlog_screen_open(&a) == 1);
+    assert(a.eventlogscreen.count == 3 && a.eventlogscreen.page_count == 1);
+    assert(f.es_clear_seen);
+
+    int cx = a.eventlogscreen.clear_x + a.eventlogscreen.clear_w / 2;
+    int cy = a.eventlogscreen.clear_y + a.eventlogscreen.clear_h / 2;
+    eventlog_screen_tap(cx, cy);
+    assert(a.eventlogscreen.clear_pending &&
+           jr_assembly407_eventlog_count(&a) == 3);
+    assert(f.es_confirm_seen);
+    eventlog_screen_tap((int)a.eventlogscreen.width / 2,
+                        (int)a.eventlogscreen.height / 2);
+    assert(!a.eventlogscreen.clear_pending &&
+           jr_assembly407_eventlog_count(&a) == 3 &&
+           a.eventlogscreen.count == 3);
+
+    cx = a.eventlogscreen.clear_x + a.eventlogscreen.clear_w / 2;
+    cy = a.eventlogscreen.clear_y + a.eventlogscreen.clear_h / 2;
+    eventlog_screen_tap(cx, cy);
+    assert(a.eventlogscreen.clear_pending);
+    eventlog_screen_tap(cx, cy);
+    assert(!a.eventlogscreen.clear_pending &&
+           a.eventlogscreen.clear_attempts == 1 &&
+           a.eventlogscreen.clear_ok == 1 &&
+           a.eventlogscreen.clear_errors == 0 &&
+           !a.eventlogscreen.clear_failed);
+    assert(jr_assembly407_eventlog_count(&a) == 0);
+    struct jr_eventlog407_record rows[16];
+    assert(jr_assembly407_eventlog_snapshot(&a, rows, 16) == 0);
+    assert(a.eventlogscreen.count == 0 && a.eventlogscreen.available &&
+           !a.eventlogscreen.corrupt);
+    assert(f.es_no_events_seen);
+    assert(f.eventlog_length == JR_EVENTLOG407_HEADER_SIZE +
+           JR_EVENTLOG407_DEFAULT_RECORDS * JR_EVENTLOG407_RECORD_SIZE);
+    assert(f.eventlog_blob[8] == 0 && f.eventlog_blob[9] == 0);
+    assert(jr_assembly407_eventlog_screen_running(&a));
+
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK, 0) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    assert(jr_assembly407_eventlog_screen_close(&a) == 1);
+    assert(jr_assembly407_eventlog_screen_open(&a) == 1);
+    assert(a.eventlogscreen.count == 2);
+
+    f.eventlog_write_fail = 1;
+    cx = a.eventlogscreen.clear_x + a.eventlogscreen.clear_w / 2;
+    cy = a.eventlogscreen.clear_y + a.eventlogscreen.clear_h / 2;
+    eventlog_screen_tap(cx, cy);
+    assert(a.eventlogscreen.clear_pending);
+    eventlog_screen_tap(cx, cy);
+    assert(!a.eventlogscreen.clear_pending &&
+           a.eventlogscreen.clear_attempts == 2 &&
+           a.eventlogscreen.clear_ok == 1 &&
+           a.eventlogscreen.clear_errors == 1 &&
+           a.eventlogscreen.clear_failed);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    assert(a.eventlogscreen.count == 2 && a.eventlogscreen.page_count == 1);
+    assert(f.es_clear_failed_seen);
+    assert(jr_assembly407_eventlog_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!jr_assembly407_eventlog_screen_running(&a) &&
+           !a.display.idle_inhibited && !jr_assembly407_booted(&a));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    f.eventlog_write_fail = 0;
+}
+
 static void test_eventlog_screen_shortcut(void)
 {
     reset_env();
@@ -6035,6 +6126,7 @@ int main(void)
     test_backup_screen();
     test_factory_reset();
     test_eventlog_screen();
+    test_eventlog_screen_clear();
     test_eventlog_screen_shortcut();
     test_eventlog_integration();
     test_eventlog_backup_restore();

@@ -594,6 +594,13 @@ static int eventlogscreen_collect(void *ctx,
     return 1;
 }
 
+static int eventlogscreen_clear(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->eventlog_enabled) return 0;
+    return jr_eventlog407_clear(&a->eventlog) ? 1 : 0;
+}
+
 static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
                             uint16_t y_min, uint16_t y_max, int swap_xy,
                             int invert_x, int invert_y)
@@ -2341,6 +2348,7 @@ static int prepare_eventlogscreen(struct jr_assembly407 *a,
         platform_eventlogscreen_keys_read : NULL;
     o->key_debounce_ms = ops->volume_debounce_ms;
     o->read_log = eventlogscreen_collect;
+    o->clear_log = eventlogscreen_clear;
     o->timeout_ms = ops->eventlog_screen_timeout_ms;
     if (jr_eventlogscreen407_init(&a->eventlogscreen, o) != 0) return 0;
     a->eventlogscreen_enabled = 1;

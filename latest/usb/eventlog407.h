@@ -118,4 +118,8 @@ int jr_eventlog407_export(const struct jr_eventlog407 *, uint8_t *out,
  * kept when validation or persisting the imported storage fails. */
 int jr_eventlog407_import(struct jr_eventlog407 *, const uint8_t *blob,
                           size_t length);
+/* Persist an empty log with reset sequence and clear corruption state.
+ * Returns 1 on success, 0 when the storage write fails (the current log is
+ * preserved). */
+int jr_eventlog407_clear(struct jr_eventlog407 *);
 #endif
