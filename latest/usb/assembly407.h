@@ -22,6 +22,7 @@
 #include "idle407.h"
 #include "autobackup407.h"
 #include "backupscreen407.h"
+#include "eventlogusb407.h"
 
 struct jr_chain_health;
 
@@ -50,7 +51,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_SELFTEST = -25,
     JR_ASSEMBLY407_ERR_EVENTLOG = -26,
     JR_ASSEMBLY407_ERR_IDLE = -27,
-    JR_ASSEMBLY407_ERR_BACKUP_SCREEN = -28
+    JR_ASSEMBLY407_ERR_BACKUP_SCREEN = -28,
+    JR_ASSEMBLY407_ERR_EVENTLOG_USB = -29
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -247,6 +249,7 @@ struct jr_assembly407 {
     int boot_restore_state, boot_restore_result;
     int selftest_enabled;
     int eventlog_enabled;
+    int eventlogusb_enabled;
     int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
@@ -276,6 +279,7 @@ struct jr_assembly407 {
     struct jr_volkey407 volkeys;
     struct jr_selftest407 selftest;
     struct jr_eventlog407 eventlog;
+    struct jr_eventlogusb407 eventlogusb;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
     struct jr_backupscreen407 backupscreen;
@@ -293,6 +297,7 @@ struct jr_assembly407 {
     struct jr_volkey407_ops volkeys_ops;
     struct jr_selftest407_ops selftest_ops;
     struct jr_eventlog407_ops eventlog_ops;
+    struct jr_eventlogusb407_ops eventlogusb_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
     struct jr_backupscreen407_ops backupscreen_ops;
@@ -382,6 +387,11 @@ int jr_assembly407_eventlog_snapshot(const struct jr_assembly407 *,
                                      unsigned capacity);
 unsigned jr_assembly407_eventlog_count(const struct jr_assembly407 *);
 int jr_assembly407_eventlog_sync(struct jr_assembly407 *);
+int jr_assembly407_eventlog_export(struct jr_assembly407 *);
+int jr_assembly407_eventlog_restore(struct jr_assembly407 *);
+int jr_assembly407_eventlog_usb_result(const struct jr_assembly407 *);
+const char *jr_assembly407_eventlog_usb_message(
+    const struct jr_assembly407 *);
 int jr_assembly407_idle_update(struct jr_assembly407 *);
 int jr_assembly407_idle_stop(struct jr_assembly407 *);
 int jr_assembly407_idle_state(const struct jr_assembly407 *);

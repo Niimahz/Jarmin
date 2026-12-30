@@ -95,6 +95,72 @@ static void settings_restore_event(struct jr_assembly407 *a, int result)
     }
 }
 
+static int eventlog_usb_invalid_result(int result)
+{
+    return result == JR_EVENTLOGUSB407_ERR_SIZE ||
+        result == JR_EVENTLOGUSB407_ERR_MAGIC ||
+        result == JR_EVENTLOGUSB407_ERR_VERSION ||
+        result == JR_EVENTLOGUSB407_ERR_CHECKSUM ||
+        result == JR_EVENTLOGUSB407_ERR_RANGE;
+}
+
+static void eventlog_usb_export_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_EVENTLOGUSB407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_LOG_EXPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_LOG_EXPORT_ERROR, result);
+}
+
+static void eventlog_usb_restore_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_EVENTLOGUSB407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_LOG_RESTORE_OK, 0);
+    else if (eventlog_usb_invalid_result(result))
+        eventlog_note(a, JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID, result);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR, result);
+}
+
+static int assembly_eventlog_path(const struct jr_assembly407 *a,
+                                  char *out, size_t cap)
+{
+    if (!a || !a->ops || !text_present(a->ops->backup_path)) return 0;
+    return jr_eventlogusb407_path(a->ops->backup_path, out, cap);
+}
+
+static int eventlog_usb_export_internal(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogusb_enabled)
+        return JR_EVENTLOGUSB407_ERR_INPUT;
+    char path[JR_EVENTLOGUSB407_PATH_MAX];
+    int result;
+    if (assembly_eventlog_path(a, path, sizeof path))
+        result = jr_eventlogusb407_export(&a->eventlogusb, &a->eventlog,
+                                          path);
+    else
+        result = JR_EVENTLOGUSB407_ERR_INPUT;
+    eventlog_usb_export_event(a, result);
+    return result;
+}
+
+static int eventlog_usb_restore_internal(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogusb_enabled)
+        return JR_EVENTLOGUSB407_ERR_INPUT;
+    char path[JR_EVENTLOGUSB407_PATH_MAX];
+    int result;
+    if (assembly_eventlog_path(a, path, sizeof path))
+        result = jr_eventlogusb407_restore(&a->eventlogusb, &a->eventlog,
+                                           path);
+    else
+        result = JR_EVENTLOGUSB407_ERR_INPUT;
+    eventlog_usb_restore_event(a, result);
+    return result;
+}
+
 static int backup_write_logged(struct jr_assembly407 *a, const char *path)
 {
     int result = jr_backup407_write(&a->backup, &a->settings, path);
@@ -104,6 +170,8 @@ static int backup_write_logged(struct jr_assembly407 *a, const char *path)
     a->backup_last_ms = a->backup_last_have_time ?
         platform_backup_time_ms(a) : 0;
     settings_backup_event(a, result);
+    if (result == JR_BACKUP407_OK && a->active && a->eventlogusb_enabled)
+        (void)eventlog_usb_export_internal(a);
     return result;
 }
 
@@ -598,6 +666,8 @@ static void boot_restore_settings(struct jr_assembly407 *a)
     }
     int result = jr_backup407_restore(&a->backup, a->ops->backup_path);
     a->boot_restore_result = jr_backup407_result(&a->backup);
+    if (result == JR_BACKUP407_OK && a->eventlogusb_enabled)
+        (void)eventlog_usb_restore_internal(a);
     settings_restore_event(a, result);
     if (result == JR_BACKUP407_OK) {
         a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_APPLIED;
@@ -881,6 +951,7 @@ static void end_carplay_session(struct jr_assembly407 *a)
     } else {
         session_display_restore(a);
     }
+    if (a->eventlogusb_enabled) (void)eventlog_usb_export_internal(a);
 }
 
 static int idle_recover(void *ctx)
@@ -1975,6 +2046,24 @@ static int prepare_eventlog(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_eventlogusb(struct jr_assembly407 *a,
+                               const struct jr_assembly407_ops *ops)
+{
+    if (!a->eventlog_enabled || !a->backup_enabled ||
+        !text_present(ops->backup_path)) return 1;
+    struct jr_eventlogusb407_ops *o = &a->eventlogusb_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    o->open_read = platform_backup_open_read;
+    o->read = platform_backup_read;
+    o->close_read = platform_backup_close_read;
+    if (jr_eventlogusb407_init(&a->eventlogusb, o) != 0) return 0;
+    a->eventlogusb_enabled = 1;
+    return 1;
+}
+
 static int prepare_idle(struct jr_assembly407 *a,
                         const struct jr_assembly407_ops *ops)
 {
@@ -2356,6 +2445,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_eventlog(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_EVENTLOG,
                     "assembly-eventlog");
+    if (!prepare_eventlogusb(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_EVENTLOG_USB,
+                    "assembly-eventlog-usb");
     if (!prepare_idle(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_IDLE, "assembly-idle");
     if (!prepare_selftest(a, ops))
@@ -2400,6 +2492,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
     if (returning)
         eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
     if (a->eventlog_enabled) (void)jr_eventlog407_flush(&a->eventlog);
+    if (a->eventlogusb_enabled) (void)eventlog_usb_export_internal(a);
     a->active = 0;
     a->booted = 0;
     return 0;
@@ -2597,6 +2690,8 @@ int jr_assembly407_restore_settings(struct jr_assembly407 *a,
     if (!a || !a->active || !a->backup_enabled)
         return JR_BACKUP407_ERR_INPUT;
     int result = jr_backup407_restore(&a->backup, path);
+    if (result == JR_BACKUP407_OK && a->eventlogusb_enabled)
+        (void)eventlog_usb_restore_internal(a);
     settings_restore_event(a, result);
     if (result == JR_BACKUP407_OK && a->autobackup_enabled) {
         if (a->ops && text_same(path, a->ops->backup_path))
@@ -2845,6 +2940,33 @@ unsigned jr_assembly407_eventlog_count(const struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->eventlog_enabled) return 0;
     return jr_eventlog407_count(&a->eventlog);
+}
+
+int jr_assembly407_eventlog_export(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogusb_enabled)
+        return JR_EVENTLOGUSB407_ERR_INPUT;
+    return eventlog_usb_export_internal(a);
+}
+
+int jr_assembly407_eventlog_restore(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogusb_enabled)
+        return JR_EVENTLOGUSB407_ERR_INPUT;
+    return eventlog_usb_restore_internal(a);
+}
+
+int jr_assembly407_eventlog_usb_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogusb_enabled)
+        return JR_EVENTLOGUSB407_ERR_INPUT;
+    return jr_eventlogusb407_result(&a->eventlogusb);
+}
+
+const char *jr_assembly407_eventlog_usb_message(const struct jr_assembly407 *a)
+{
+    return jr_eventlogusb407_result_name(
+        jr_assembly407_eventlog_usb_result(a));
 }
 
 int jr_assembly407_eventlog_sync(struct jr_assembly407 *a)

@@ -16,7 +16,22 @@ enum {
     JR_EVENTLOG407_VERSION = 1,
     JR_EVENTLOG407_DEFAULT_RECORDS = 16,
     JR_EVENTLOG407_MAX_RECORDS = 32,
-    JR_EVENTLOG407_FLAG_TIME = 1
+    JR_EVENTLOG407_FLAG_TIME = 1,
+    JR_EVENTLOG407_PACKAGE_HEADER_SIZE = 16,
+    JR_EVENTLOG407_PACKAGE_VERSION = 1,
+    JR_EVENTLOG407_PACKAGE_MAX_SIZE = JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+        JR_EVENTLOG407_MAX_RECORDS * JR_EVENTLOG407_RECORD_SIZE
+};
+
+enum jr_eventlog407_package_result {
+    JR_EVENTLOG407_PACKAGE_OK = 0,
+    JR_EVENTLOG407_PACKAGE_ERR_INPUT = -1,
+    JR_EVENTLOG407_PACKAGE_ERR_SIZE = -2,
+    JR_EVENTLOG407_PACKAGE_ERR_MAGIC = -3,
+    JR_EVENTLOG407_PACKAGE_ERR_VERSION = -4,
+    JR_EVENTLOG407_PACKAGE_ERR_CHECKSUM = -5,
+    JR_EVENTLOG407_PACKAGE_ERR_RANGE = -6,
+    JR_EVENTLOG407_PACKAGE_ERR_STORAGE = -7
 };
 
 enum jr_eventlog407_type {
@@ -32,7 +47,12 @@ enum jr_eventlog407_type {
     JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK = 10,
     JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_INVALID = 11,
     JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR = 12,
-    JR_EVENTLOG407_EVENT_MAX = JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR
+    JR_EVENTLOG407_EVENT_LOG_EXPORT_OK = 13,
+    JR_EVENTLOG407_EVENT_LOG_EXPORT_ERROR = 14,
+    JR_EVENTLOG407_EVENT_LOG_RESTORE_OK = 15,
+    JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID = 16,
+    JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR = 17,
+    JR_EVENTLOG407_EVENT_MAX = JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR
 };
 
 struct jr_eventlog407_record {
@@ -86,4 +106,14 @@ int jr_eventlog407_snapshot(const struct jr_eventlog407 *,
                             struct jr_eventlog407_record *out,
                             unsigned capacity);
 unsigned jr_eventlog407_count(const struct jr_eventlog407 *);
+/* Encode the current records as a versioned CRC32 export package with
+ * header magic/version, record size, record count and checksum. Returns a
+ * jr_eventlog407_package_result and stores the package length. */
+int jr_eventlog407_export(const struct jr_eventlog407 *, uint8_t *out,
+                          size_t cap, size_t *length);
+/* Validate a package (size/magic/version/checksum/record bounds) and
+ * transactionally replace the live log with its records. The current log is
+ * kept when validation or persisting the imported storage fails. */
+int jr_eventlog407_import(struct jr_eventlog407 *, const uint8_t *blob,
+                          size_t length);
 #endif

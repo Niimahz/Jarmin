@@ -108,6 +108,17 @@ struct fake {
     int backup_prev_open_read_fail, backup_prev_read_fail;
     size_t backup_prev_read_pos;
     int backup_writing_prev, backup_reading_prev;
+    uint8_t backup_log_data[600];
+    size_t backup_log_length;
+    int backup_log_present;
+    int backup_log_open_write_calls, backup_log_write_calls;
+    int backup_log_close_write_calls;
+    int backup_log_open_read_calls, backup_log_read_calls;
+    int backup_log_close_read_calls;
+    int backup_log_open_write_fail, backup_log_write_fail;
+    int backup_log_open_read_fail, backup_log_read_fail;
+    size_t backup_log_read_pos;
+    int backup_writing_log, backup_reading_log;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -659,19 +670,30 @@ static int screen_present(void *ctx)
     return 1;
 }
 
-static int backup_path_is_previous(const char *path)
+static int backup_path_kind(const char *path)
 {
     assert(path && (!strcmp(path, "settings.bak") ||
-                    !strcmp(path, "settings.bak.prev")));
-    return !strcmp(path, "settings.bak.prev");
+                    !strcmp(path, "settings.bak.prev") ||
+                    !strcmp(path, "settings.bak.log")));
+    if (!strcmp(path, "settings.bak.prev")) return 1;
+    if (!strcmp(path, "settings.bak.log")) return 2;
+    return 0;
 }
 
 static int backup_open_write(void *ctx, const char *path)
 {
     assert(ctx == &f && path);
-    int previous = backup_path_is_previous(path);
-    f.backup_writing_prev = previous;
-    if (previous) {
+    int kind = backup_path_kind(path);
+    f.backup_writing_prev = kind == 1;
+    f.backup_writing_log = kind == 2;
+    if (kind == 2) {
+        f.backup_log_open_write_calls++;
+        if (f.backup_log_open_write_fail) return 0;
+        f.backup_log_length = 0;
+        f.backup_log_present = 0;
+        return 1;
+    }
+    if (kind == 1) {
         f.backup_prev_open_write_calls++;
         if (f.backup_prev_open_write_fail) return 0;
         f.backup_prev_length = 0;
@@ -688,7 +710,17 @@ static int backup_open_write(void *ctx, const char *path)
 
 static int backup_write(void *ctx, const uint8_t *data, size_t length)
 {
-    assert(ctx == &f && data && length <= sizeof f.backup_data);
+    assert(ctx == &f && data);
+    if (f.backup_writing_log) {
+        f.backup_log_write_calls++;
+        if (f.backup_log_write_fail) return 0;
+        assert(length <= sizeof f.backup_log_data);
+        memcpy(f.backup_log_data, data, length);
+        f.backup_log_length = length;
+        f.backup_log_present = 1;
+        return 1;
+    }
+    assert(length <= sizeof f.backup_data);
     if (f.backup_writing_prev) {
         f.backup_prev_write_calls++;
         if (f.backup_prev_write_fail) return 0;
@@ -708,16 +740,26 @@ static int backup_write(void *ctx, const uint8_t *data, size_t length)
 static void backup_close_write(void *ctx)
 {
     assert(ctx == &f);
-    if (f.backup_writing_prev) f.backup_prev_close_write_calls++;
+    if (f.backup_writing_log) f.backup_log_close_write_calls++;
+    else if (f.backup_writing_prev) f.backup_prev_close_write_calls++;
     else f.backup_close_write_calls++;
 }
 
 static int backup_open_read(void *ctx, const char *path, size_t *size)
 {
     assert(ctx == &f && path && size);
-    int previous = backup_path_is_previous(path);
-    f.backup_reading_prev = previous;
-    if (previous) {
+    int kind = backup_path_kind(path);
+    f.backup_reading_prev = kind == 1;
+    f.backup_reading_log = kind == 2;
+    if (kind == 2) {
+        f.backup_log_open_read_calls++;
+        if (f.backup_log_open_read_fail || !f.backup_log_present)
+            return 0;
+        f.backup_log_read_pos = 0;
+        *size = f.backup_log_length;
+        return 1;
+    }
+    if (kind == 1) {
         f.backup_prev_open_read_calls++;
         if (f.backup_prev_open_read_fail || !f.backup_prev_present)
             return 0;
@@ -735,6 +777,20 @@ static int backup_open_read(void *ctx, const char *path, size_t *size)
 static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 {
     assert(ctx == &f && buffer && length && cap > 0);
+    if (f.backup_reading_log) {
+        f.backup_log_read_calls++;
+        if (f.backup_log_read_fail) return 0;
+        if (f.backup_log_read_pos >= f.backup_log_length) {
+            *length = 0;
+            return 1;
+        }
+        size_t remaining = f.backup_log_length - f.backup_log_read_pos;
+        size_t take = remaining < cap ? remaining : cap;
+        memcpy(buffer, f.backup_log_data + f.backup_log_read_pos, take);
+        f.backup_log_read_pos += take;
+        *length = take;
+        return 1;
+    }
     if (f.backup_reading_prev) {
         f.backup_prev_read_calls++;
         if (f.backup_prev_read_fail) return 0;
@@ -766,7 +822,8 @@ static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 static void backup_close_read(void *ctx)
 {
     assert(ctx == &f);
-    if (f.backup_reading_prev) f.backup_prev_close_read_calls++;
+    if (f.backup_reading_log) f.backup_log_close_read_calls++;
+    else if (f.backup_reading_prev) f.backup_prev_close_read_calls++;
     else f.backup_close_read_calls++;
 }
 
@@ -4968,24 +5025,216 @@ static void test_eventlog_backup_restore(void)
                                              0, 1, 0) == 1);
     f.display_now = 2000;
     assert(jr_assembly407_backup_update(&a) == 1);
-    assert(jr_assembly407_eventlog_count(&a) == 2);
+    assert(jr_assembly407_eventlog_count(&a) == 3);
     count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
-    assert(count == 2 &&
+    assert(count == 3 &&
            rows[1].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
-           rows[1].code == 0 && rows[1].timestamp == 2000);
+           rows[1].code == 0 && rows[1].timestamp == 2000 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_OK &&
+           rows[2].code == 0 && rows[2].timestamp == 2000);
+    assert(f.backup_log_present &&
+           f.backup_log_length == JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+               2 * JR_EVENTLOG407_RECORD_SIZE);
     assert(jr_assembly407_shutdown(&a) == 0);
+    assert(f.backup_log_length == JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+           3 * JR_EVENTLOG407_RECORD_SIZE);
     f.settings_present = 0;
     f.settings_length = 0;
     memset(f.settings_data, 0, sizeof f.settings_data);
     f.settings_write_calls = 0;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(a.settings.loaded_valid);
+    assert(jr_assembly407_eventlog_count(&a) == 5);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 5 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR &&
+           rows[1].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
+           rows[2].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_OK &&
+           rows[3].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_OK &&
+           rows[3].code == 0 && rows[3].timestamp == 2000 &&
+           rows[4].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK &&
+           rows[4].code == 0 && rows[4].timestamp == 2000 &&
+           rows[4].flags == JR_EVENTLOG407_FLAG_TIME);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
+static void test_eventlog_usb_export_restore(void)
+{
+    reset_env();
+    setup_eventlog_backup_ops();
+    ops.backup_path = "settings.bak";
+    struct jr_boot407_status st;
+    struct jr_eventlog407_record rows[16];
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.eventlog_enabled && a.eventlogusb_enabled);
+    assert(jr_assembly407_eventlog_usb_result(&a) == JR_EVENTLOGUSB407_OK);
+    assert(!strcmp(jr_assembly407_eventlog_usb_message(&a), "ok"));
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+
+    assert(jr_assembly407_eventlog_export(&a) == JR_EVENTLOGUSB407_OK);
+    assert(jr_assembly407_eventlog_usb_result(&a) == JR_EVENTLOGUSB407_OK);
+    assert(!strcmp(jr_assembly407_eventlog_usb_message(&a), "ok"));
+    assert(f.backup_log_present &&
+           f.backup_log_length == JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+               2 * JR_EVENTLOG407_RECORD_SIZE);
+    assert(f.backup_log_open_write_calls == 1 &&
+           f.backup_log_write_calls == 1 &&
+           f.backup_log_close_write_calls == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 3);
+    int count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 3 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[1].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[2].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_OK &&
+           rows[2].code == 0);
+    uint8_t package[600];
+    size_t package_length = f.backup_log_length;
+    memcpy(package, f.backup_log_data, package_length);
+
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 0) == 1);
+    assert(jr_assembly407_eventlog_restore(&a) == JR_EVENTLOGUSB407_OK);
+    assert(jr_assembly407_eventlog_usb_result(&a) == JR_EVENTLOGUSB407_OK);
+    assert(f.backup_log_open_read_calls == 1 &&
+           f.backup_log_read_calls >= 1 &&
+           f.backup_log_close_read_calls == 1);
     assert(jr_assembly407_eventlog_count(&a) == 3);
     count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
     assert(count == 3 &&
-           rows[2].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK &&
-           rows[2].code == 0 && rows[2].timestamp == 2000 &&
-           rows[2].flags == JR_EVENTLOG407_FLAG_TIME);
+           rows[0].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[0].code == 2 &&
+           rows[1].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[1].code == 1 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_OK &&
+           rows[2].code == 0);
+
+    f.backup_log_data[package_length - 1] ^= 0x40;
+    assert(jr_assembly407_eventlog_restore(&a) ==
+           JR_EVENTLOGUSB407_ERR_CHECKSUM);
+    assert(jr_assembly407_eventlog_usb_result(&a) ==
+           JR_EVENTLOGUSB407_ERR_CHECKSUM);
+    assert(!strcmp(jr_assembly407_eventlog_usb_message(&a),
+                   "eventlog-checksum-mismatch"));
+    assert(jr_assembly407_eventlog_count(&a) == 4);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 4 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[1].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[2].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_OK &&
+           rows[3].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID &&
+           rows[3].code == JR_EVENTLOGUSB407_ERR_CHECKSUM);
+    assert(jr_assembly407_eventlog_restore(&a) ==
+           JR_EVENTLOGUSB407_ERR_CHECKSUM);
+    assert(jr_assembly407_eventlog_count(&a) == 4);
+
+    memcpy(f.backup_log_data, package, package_length);
+    f.backup_log_data[4] = JR_EVENTLOG407_PACKAGE_VERSION + 1;
+    assert(jr_assembly407_eventlog_restore(&a) ==
+           JR_EVENTLOGUSB407_ERR_VERSION);
+    assert(!strcmp(jr_assembly407_eventlog_usb_message(&a),
+                   "eventlog-version-mismatch"));
+    assert(jr_assembly407_eventlog_count(&a) == 5);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 5 &&
+           rows[4].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID &&
+           rows[4].code == JR_EVENTLOGUSB407_ERR_VERSION);
+
+    f.backup_log_present = 0;
+    assert(jr_assembly407_eventlog_restore(&a) == JR_EVENTLOGUSB407_ERR_FILE);
+    assert(!strcmp(jr_assembly407_eventlog_usb_message(&a),
+                   "usb-file-error"));
+    assert(jr_assembly407_eventlog_count(&a) == 6);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 6 &&
+           rows[5].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR &&
+           rows[5].code == JR_EVENTLOGUSB407_ERR_FILE);
+
+    /* Event-log export failure never stops settings backup. */
+    f.backup_log_open_write_fail = 1;
+    int log_writes = f.backup_log_open_write_calls;
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK);
+    assert(f.backup_present && f.backup_length == JR_SETTINGS407_BLOB_SIZE);
+    assert(f.backup_log_open_write_calls == log_writes + 1);
+    assert(jr_assembly407_eventlog_count(&a) == 8);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 8 &&
+           rows[6].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
+           rows[6].code == 0 &&
+           rows[7].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_ERROR &&
+           rows[7].code == JR_EVENTLOGUSB407_ERR_FILE);
+
+    /* Event-log export failure never stops OEM return during shutdown. */
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!jr_assembly407_booted(&a));
+    count = jr_eventlog407_snapshot(&a.eventlog, rows, 16);
+    assert(count >= 8);
+    assert(rows[count - 1].type ==
+           JR_EVENTLOG407_EVENT_LOG_EXPORT_ERROR);
+    assert(rows[count - 1].code == JR_EVENTLOGUSB407_ERR_FILE);
+
+    /* Corrupt or missing log packages do not stop boot settings restore. */
+    reset_env();
+    setup_eventlog_backup_ops();
+    ops.backup_path = "settings.bak";
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
+                                             0, 1, 0) == 1);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    uint8_t settings_backup[JR_SETTINGS407_BLOB_SIZE];
+    memcpy(settings_backup, f.backup_data, sizeof settings_backup);
+    uint8_t log_package[600];
+    size_t log_length = f.backup_log_length;
+    memcpy(log_package, f.backup_log_data, log_length);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    setup_eventlog_backup_ops();
+    ops.backup_path = "settings.bak";
+    memcpy(f.backup_data, settings_backup, sizeof settings_backup);
+    f.backup_length = sizeof settings_backup;
+    f.backup_present = 1;
+    memcpy(f.backup_log_data, log_package, log_length);
+    f.backup_log_length = log_length;
+    f.backup_log_present = 1;
+    f.backup_log_data[log_length - 1] ^= 0x40;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_APPLIED);
+    assert(a.settings.loaded_valid);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 2 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_INVALID &&
+           rows[0].code == JR_EVENTLOGUSB407_ERR_CHECKSUM &&
+           rows[1].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK &&
+           rows[1].code == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    setup_eventlog_backup_ops();
+    ops.backup_path = "settings.bak";
+    memcpy(f.backup_data, settings_backup, sizeof settings_backup);
+    f.backup_length = sizeof settings_backup;
+    f.backup_present = 1;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_APPLIED);
+    assert(a.settings.loaded_valid);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 2 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR &&
+           rows[0].code == JR_EVENTLOGUSB407_ERR_FILE &&
+           rows[1].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK &&
+           rows[1].code == 0);
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
@@ -5349,6 +5598,7 @@ int main(void)
     test_backup_screen();
     test_eventlog_integration();
     test_eventlog_backup_restore();
+    test_eventlog_usb_export_restore();
     test_idle_watchdog();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");

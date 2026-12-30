@@ -373,6 +373,122 @@ static void test_dedup(void)
     assert(reloaded.count == 2);
 }
 
+static void test_package_export_import(void)
+{
+    reset_fake();
+    ops.max_records = 4;
+    f.now = 100;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK, 0) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_LOG_EXPORT_OK, 0) == 1);
+    uint8_t package[JR_EVENTLOG407_PACKAGE_MAX_SIZE];
+    size_t length = 0;
+    assert(jr_eventlog407_export(&log, package, sizeof package, &length) ==
+           JR_EVENTLOG407_PACKAGE_OK);
+    assert(length == JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+                    2 * JR_EVENTLOG407_RECORD_SIZE);
+    assert(package[0] == 'J' && package[1] == 'E' &&
+           package[2] == 'X' && package[3] == '1');
+    assert(package[4] == JR_EVENTLOG407_PACKAGE_VERSION);
+    assert(package[5] == JR_EVENTLOG407_RECORD_SIZE);
+    assert(package[6] == 2 && package[7] == 0);
+
+    uint8_t small[4];
+    size_t small_len = 77;
+    assert(jr_eventlog407_export(&log, small, sizeof small, &small_len) ==
+           JR_EVENTLOG407_PACKAGE_ERR_SIZE);
+    assert(small_len == 0);
+    assert(jr_eventlog407_export(NULL, package, sizeof package, &length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_INPUT);
+    assert(jr_eventlog407_export(&log, NULL, sizeof package, &length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_INPUT);
+    assert(jr_eventlog407_export(&log, package, sizeof package, NULL) ==
+           JR_EVENTLOG407_PACKAGE_ERR_INPUT);
+
+    reset_fake();
+    ops.max_records = 4;
+    struct jr_eventlog407 other;
+    assert(jr_eventlog407_init(&other, &ops) == 0);
+    assert(jr_eventlog407_import(NULL, package, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_INPUT);
+    assert(jr_eventlog407_import(&other, NULL, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_INPUT);
+    assert(jr_eventlog407_import(&other, package, length) ==
+           JR_EVENTLOG407_PACKAGE_OK);
+    assert(other.count == 2 && other.next_sequence == 3);
+    struct jr_eventlog407_record rows[4];
+    assert(jr_eventlog407_snapshot(&other, rows, 4) == 2);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
+           rows[0].sequence == 1 && rows[0].timestamp == 100);
+    assert(rows[1].type == JR_EVENTLOG407_EVENT_LOG_EXPORT_OK &&
+           rows[1].sequence == 2 && rows[1].timestamp == 100);
+    struct jr_eventlog407 reloaded;
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 2 && reloaded.corrupt == 0 &&
+           reloaded.next_sequence == 3);
+    assert(jr_eventlog407_record(&other,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 9) == 1);
+    assert(jr_eventlog407_snapshot(&other, rows, 4) == 3);
+    assert(rows[2].sequence == 3 && rows[2].code == 9);
+
+    uint8_t bad[JR_EVENTLOG407_PACKAGE_MAX_SIZE];
+    memcpy(bad, package, length);
+    bad[JR_EVENTLOG407_PACKAGE_HEADER_SIZE] ^= 0x20;
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&other, &ops) == 0);
+    assert(jr_eventlog407_record(&other,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_import(&other, bad, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_CHECKSUM);
+    assert(other.count == 1 && jr_eventlog407_snapshot(&other, rows, 4) == 1);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[0].code == 7);
+
+    memcpy(bad, package, length);
+    bad[0] = 'K';
+    assert(jr_eventlog407_import(&other, bad, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_MAGIC);
+    memcpy(bad, package, length);
+    bad[4] = JR_EVENTLOG407_PACKAGE_VERSION + 1;
+    assert(jr_eventlog407_import(&other, bad, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_VERSION);
+    memcpy(bad, package, length);
+    bad[5] = 8;
+    assert(jr_eventlog407_import(&other, bad, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_SIZE);
+    assert(jr_eventlog407_import(&other, package, length - 1) ==
+           JR_EVENTLOG407_PACKAGE_ERR_SIZE);
+    assert(jr_eventlog407_import(&other, package,
+        JR_EVENTLOG407_PACKAGE_HEADER_SIZE - 1) ==
+           JR_EVENTLOG407_PACKAGE_ERR_SIZE);
+    assert(other.count == 1);
+
+    reset_fake();
+    ops.max_records = 1;
+    struct jr_eventlog407 tiny;
+    assert(jr_eventlog407_init(&tiny, &ops) == 0);
+    assert(jr_eventlog407_import(&tiny, package, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_RANGE);
+    assert(tiny.count == 0);
+
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&other, &ops) == 0);
+    assert(jr_eventlog407_record(&other,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    f.write_fail = 1;
+    assert(jr_eventlog407_import(&other, package, length) ==
+           JR_EVENTLOG407_PACKAGE_ERR_STORAGE);
+    assert(other.count == 1 && other.write_errors == 1);
+    f.write_fail = 0;
+    assert(jr_eventlog407_import(&other, package, length) ==
+           JR_EVENTLOG407_PACKAGE_OK);
+    assert(other.count == 2);
+}
+
 int main(void)
 {
     test_init_validation_and_empty();
@@ -381,7 +497,8 @@ int main(void)
     test_corruption_and_version();
     test_write_errors();
     test_dedup();
+    test_package_export_import();
     puts("PASS eventlog407: rotation, CRC/version recovery, reboot reload, "
-         "write errors, dedup and snapshots");
+         "write errors, dedup, snapshots and package export/import");
     return 0;
 }

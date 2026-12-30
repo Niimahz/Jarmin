@@ -304,3 +304,117 @@ unsigned jr_eventlog407_count(const struct jr_eventlog407 *log)
 {
     return log && log->active ? log->count : 0;
 }
+
+static uint32_t package_crc(const uint8_t *blob, unsigned count)
+{
+    static const uint8_t zero_crc[4] = {0, 0, 0, 0};
+    uint32_t crc = 0xffffffffu;
+    crc = crc32_update(crc, blob, 12);
+    crc = crc32_update(crc, zero_crc, sizeof zero_crc);
+    if (count)
+        crc = crc32_update(crc, blob + JR_EVENTLOG407_PACKAGE_HEADER_SIZE,
+                            (size_t)count * JR_EVENTLOG407_RECORD_SIZE);
+    return crc ^ 0xffffffffu;
+}
+
+int jr_eventlog407_export(const struct jr_eventlog407 *log, uint8_t *out,
+                          size_t cap, size_t *length)
+{
+    if (!log || !log->active || !log->ops || !out || !length)
+        return JR_EVENTLOG407_PACKAGE_ERR_INPUT;
+    *length = 0;
+    unsigned count = log->count;
+    if (count > log->max_records || count > JR_EVENTLOG407_MAX_RECORDS)
+        return JR_EVENTLOG407_PACKAGE_ERR_RANGE;
+    size_t size = JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+        (size_t)count * JR_EVENTLOG407_RECORD_SIZE;
+    if (cap < size) return JR_EVENTLOG407_PACKAGE_ERR_SIZE;
+    clear_bytes(out, size);
+    out[0] = 'J';
+    out[1] = 'E';
+    out[2] = 'X';
+    out[3] = '1';
+    out[4] = JR_EVENTLOG407_PACKAGE_VERSION;
+    out[5] = JR_EVENTLOG407_RECORD_SIZE;
+    put_u16(out + 6, (uint16_t)count);
+    if (count)
+        for (size_t i = 0; i < (size_t)count * JR_EVENTLOG407_RECORD_SIZE;
+             i++)
+            out[JR_EVENTLOG407_PACKAGE_HEADER_SIZE + i] =
+                log->storage[JR_EVENTLOG407_HEADER_SIZE + i];
+    put_u32(out + 12, package_crc(out, count));
+    *length = size;
+    return JR_EVENTLOG407_PACKAGE_OK;
+}
+
+static int parse_package(const uint8_t *blob, size_t length,
+                         struct jr_eventlog407_record *out,
+                         unsigned *count_out, unsigned limit)
+{
+    if (!blob || !out || !count_out)
+        return JR_EVENTLOG407_PACKAGE_ERR_INPUT;
+    if (length < JR_EVENTLOG407_PACKAGE_HEADER_SIZE)
+        return JR_EVENTLOG407_PACKAGE_ERR_SIZE;
+    if (blob[0] != 'J' || blob[1] != 'E' || blob[2] != 'X' ||
+        blob[3] != '1')
+        return JR_EVENTLOG407_PACKAGE_ERR_MAGIC;
+    if (blob[4] != JR_EVENTLOG407_PACKAGE_VERSION)
+        return JR_EVENTLOG407_PACKAGE_ERR_VERSION;
+    if (blob[5] != JR_EVENTLOG407_RECORD_SIZE)
+        return JR_EVENTLOG407_PACKAGE_ERR_SIZE;
+    unsigned count = get_u16(blob + 6);
+    if (count > limit || count > JR_EVENTLOG407_MAX_RECORDS)
+        return JR_EVENTLOG407_PACKAGE_ERR_RANGE;
+    size_t expected = JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+        (size_t)count * JR_EVENTLOG407_RECORD_SIZE;
+    if (length != expected) return JR_EVENTLOG407_PACKAGE_ERR_SIZE;
+    if (get_u32(blob + 12) != package_crc(blob, count))
+        return JR_EVENTLOG407_PACKAGE_ERR_CHECKSUM;
+    for (unsigned i = 0; i < count; i++) {
+        decode_record(blob + JR_EVENTLOG407_PACKAGE_HEADER_SIZE +
+                          (size_t)i * JR_EVENTLOG407_RECORD_SIZE,
+                      &out[i]);
+        if (!valid_record(&out[i]) ||
+            (out[i].flags & ~JR_EVENTLOG407_FLAG_TIME))
+            return JR_EVENTLOG407_PACKAGE_ERR_RANGE;
+    }
+    *count_out = count;
+    return JR_EVENTLOG407_PACKAGE_OK;
+}
+
+int jr_eventlog407_import(struct jr_eventlog407 *log, const uint8_t *blob,
+                          size_t length)
+{
+    if (!log || !log->active || !log->ops || !log->ops->write || !blob)
+        return JR_EVENTLOG407_PACKAGE_ERR_INPUT;
+    struct jr_eventlog407_record records[JR_EVENTLOG407_MAX_RECORDS];
+    unsigned count = 0;
+    int result = parse_package(blob, length, records, &count,
+                               log->max_records);
+    if (result != JR_EVENTLOG407_PACKAGE_OK) return result;
+    struct jr_eventlog407 next;
+    clear_bytes(&next, sizeof next);
+    next.max_records = log->max_records;
+    next.count = count;
+    for (unsigned i = 0; i < count; i++)
+        encode_record(record_at(&next, i), &records[i]);
+    if (count) {
+        next.next_sequence = records[count - 1].sequence + 1u;
+        if (!next.next_sequence) next.next_sequence = 1u;
+    } else {
+        next.next_sequence = 1;
+    }
+    write_header(&next);
+    if (!log->ops->write(log->ops->ctx, next.storage,
+                         blob_size(log->max_records))) {
+        log->write_errors++;
+        return JR_EVENTLOG407_PACKAGE_ERR_STORAGE;
+    }
+    clear_bytes(log->storage, sizeof log->storage);
+    for (size_t i = 0; i < blob_size(log->max_records); i++)
+        log->storage[i] = next.storage[i];
+    log->count = count;
+    log->next_sequence = next.next_sequence;
+    log->dirty = 0;
+    return JR_EVENTLOG407_PACKAGE_OK;
+}
