@@ -2507,6 +2507,9 @@ static void test_auto_settings_backup(void)
         f.touch_pressed = 1;
         assert(jr_assembly407_touch_calibration_update(
             &a, 200 + i * 10) == 1);
+        f.touch_available = 1;
+        f.touch_x = xs[i];
+        f.touch_y = ys[i];
         f.touch_pressed = 0;
         assert(jr_assembly407_touch_calibration_update(
             &a, 205 + i * 10) == 1);
