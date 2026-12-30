@@ -21,6 +21,7 @@
 #include "eventlog407.h"
 #include "idle407.h"
 #include "autobackup407.h"
+#include "backupscreen407.h"
 
 struct jr_chain_health;
 
@@ -48,7 +49,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_VOLKEY = -24,
     JR_ASSEMBLY407_ERR_SELFTEST = -25,
     JR_ASSEMBLY407_ERR_EVENTLOG = -26,
-    JR_ASSEMBLY407_ERR_IDLE = -27
+    JR_ASSEMBLY407_ERR_IDLE = -27,
+    JR_ASSEMBLY407_ERR_BACKUP_SCREEN = -28
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -186,6 +188,11 @@ struct jr_assembly407_ops {
      * update. A zero delay uses JR_AUTOBACKUP407_DEFAULT_DELAY_MS. */
     uint32_t (*backup_time_ms)(void *);
     uint32_t backup_delay_ms;
+    /* Optional timeout and key-combo hold for the Settings Backup screen. A
+     * zero timeout uses JR_BACKUPSCREEN407_DEFAULT_TIMEOUT_MS when a screen
+     * clock is available; a zero combo hold derives a short debounce. */
+    uint32_t backup_screen_timeout_ms;
+    uint32_t backup_combo_ms;
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -230,6 +237,12 @@ struct jr_assembly407 {
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
     int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
     int autobackup_enabled;
+    int backupscreen_enabled;
+    int backup_combo_active, backup_combo_suppress;
+    uint32_t backup_combo_since_ms;
+    int backup_last_attempted, backup_last_result;
+    int backup_last_have_time;
+    uint32_t backup_last_ms;
     int boot_restore_state, boot_restore_result;
     int selftest_enabled;
     int eventlog_enabled;
@@ -264,6 +277,7 @@ struct jr_assembly407 {
     struct jr_eventlog407 eventlog;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
+    struct jr_backupscreen407 backupscreen;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -280,6 +294,7 @@ struct jr_assembly407 {
     struct jr_eventlog407_ops eventlog_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
+    struct jr_backupscreen407_ops backupscreen_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -354,6 +369,10 @@ int jr_assembly407_selftest_open(struct jr_assembly407 *);
 int jr_assembly407_selftest_close(struct jr_assembly407 *);
 int jr_assembly407_selftest_update(struct jr_assembly407 *);
 int jr_assembly407_selftest_running(const struct jr_assembly407 *);
+int jr_assembly407_backup_screen_open(struct jr_assembly407 *);
+int jr_assembly407_backup_screen_close(struct jr_assembly407 *);
+int jr_assembly407_backup_screen_update(struct jr_assembly407 *);
+int jr_assembly407_backup_screen_running(const struct jr_assembly407 *);
 int jr_assembly407_eventlog_record(struct jr_assembly407 *, unsigned type,
                                    int code);
 int jr_assembly407_eventlog_flush(struct jr_assembly407 *);

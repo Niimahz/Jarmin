@@ -72,6 +72,13 @@ struct fake {
     int screen_green_lines, screen_orange_fills;
     int selftest_header_seen, selftest_exit_seen, selftest_rerun_seen;
     int selftest_pass_seen, selftest_fail_seen, selftest_unknown_seen;
+    int bs_header_seen, bs_last_seen, bs_no_backup_seen;
+    int bs_unconfigured_seen, bs_unavailable_seen;
+    int bs_backup_button_seen, bs_restore_button_seen, bs_exit_seen;
+    int bs_time_seen, bs_path_seen, bs_ok_seen, bs_error_seen;
+    int bs_confirm_backup_seen, bs_confirm_restore_seen;
+    int bs_backup_ok_seen, bs_backup_fail_seen;
+    int bs_restore_ok_seen, bs_restore_fail_seen, bs_ready_seen;
     uint8_t eventlog_blob[600];
     size_t eventlog_length;
     int eventlog_read_fail, eventlog_write_fail;
@@ -619,6 +626,28 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "OVERALL: PASS")) f.selftest_pass_seen = 1;
     if (!strcmp(text, "OVERALL: FAIL")) f.selftest_fail_seen = 1;
     if (!strcmp(text, "OVERALL: UNKNOWN")) f.selftest_unknown_seen = 1;
+    if (!strcmp(text, "Settings Backup")) f.bs_header_seen = 1;
+    if (!strcmp(text, "LAST BACKUP")) f.bs_last_seen = 1;
+    if (!strcmp(text, "NO BACKUP YET")) f.bs_no_backup_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.bs_unconfigured_seen = 1;
+    if (!strcmp(text, "STATUS UNAVAILABLE")) f.bs_unavailable_seen = 1;
+    if (!strcmp(text, "BACKUP NOW")) f.bs_backup_button_seen = 1;
+    if (!strcmp(text, "RESTORE")) f.bs_restore_button_seen = 1;
+    if (!strcmp(text, "OEM KEY: EXIT")) f.bs_exit_seen = 1;
+    if (!strncmp(text, "TIME: ", 6) && strcmp(text, "TIME: --") != 0)
+        f.bs_time_seen = 1;
+    if (!strcmp(text, "PATH: settings.bak")) f.bs_path_seen = 1;
+    if (!strcmp(text, "ok")) f.bs_ok_seen = 1;
+    if (!strcmp(text, "usb-file-error")) f.bs_error_seen = 1;
+    if (!strcmp(text, "TAP AGAIN TO CONFIRM BACKUP"))
+        f.bs_confirm_backup_seen = 1;
+    if (!strcmp(text, "TAP AGAIN TO CONFIRM RESTORE"))
+        f.bs_confirm_restore_seen = 1;
+    if (!strcmp(text, "BACKUP OK")) f.bs_backup_ok_seen = 1;
+    if (!strcmp(text, "BACKUP FAILED")) f.bs_backup_fail_seen = 1;
+    if (!strcmp(text, "RESTORE OK")) f.bs_restore_ok_seen = 1;
+    if (!strcmp(text, "RESTORE FAILED")) f.bs_restore_fail_seen = 1;
+    if (!strcmp(text, "READY")) f.bs_ready_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -4579,6 +4608,216 @@ static void test_selftest_screen(void)
            jr_assembly407_selftest_close(NULL) == 0);
 }
 
+static void setup_backup_screen_ops(void)
+{
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "settings.bak";
+    ops.backup_screen_timeout_ms = 1000;
+    ops.screen_clear = screen_clear;
+    ops.screen_fill = screen_fill;
+    ops.screen_line = screen_line;
+    ops.screen_circle = screen_circle;
+    ops.screen_text = screen_text;
+    ops.screen_present = screen_present;
+    ops.calibration_timeout_ms = 1000;
+    ops.calibration_success_ms = 200;
+    ops.display_time_ms = display_time_ms;
+    ops.backlight = backlight;
+    ops.backlight_normal = 1000;
+    ops.backlight_dim = 200;
+    ops.idle_dim_ms = 1000;
+    ops.idle_off_ms = 2500;
+    ops.button_read = button_read;
+    ops.button_debounce_ms = 30;
+    ops.button_long_ms = 500;
+    ops.volume_keys_read = volume_keys_read;
+    ops.volume_debounce_ms = 30;
+    ops.volume_step = 100;
+    ops.volume_min_gain = 100;
+    ops.volume_max_gain = 900;
+}
+
+static void backup_screen_tap(int x, int y)
+{
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 1;
+    assert(jr_assembly407_backup_screen_update(&a) == 1);
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 0;
+    assert(jr_assembly407_backup_screen_update(&a) == 1);
+}
+
+static void test_backup_screen(void)
+{
+    reset_env();
+    setup_backup_screen_ops();
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.backupscreen_enabled && a.selftest_enabled &&
+           a.settings_enabled && a.backup_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->display_allowed(base->ctx) == 1);
+    void *handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle != NULL);
+    assert(jr_assembly407_backup_screen_open(&a) == 1);
+    assert(jr_assembly407_backup_screen_running(&a));
+    assert(a.display.idle_inhibited);
+    assert(f.bs_header_seen && f.bs_last_seen && f.bs_no_backup_seen &&
+           f.bs_backup_button_seen && f.bs_restore_button_seen &&
+           f.bs_exit_seen && f.bs_path_seen && f.bs_ready_seen);
+
+    int bx = a.backupscreen.backup_x + a.backupscreen.backup_w / 2;
+    int by = a.backupscreen.backup_y + a.backupscreen.backup_h / 2;
+    int rx = a.backupscreen.restore_x + a.backupscreen.restore_w / 2;
+    int ry = a.backupscreen.restore_y + a.backupscreen.restore_h / 2;
+    assert(!f.backup_present && f.backup_open_write_calls == 0);
+    backup_screen_tap(bx, by);
+    assert(a.backupscreen.pending_action ==
+           JR_BACKUPSCREEN407_ACTION_BACKUP);
+    assert(f.bs_confirm_backup_seen && f.backup_open_write_calls == 0);
+    backup_screen_tap(bx, by);
+    assert(f.backup_present && f.backup_length == JR_SETTINGS407_BLOB_SIZE &&
+           f.backup_open_write_calls == 1 && f.bs_backup_ok_seen &&
+           f.bs_ok_seen && f.bs_time_seen && f.bs_path_seen);
+    assert(jr_assembly407_backup_screen_running(&a));
+    assert(a.backupscreen.pending_action == JR_BACKUPSCREEN407_ACTION_NONE);
+
+    assert(jr_assembly407_set_audio_output(&a, 500, 1) == 1);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 500 && d->output_muted == 1);
+    backup_screen_tap(rx, ry);
+    assert(a.backupscreen.pending_action ==
+           JR_BACKUPSCREEN407_ACTION_RESTORE &&
+           f.bs_confirm_restore_seen);
+    backup_screen_tap(rx, ry);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == 800 && d->output_muted == 0);
+    assert(f.bs_restore_ok_seen &&
+           a.backupscreen.feedback == JR_BACKUPSCREEN407_RESTORE_OK);
+    assert(jr_assembly407_backup_screen_running(&a));
+
+    f.backup_write_fail = 1;
+    backup_screen_tap(bx, by);
+    backup_screen_tap(bx, by);
+    assert(f.bs_backup_fail_seen && f.bs_error_seen);
+    assert(a.backupscreen.feedback == JR_BACKUPSCREEN407_BACKUP_FAILED);
+    assert(jr_assembly407_backup_screen_running(&a));
+    f.backup_write_fail = 0;
+
+    int rear_before = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int restores = f.display_restore_calls;
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_backup_screen_running(&a));
+    assert(!a.display.idle_inhibited);
+    assert(f.rear == rear_before && f.rear_set_calls == rear_sets);
+    assert(f.display_restore_calls == restores);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    assert(jr_bridge407_usb_open(&a.bridge));
+
+    /* Timeout closes the screen and releases idle inhibition. */
+    assert(jr_assembly407_backup_screen_open(&a) == 1);
+    f.display_now = 1999;
+    assert(jr_assembly407_backup_screen_update(&a) == 1);
+    f.display_now = 2000;
+    assert(jr_assembly407_backup_screen_update(&a) == 0);
+    assert(!jr_assembly407_backup_screen_running(&a) &&
+           !a.display.idle_inhibited && a.backupscreen.timeouts == 1);
+
+    /* OEM long press while open closes the screen and restores OEM. */
+    f.display_now = 2000;
+    assert(jr_assembly407_backup_screen_open(&a) == 1);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 4000) == 1);
+    assert(jr_assembly407_button_update(&a, 4029) == 1);
+    assert(jr_assembly407_button_update(&a, 4030) == 1);
+    assert(jr_assembly407_button_update(&a, 4400) == 1);
+    assert(jr_assembly407_button_update(&a, 4529) == 1);
+    assert(jr_assembly407_button_update(&a, 4530) == 1);
+    assert(!jr_assembly407_backup_screen_running(&a));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!a.display.display_owned && f.rear == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 4600) == 1);
+    assert(jr_assembly407_button_update(&a, 4629) == 1);
+    assert(jr_assembly407_button_update(&a, 4630) == 1);
+
+    assert(jr_assembly407_backup_screen_open(&a) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!jr_assembly407_backup_screen_running(&a) &&
+           !a.display.idle_inhibited);
+
+    /* Holding OEM + volume-down opens the screen without toggling the rear
+     * camera; releasing the keys leaves it open until exit. */
+    reset_env();
+    setup_backup_screen_ops();
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    int rear_combo = f.rear;
+    int rear_combo_sets = f.rear_set_calls;
+    f.button_raw = 1;
+    f.volume_mask = JR_VOLKEY407_DOWN;
+    assert(jr_assembly407_button_update(&a, 5000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5000) == 1);
+    assert(jr_assembly407_button_update(&a, 5029) == 1);
+    assert(jr_assembly407_button_update(&a, 5030) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5029) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5030) == 1);
+    assert(!jr_assembly407_backup_screen_running(&a));
+    assert(jr_assembly407_button_update(&a, 5100) == 1);
+    assert(jr_assembly407_backup_screen_running(&a));
+    assert(a.backup_combo_suppress);
+    assert(jr_assembly407_button_update(&a, 5500) == 1);
+    assert(jr_assembly407_button_update(&a, 5530) == 1);
+    assert(jr_assembly407_backup_screen_running(&a));
+    assert(f.rear == rear_combo && f.rear_set_calls == rear_combo_sets);
+    f.button_raw = 0;
+    f.volume_mask = 0;
+    assert(jr_assembly407_button_update(&a, 5600) == 1);
+    assert(jr_assembly407_button_update(&a, 5629) == 1);
+    assert(jr_assembly407_button_update(&a, 5630) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5600) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5629) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5630) == 1);
+    assert(jr_assembly407_backup_screen_running(&a));
+    assert(jr_assembly407_backup_screen_close(&a) == 1);
+    assert(!jr_assembly407_backup_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Without screen callbacks the screen stays disabled. */
+    reset_env();
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.backupscreen_enabled);
+    assert(!jr_assembly407_backup_screen_open(&a));
+    assert(!jr_assembly407_backup_screen_running(&a));
+    assert(jr_assembly407_backup_screen_update(&a) == -1);
+    assert(jr_assembly407_backup_screen_close(&a) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void setup_eventlog_backup_ops(void)
 {
     ops.eventlog_read = eventlog_read;
@@ -5053,6 +5292,7 @@ int main(void)
     test_volume_keys_persistence();
     test_identity_files();
     test_selftest_screen();
+    test_backup_screen();
     test_eventlog_integration();
     test_eventlog_backup_restore();
     test_idle_watchdog();

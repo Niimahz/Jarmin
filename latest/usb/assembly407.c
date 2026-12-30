@@ -23,6 +23,9 @@ static int text_same(const char *a, const char *b)
     return *a == *b;
 }
 
+static int backup_clock_configured(const struct jr_assembly407_ops *ops);
+static uint32_t platform_backup_time_ms(void *ctx);
+
 static int fail(struct jr_boot407_status *status, int error, const char *name)
 {
     if (status) {
@@ -95,6 +98,11 @@ static void settings_restore_event(struct jr_assembly407 *a, int result)
 static int backup_write_logged(struct jr_assembly407 *a, const char *path)
 {
     int result = jr_backup407_write(&a->backup, &a->settings, path);
+    a->backup_last_attempted = 1;
+    a->backup_last_result = result;
+    a->backup_last_have_time = backup_clock_configured(a->ops);
+    a->backup_last_ms = a->backup_last_have_time ?
+        platform_backup_time_ms(a) : 0;
     settings_backup_event(a, result);
     return result;
 }
@@ -439,6 +447,44 @@ static int platform_screen_present(void *ctx)
     return a->ops->screen_present(a->ops->ctx) ? 1 : 0;
 }
 
+static int backupscreen_status(void *ctx,
+                               struct jr_backupscreen407_status *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !out) return 0;
+    clear_bytes(out, sizeof *out);
+    const char *path = (a->ops && a->ops->backup_path) ?
+        a->ops->backup_path : "";
+    out->configured = a->backup_enabled && a->settings_enabled &&
+        path[0] ? 1 : 0;
+    out->have_backup = a->backup_last_attempted;
+    out->success = a->backup_last_result == JR_BACKUP407_OK;
+    out->result = a->backup_last_attempted ?
+        jr_backup407_result_name(a->backup_last_result) : NULL;
+    out->path = path;
+    out->time_ms = a->backup_last_ms;
+    out->have_time = a->backup_last_have_time;
+    return 1;
+}
+
+static int backupscreen_backup(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops || !a->ops->backup_path ||
+        !a->ops->backup_path[0]) return 0;
+    return jr_assembly407_backup_settings(a, a->ops->backup_path) ==
+        JR_BACKUP407_OK ? 1 : 0;
+}
+
+static int backupscreen_restore(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops || !a->ops->backup_path ||
+        !a->ops->backup_path[0]) return 0;
+    return jr_assembly407_restore_settings(a, a->ops->backup_path) ==
+        JR_BACKUP407_OK ? 1 : 0;
+}
+
 static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
                             uint16_t y_min, uint16_t y_max, int swap_xy,
                             int invert_x, int invert_y)
@@ -781,7 +827,15 @@ static void sync_idle_inhibit(struct jr_assembly407 *a)
         jr_calibration407_running(&a->calibration)) inhibit = 1;
     if (a->selftest_enabled &&
         jr_selftest407_running(&a->selftest)) inhibit = 1;
+    if (a->backupscreen_enabled &&
+        jr_backupscreen407_running(&a->backupscreen)) inhibit = 1;
     (void)jr_display407_idle_inhibit(&a->display, inhibit);
+}
+
+static int backup_screen_running_internal(const struct jr_assembly407 *a)
+{
+    return a && a->backupscreen_enabled &&
+        jr_backupscreen407_running(&a->backupscreen);
 }
 
 static void close_selftest_screen(struct jr_assembly407 *a)
@@ -789,6 +843,15 @@ static void close_selftest_screen(struct jr_assembly407 *a)
     if (!a || !a->selftest_enabled) return;
     if (jr_selftest407_running(&a->selftest)) {
         (void)jr_selftest407_close(&a->selftest);
+        sync_idle_inhibit(a);
+    }
+}
+
+static void close_backup_screen(struct jr_assembly407 *a)
+{
+    if (!a || !a->backupscreen_enabled) return;
+    if (jr_backupscreen407_running(&a->backupscreen)) {
+        (void)jr_backupscreen407_close(&a->backupscreen);
         sync_idle_inhibit(a);
     }
 }
@@ -803,6 +866,7 @@ static void end_carplay_session(struct jr_assembly407 *a)
     if (!a || !a->active || !a->ops) return;
     idle_stop(a);
     close_selftest_screen(a);
+    close_backup_screen(a);
     eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
     if (a->bridge.active) {
         const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
@@ -861,6 +925,7 @@ static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
             a->combo_since_ms = now_ms;
         } else if (!a->combo_suppress &&
                    !jr_selftest407_running(&a->selftest) &&
+                   !backup_screen_running_internal(a) &&
                    (uint32_t)(now_ms - a->combo_since_ms) >= hold) {
             if (jr_assembly407_selftest_open(a)) a->combo_suppress = 1;
         }
@@ -871,11 +936,54 @@ static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
     }
 }
 
+static uint32_t backup_combo_hold_ms(const struct jr_assembly407 *a)
+{
+    if (!a || !a->ops) return 0;
+    uint32_t hold = a->ops->backup_combo_ms;
+    if (hold) return hold;
+    hold = a->ops->button_debounce_ms ?
+        a->ops->button_debounce_ms * 2u : 60u;
+    if (a->ops->button_long_ms && hold >= a->ops->button_long_ms)
+        hold = a->ops->button_long_ms / 2u;
+    return hold ? hold : 1u;
+}
+
+static void backup_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
+{
+    if (!a || !a->backupscreen_enabled || !a->ops ||
+        !a->button_enabled || !a->volkeys_enabled) return;
+    uint32_t hold = backup_combo_hold_ms(a);
+    if (!hold) return;
+    int oem = a->button_raw_cache == 1;
+    int vol_down = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & JR_VOLKEY407_DOWN);
+    if (oem && vol_down) {
+        if (!a->backup_combo_active) {
+            a->backup_combo_active = 1;
+            a->backup_combo_since_ms = now_ms;
+        } else if (!a->backup_combo_suppress &&
+                   !backup_screen_running_internal(a) &&
+                   !jr_selftest407_running(&a->selftest) &&
+                   (uint32_t)(now_ms - a->backup_combo_since_ms) >= hold) {
+            if (jr_assembly407_backup_screen_open(a))
+                a->backup_combo_suppress = 1;
+        }
+    } else {
+        a->backup_combo_active = 0;
+        if (a->backup_combo_suppress && a->button_raw_cache != 1)
+            a->backup_combo_suppress = 0;
+    }
+}
+
 static void button_short_press(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
-    if (a->combo_suppress) return;
+    if (a->combo_suppress || a->backup_combo_suppress) return;
+    if (backup_screen_running_internal(a)) {
+        close_backup_screen(a);
+        return;
+    }
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest)) {
         close_selftest_screen(a);
         return;
@@ -889,7 +997,7 @@ static void button_long_press(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
-    if (a->combo_suppress) return;
+    if (a->combo_suppress || a->backup_combo_suppress) return;
     close_selftest_screen(a);
     end_carplay_session(a);
 }
@@ -991,6 +1099,7 @@ static int guard_oem_restore(void *ctx)
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return 0;
     idle_stop(a);
+    close_backup_screen(a);
     if (a->display.display_owned ||
         jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
         session_display_restore(a);
@@ -1464,7 +1573,39 @@ static int platform_selftest_touch_read(void *ctx, uint16_t *x, uint16_t *y,
     return 1;
 }
 
-static uint32_t platform_selftest_time_ms(void *ctx)
+static int platform_backupscreen_touch_read(void *ctx, uint16_t *x,
+                                            uint16_t *y, int *pressed)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !x || !y || !pressed) return -1;
+    uint16_t raw_x = 0, raw_y = 0;
+    int down = 0;
+    int rc = platform_touch_read(a, &raw_x, &raw_y, &down);
+    if (rc <= 0) return rc;
+    uint32_t nx = selftest_norm_coord(raw_x, a->display.touch_x_min,
+                                      a->display.touch_x_max,
+                                      a->display.invert_x);
+    uint32_t ny = selftest_norm_coord(raw_y, a->display.touch_y_min,
+                                      a->display.touch_y_max,
+                                      a->display.invert_y);
+    if (a->display.swap_xy) {
+        uint32_t t = nx;
+        nx = ny;
+        ny = t;
+    }
+    unsigned width = a->backupscreen.width ? a->backupscreen.width : 1;
+    unsigned height = a->backupscreen.height ? a->backupscreen.height : 1;
+    uint32_t px = (nx * width) >> 16;
+    uint32_t py = (ny * height) >> 16;
+    if (px >= width) px = width - 1;
+    if (py >= height) py = height - 1;
+    *x = (uint16_t)px;
+    *y = (uint16_t)py;
+    *pressed = down ? 1 : 0;
+    return 1;
+}
+
+static int platform_selftest_time_ms(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops) return 0;
@@ -1479,6 +1620,13 @@ static uint32_t platform_selftest_time_ms(void *ctx)
     if (a->ops->oem_time_ms)
         return a->ops->oem_time_ms(a->ops->ctx);
     return 0;
+}
+
+static int screen_clock_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops && (ops->display_time_ms || ops->usb_time_ms ||
+                   ops->thermal_time_ms || ops->audio_time_ms ||
+                   ops->oem_time_ms);
 }
 
 static void selftest_set_row(struct jr_selftest407_snapshot *out,
@@ -1816,6 +1964,41 @@ static int screen_configured(const struct jr_assembly407_ops *ops)
         ops->screen_circle || ops->screen_text || ops->screen_present;
 }
 
+static int prepare_backupscreen(struct jr_assembly407 *a,
+                                const struct jr_assembly407_ops *ops)
+{
+    if (!screen_configured(ops)) {
+        if (ops->backup_combo_ms) return 0;
+        return 1;
+    }
+    if (!ops->screen_clear || !ops->screen_fill || !ops->screen_line ||
+        !ops->screen_circle || !ops->screen_text || !ops->screen_present ||
+        !ops->touch_read || ops->width < 200 || ops->height < 200) return 0;
+    if (ops->backup_combo_ms &&
+        (!a->button_enabled || !a->volkeys_enabled ||
+         !ops->button_read || !ops->volume_keys_read)) return 0;
+    struct jr_backupscreen407_ops *o = &a->backupscreen_ops;
+    o->ctx = a;
+    o->width = (unsigned)ops->width;
+    o->height = (unsigned)ops->height;
+    o->clear = platform_screen_clear;
+    o->fill_rect = platform_screen_fill;
+    o->draw_line = platform_screen_line;
+    o->draw_circle = platform_screen_circle;
+    o->draw_text = platform_screen_text;
+    o->present = platform_screen_present;
+    o->touch_read = platform_backupscreen_touch_read;
+    o->time_ms = screen_clock_configured(ops) ?
+        platform_selftest_time_ms : NULL;
+    o->status = backupscreen_status;
+    o->backup_now = backupscreen_backup;
+    o->restore_backup = backupscreen_restore;
+    o->timeout_ms = ops->backup_screen_timeout_ms;
+    if (jr_backupscreen407_init(&a->backupscreen, o) != 0) return 0;
+    a->backupscreen_enabled = 1;
+    return 1;
+}
+
 static int prepare_calibration(struct jr_assembly407 *a,
                                const struct jr_assembly407_ops *ops)
 {
@@ -2106,6 +2289,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_selftest(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_SELFTEST,
                     "assembly-selftest");
+    if (!prepare_backupscreen(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP_SCREEN,
+                    "assembly-backup-screen");
     a->active = 1;
     boot_restore_settings(a);
     copy_boot_interface(&a->boot_interface, &ops->boot);
@@ -2131,6 +2317,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
         jr_bridge407_display_owned(&a->bridge);
     idle_stop(a);
     close_selftest_screen(a);
+    close_backup_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
     if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
@@ -2175,6 +2362,7 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
     if (!a->button_enabled) return 0;
     int rc = jr_button407_update(&a->button, now_ms);
     selftest_combo_update(a, now_ms);
+    backup_combo_update(a, now_ms);
     return rc;
 }
 
@@ -2491,6 +2679,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
     if (!a->volkeys_enabled) return 0;
     int rc = jr_volkey407_update(&a->volkeys, now_ms);
     selftest_combo_update(a, now_ms);
+    backup_combo_update(a, now_ms);
     return rc;
 }
 
@@ -2522,6 +2711,41 @@ int jr_assembly407_selftest_running(const struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->selftest_enabled) return 0;
     return jr_selftest407_running(&a->selftest);
+}
+
+int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->backupscreen_enabled) return 0;
+    if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
+        return 0;
+    if (!jr_backupscreen407_open(&a->backupscreen)) return 0;
+    (void)jr_display407_idle_wake(&a->display);
+    sync_idle_inhibit(a);
+    return 1;
+}
+
+int jr_assembly407_backup_screen_close(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->backupscreen_enabled) return 0;
+    int was_open = jr_backupscreen407_running(&a->backupscreen);
+    (void)jr_backupscreen407_close(&a->backupscreen);
+    sync_idle_inhibit(a);
+    return was_open;
+}
+
+int jr_assembly407_backup_screen_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->backupscreen_enabled) return -1;
+    int rc = jr_backupscreen407_update(&a->backupscreen);
+    if (!jr_backupscreen407_running(&a->backupscreen))
+        sync_idle_inhibit(a);
+    return rc;
+}
+
+int jr_assembly407_backup_screen_running(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->backupscreen_enabled) return 0;
+    return jr_backupscreen407_running(&a->backupscreen);
 }
 
 int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,
