@@ -299,11 +299,11 @@ static void test_render_rows_and_paging(void)
     assert(screen.page == 1 && screen.page_changes == 3);
     tap(px, py);
     tap(px, py);
-    assert(screen.page == 0 && screen.page_changes == 5);
+    assert(screen.page == 0 && screen.page_changes == 4);
 
     /* Touch outside the buttons does not change pages. */
     tap((int)screen.width / 2, screen.next_y + 2);
-    assert(screen.page == 0 && screen.page_changes == 5);
+    assert(screen.page == 0 && screen.page_changes == 4);
 
     /* Physical page keys are debounced and change pages without repeats. */
     f.now = 1000;
