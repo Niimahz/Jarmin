@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [bind1, bind2, platform, runtime, rng, task]
+        group: [bind2, io, platform, runtime, rng, scope, task]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

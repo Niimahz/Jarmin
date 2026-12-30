@@ -7,6 +7,7 @@ Groups print targeted symbols, relocations and calling shapes used to wire the
 production boot/RTOS/memory/entropy provider. Reads only the supplied object;
 invokes no device code.
 """
+import struct
 import sys
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -16,14 +17,18 @@ GROUPS = {
     'bind1': ('j407_bind_mutex', 'j407_bind_try', 'j407_bind_unlock'),
     'bind2': ('j407_register_profile', 'j407_ready', 'j407_scope_install',
               'j407_scope_current', 'j407_install'),
-    'platform': ('j407_platform_attach', 'rhb_install_platform'),
+    'scope': ('j407_scope_install', 'j407_scope_current', 'j407_scope_start',
+              'j407_scope_join', 'j407_scope_install_existing'),
+    'platform': ('j407_platform_attach', 'rhb_install_platform',
+                 'qualified', 'read32', 'delay'),
     'runtime': ('rhb_prepare_runtime', 'rhb_runtime_install',
                 'rhb_arena_install', 'rhb_io_install'),
+    'io': ('rhb_io_open', 'rhb_io_close', 'rhb_io_read', 'rhb_io_write',
+           'rhb_io_seek', 'rhb_io_stat', 'rhb_io_fstat', 'rhb_io_isatty',
+           'rhb_io_time'),
     'rng': ('j407_rng_bind', 'j407_rng_entropy', 'j407_calibrate_ticks'),
     'task': ('jarmin_task_start', 'jarmin_task_start_checked',
-             'jarmin_task_platform_install', 'jarmin_task_current',
-             'jarmin_task_create', 'jarmin_task_wait',
-             'jarmin_task_destroy_finished', 'jarmin_task_yield'),
+             'jarmin_task_join', 'run'),
 }
 
 PREFIXES = ('jarmin_task', 'j407_rng', 'j407_platform', 'j407_bind',
@@ -37,6 +42,8 @@ def load_relocations(elf):
         if not isinstance(section, RelocationSection):
             continue
         symtab = elf.get_section(section['sh_link'])
+        target_section = elf.get_section(section['sh_info'])
+        target_data = target_section.data() if target_section else b''
         entries = []
         for rel in section.iter_relocations():
             sym = symtab.get_symbol(rel['r_info_sym']) if rel['r_info_sym'] else None
@@ -45,9 +52,14 @@ def load_relocations(elf):
                 label = sym.name
                 if not label and isinstance(sym['st_shndx'], int):
                     label = elf.get_section(sym['st_shndx']).name
-            entries.append((rel['r_offset'], label,
-                            rel['r_addend'] if rel.is_RELA() else 0,
-                            rel['r_info_type']))
+            addend = rel['r_addend'] if rel.is_RELA() else 0
+            offset = rel['r_offset']
+            inline = 0
+            if offset + 4 <= len(target_data):
+                inline = struct.unpack_from('<I', target_data, offset)[0]
+            if not rel.is_RELA() and rel['r_info_type'] in (2, 21):
+                addend = inline
+            entries.append((offset, label, addend, rel['r_info_type'], inline))
         by_section[section.name] = entries
     return by_section
 
@@ -97,31 +109,33 @@ def main(argv):
                 continue
             section = elf.get_section(sym['st_shndx'])
             offset = sym['st_value']
-            size = sym['st_size'] or 320
-            data = section.data()[offset:offset + size]
-            rels = [r for r in relocs.get('.rel' + section.name, [])
-                    if offset <= r[0] < offset + size]
-            relmap = {r[0]: r for r in rels}
+            raw_size = sym['st_size'] or 320
             thumb = offset & 1
             base = offset & ~1 if thumb else offset
+            size = raw_size + (1 if thumb else 0)
+            full = section.data()
+            data = full[base:base + size]
+            rels = [r for r in relocs.get('.rel' + section.name, [])
+                    if base <= r[0] < base + size]
+            relmap = {r[0]: r for r in rels}
             md = Cs(CS_ARCH_ARM, CS_MODE_THUMB if thumb else CS_MODE_ARM)
             print('CODE %s offset=0x%x size=%d mode=%s relocs=%d' % (
                 name, offset, sym['st_size'], 'thumb' if thumb else 'arm',
                 len(rels)))
             for r in rels:
-                print('  RELOC +0x%x %s add=%d type=%d' % (
-                    r[0] - offset, r[1], r[2], r[3]))
+                print('  RELOC +0x%x %s add=0x%x type=%d inline=0x%x' % (
+                    r[0] - base, r[1], r[2], r[3], r[4]))
             count = 0
             for ins in md.disasm(data, base):
                 rel = relmap.get(ins.address)
                 extra = ''
                 if rel is not None:
-                    extra = ' ; reloc %s add=%d type=%d' % (
+                    extra = ' ; reloc %s add=0x%x type=%d' % (
                         rel[1], rel[2], rel[3])
                 print('  %x %s %s%s' % (ins.address, ins.mnemonic,
                                         ins.op_str, extra))
                 count += 1
-                if count >= 100:
+                if count >= 180:
                     break
         return 0
 
