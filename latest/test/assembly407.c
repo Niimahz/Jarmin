@@ -79,6 +79,8 @@ struct fake {
     uint32_t idle_now;
     int idle_time_calls;
     int idle_return_stock_calls, idle_return_stock_result;
+    uint32_t backup_now;
+    int backup_time_calls;
     uint8_t backup_data[128];
     size_t backup_length;
     int backup_present;
@@ -718,6 +720,13 @@ static uint32_t idle_time_ms(void *ctx)
     assert(ctx == &f);
     f.idle_time_calls++;
     return f.idle_now;
+}
+
+static uint32_t backup_time_ms(void *ctx)
+{
+    assert(ctx == &f);
+    f.backup_time_calls++;
+    return f.backup_now;
 }
 
 static int idle_return_stock(void *ctx)
@@ -2353,6 +2362,254 @@ static void test_thermal_auto_backup(void)
            f.backup_close_write_calls == 0 && !f.backup_present);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM && f.rear == 1 &&
            bt_is(1, 1, 3) && f.display_restore_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
+static void setup_auto_backup_ops(void)
+{
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "settings.bak";
+    ops.backup_time_ms = backup_time_ms;
+    ops.backup_delay_ms = 500;
+    ops.backlight = backlight;
+    ops.backlight_normal = 1000;
+    ops.backlight_dim = 200;
+    ops.idle_dim_ms = 1000;
+    ops.idle_off_ms = 2500;
+    ops.ambient_read = ambient_read;
+    ops.ambient_min = 200;
+    ops.ambient_max = 900;
+    ops.screen_clear = screen_clear;
+    ops.screen_fill = screen_fill;
+    ops.screen_line = screen_line;
+    ops.screen_circle = screen_circle;
+    ops.screen_text = screen_text;
+    ops.screen_present = screen_present;
+    ops.calibration_timeout_ms = 1000;
+    ops.calibration_success_ms = 200;
+}
+
+static void test_auto_settings_backup(void)
+{
+    reset_env();
+    setup_auto_backup_ops();
+    f.backup_now = 100;
+    f.ambient_level = 500;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.backup_enabled && a.autobackup_enabled);
+    assert(jr_autobackup407_enabled(&a.autobackup));
+
+    /* Successive valid changes coalesce into one delayed USB backup. */
+    assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
+                                             0, 1, 0) == 1);
+    assert(a.autobackup.pending);
+    f.backup_now = 200;
+    assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    f.backup_now = 300;
+    struct jr_media407_mic_config mic = {
+        .gate_threshold = 100,
+        .target_level = 5000,
+        .limiter_threshold = 22000,
+        .agc_attack_ms = 5,
+        .agc_release_ms = 150,
+        .gate_attack_ms = 5,
+        .gate_release_ms = 100,
+        .min_gain_q8 = 128,
+        .max_gain_q8 = 1024,
+        .highpass_hz = 160
+    };
+    assert(jr_assembly407_set_mic_config(&a, &mic) == 1);
+    f.backup_now = 400;
+    assert(jr_assembly407_set_audio_output(&a, 420, 1) == 1);
+    f.backup_now = 450;
+    assert(jr_assembly407_set_display_settings(&a, 800, 150, 1200, 3000,
+                                               150, 750) == 1);
+    assert(a.display.backlight_normal == 800 &&
+           a.display.backlight_dim == 150 && a.display.idle_dim_ms == 1200 &&
+           a.display.idle_off_ms == 3000 && a.display.ambient_min == 150 &&
+           a.display.ambient_max == 750);
+    assert(f.backup_open_write_calls == 0 && f.backup_write_calls == 0);
+    f.backup_now = 949;
+    assert(jr_assembly407_backup_update(&a) == 0);
+    assert(f.backup_open_write_calls == 0);
+    f.backup_now = 950;
+    assert(jr_assembly407_button_update(&a, 950) == 0);
+    assert(f.backup_open_write_calls == 1 && f.backup_write_calls == 1 &&
+           f.backup_close_write_calls == 1 && f.backup_present &&
+           f.backup_length == JR_SETTINGS407_BLOB_SIZE);
+    assert(!a.autobackup.pending && a.autobackup.writes == 1 &&
+           a.autobackup.scheduled == 1 && a.autobackup.changes == 5);
+    uint8_t expected[JR_SETTINGS407_BLOB_SIZE];
+    assert(jr_settings407_export(&a.settings, expected, sizeof expected) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(!memcmp(f.backup_data, expected, sizeof expected));
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK);
+
+    /* The generated backup restores to the same settings. */
+    f.backup_now = 1000;
+    assert(jr_assembly407_set_touch_settings(&a, 0, 500, 0, 800,
+                                             1, 1, 0) == 1);
+    assert(jr_assembly407_set_audio_output(&a, 600, 0) == 1);
+    assert(a.autobackup.pending);
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 100 && d->touch_x_max == 1000 &&
+           d->touch_y_min == 200 && d->touch_y_max == 2000 &&
+           d->invert_x == 1 && d->pcm_big_endian == 1 && d->pcm_rate == 44100 &&
+           d->output_gain == 420 && d->output_muted == 1 &&
+           d->mic.highpass_hz == 160 && d->backlight_normal == 800 &&
+           d->backlight_dim == 150 && d->idle_dim_ms == 1200 &&
+           d->idle_off_ms == 3000 && d->ambient_min == 150 &&
+           d->ambient_max == 750);
+    assert(a.display.swap_xy == 0 && a.display.invert_x == 1 &&
+           a.media.pcm_big_endian == 1 && a.media.default_rate == 44100 &&
+           a.media.output_configured_muted && a.display.backlight_normal == 800);
+    assert(!a.autobackup.pending);
+    f.backup_now = 2000;
+    assert(jr_assembly407_backup_update(&a) == 0);
+    assert(f.backup_open_write_calls == 1 && f.backup_write_calls == 1);
+
+    /* Unchanged exported content and a revert before the deadline do not
+     * create duplicate backups. */
+    assert(jr_assembly407_set_audio_output(&a, 420, 1) == 1);
+    assert(!a.autobackup.pending && a.autobackup.skipped >= 1);
+    f.backup_now = 3000;
+    assert(jr_assembly407_backup_update(&a) == 0);
+    assert(f.backup_write_calls == 1);
+    assert(jr_assembly407_set_audio_output(&a, 430, 1) == 1);
+    assert(a.autobackup.pending);
+    f.backup_now = 3100;
+    assert(jr_assembly407_set_audio_output(&a, 420, 1) == 1);
+    assert(!a.autobackup.pending);
+    f.backup_now = 4000;
+    assert(jr_assembly407_backup_update(&a) == 0);
+    assert(f.backup_write_calls == 1);
+
+    /* Calibration saves touch settings and schedules an automatic backup. */
+    f.backup_now = 5000;
+    assert(jr_assembly407_touch_calibration_start(&a, 100) == 1);
+    const uint16_t xs[4] = {100, 900, 110, 890};
+    const uint16_t ys[4] = {200, 210, 1800, 1790};
+    for (unsigned i = 0; i < 3; i++) {
+        f.touch_available = 1;
+        f.touch_x = xs[i];
+        f.touch_y = ys[i];
+        f.touch_pressed = 1;
+        assert(jr_assembly407_touch_calibration_update(
+            &a, 200 + i * 10) == 1);
+        f.touch_pressed = 0;
+        assert(jr_assembly407_touch_calibration_update(
+            &a, 205 + i * 10) == 1);
+    }
+    f.touch_available = 1;
+    f.touch_x = xs[3];
+    f.touch_y = ys[3];
+    f.touch_pressed = 1;
+    assert(jr_assembly407_touch_calibration_update(&a, 300) == 1);
+    assert(jr_assembly407_touch_calibration_result(&a) ==
+           JR_CALIBRATION407_RESULT_SAVED);
+    assert(a.autobackup.pending && f.backup_write_calls == 1);
+    assert(jr_assembly407_touch_calibration_update(&a, 500) == 0);
+    f.backup_now = 5500;
+    assert(jr_assembly407_backup_update(&a) == 1);
+    assert(f.backup_open_write_calls == 2 && f.backup_write_calls == 2 &&
+           f.backup_present && f.backup_length == JR_SETTINGS407_BLOB_SIZE);
+    assert(jr_settings407_export(&a.settings, expected, sizeof expected) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(!memcmp(f.backup_data, expected, sizeof expected));
+
+    /* USB write failure does not break settings/UI or later OEM return. */
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    int backlight_calls = f.backlight_calls;
+    assert(base->display_allowed(base->ctx) == 1);
+    f.backup_now = 6000;
+    assert(jr_assembly407_set_display_settings(&a, 700, 140, 1100, 2800,
+                                               160, 740) == 1);
+    assert(a.display.backlight_normal == 700 &&
+           a.display.backlight_dim == 140 && a.display.idle_dim_ms == 1100 &&
+           a.display.idle_off_ms == 2800 && a.display.ambient_min == 160 &&
+           a.display.ambient_max == 740);
+    assert(f.backlight_calls >= backlight_calls);
+    f.backup_now = 6500;
+    f.backup_write_fail = 1;
+    assert(jr_assembly407_backup_update(&a) == -1);
+    assert(f.backup_open_write_calls == 3 && f.backup_write_calls == 3 &&
+           f.backup_close_write_calls == 3 && !f.backup_present);
+    assert(a.autobackup.errors == 1 && a.autobackup.writes == 2 &&
+           !a.autobackup.pending);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_ERR_FILE &&
+           !strcmp(jr_assembly407_backup_message(&a), "usb-file-error"));
+    f.backup_now = 7000;
+    assert(jr_assembly407_backup_update(&a) == 0 &&
+           f.backup_write_calls == 3);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->backlight_normal == 700 && d->backlight_dim == 140 &&
+           d->idle_dim_ms == 1100 && d->idle_off_ms == 2800 &&
+           a.display.backlight_normal == 700 &&
+           f.backlight_calls >= backlight_calls);
+    f.backup_write_fail = 0;
+    assert(jr_assembly407_set_audio_output(&a, 500, 0) == 1);
+    f.backup_now = 7500;
+    assert(jr_assembly407_backup_update(&a) == 1);
+    assert(f.backup_open_write_calls == 4 && f.backup_write_calls == 4 &&
+           f.backup_present && f.backup_length == JR_SETTINGS407_BLOB_SIZE);
+    assert(jr_settings407_export(&a.settings, expected, sizeof expected) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(!memcmp(f.backup_data, expected, sizeof expected));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM && !a.display.display_owned);
+    assert(jr_assembly407_backup_update(&a) == -1);
+    assert(jr_assembly407_backup_update(NULL) == -1);
+
+    /* Missing path or missing backup callbacks causes no automatic write. */
+    reset_env();
+    setup_auto_backup_ops();
+    ops.backup_path = NULL;
+    f.backup_now = 100;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.backup_enabled && !a.autobackup_enabled);
+    assert(jr_assembly407_set_audio_output(&a, 350, 1) == 1);
+    f.backup_now = 1000;
+    assert(jr_assembly407_backup_update(&a) == 0);
+    assert(f.backup_open_write_calls == 0 && f.backup_write_calls == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    setup_auto_backup_ops();
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    f.backup_now = 100;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.backup_enabled && !a.autobackup_enabled);
+    assert(jr_assembly407_set_audio_output(&a, 350, 1) == 1);
+    f.backup_now = 1000;
+    assert(jr_assembly407_backup_update(&a) == 0);
+    assert(f.backup_open_write_calls == 0 && f.backup_write_calls == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Without any clock callback the pending backup flushes on update. */
+    reset_env();
+    setup_auto_backup_ops();
+    ops.backup_time_ms = NULL;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.autobackup_enabled);
+    assert(jr_assembly407_set_audio_output(&a, 350, 1) == 1);
+    assert(a.autobackup.pending);
+    assert(jr_assembly407_backup_update(&a) == 1);
+    assert(f.backup_open_write_calls == 1 && f.backup_write_calls == 1);
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
@@ -4305,6 +4562,7 @@ int main(void)
     test_usb_settings_backup_restore();
     test_thermal_safe_shutdown();
     test_thermal_auto_backup();
+    test_auto_settings_backup();
     test_usb_guard_recovery();
     test_usb_guard_clean_detach();
     test_mic_processing_wiring();

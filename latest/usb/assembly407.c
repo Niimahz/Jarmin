@@ -433,6 +433,43 @@ static void platform_backup_close_read(void *ctx)
         a->ops->backup_close_read(a->ops->ctx);
 }
 
+static int autobackup_snapshot(void *ctx, uint8_t *blob, size_t cap)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->settings_enabled) return 0;
+    return jr_settings407_export(&a->settings, blob, cap);
+}
+
+static int autobackup_write(void *ctx, const uint8_t *blob, size_t length)
+{
+    (void)blob;
+    (void)length;
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->backup_enabled || !a->settings_enabled ||
+        !a->ops || !a->ops->backup_path || !a->ops->backup_path[0])
+        return 0;
+    return jr_backup407_write(&a->backup, &a->settings,
+                              a->ops->backup_path) == JR_BACKUP407_OK ? 1 : 0;
+}
+
+static void autobackup_notify(struct jr_assembly407 *a)
+{
+    if (a && a->active && a->autobackup_enabled)
+        (void)jr_autobackup407_notify(&a->autobackup);
+}
+
+static void autobackup_mark(struct jr_assembly407 *a)
+{
+    if (a && a->active && a->autobackup_enabled)
+        (void)jr_autobackup407_mark(&a->autobackup);
+}
+
+static void autobackup_update(struct jr_assembly407 *a)
+{
+    if (a && a->active && a->autobackup_enabled)
+        (void)jr_autobackup407_update(&a->autobackup);
+}
+
 static void copy_settings_data(struct jr_settings407_data *dst,
                                const struct jr_settings407_data *src)
 {
@@ -795,8 +832,9 @@ static int thermal_critical(void *ctx)
         a->settings_enabled && a->ops->backup_path &&
         a->ops->backup_path[0]) {
         a->shutdown_backup_done = 1;
-        (void)jr_backup407_write(&a->backup, &a->settings,
-                                 a->ops->backup_path);
+        if (jr_backup407_write(&a->backup, &a->settings,
+                               a->ops->backup_path) == JR_BACKUP407_OK)
+            autobackup_mark(a);
     }
     return 1;
 }
@@ -1737,6 +1775,55 @@ static int prepare_backup(struct jr_assembly407 *a,
     return 1;
 }
 
+static int backup_clock_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops && (ops->backup_time_ms || ops->display_time_ms ||
+                   ops->usb_time_ms || ops->thermal_time_ms ||
+                   ops->audio_time_ms || ops->oem_time_ms ||
+                   ops->eventlog_time_ms || ops->idle_time_ms);
+}
+
+static uint32_t platform_backup_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return 0;
+    if (a->ops->backup_time_ms)
+        return a->ops->backup_time_ms(a->ops->ctx);
+    if (a->ops->display_time_ms)
+        return a->ops->display_time_ms(a->ops->ctx);
+    if (a->ops->usb_time_ms)
+        return a->ops->usb_time_ms(a->ops->ctx);
+    if (a->ops->thermal_time_ms)
+        return a->ops->thermal_time_ms(a->ops->ctx);
+    if (a->ops->audio_time_ms)
+        return a->ops->audio_time_ms(a->ops->ctx);
+    if (a->ops->oem_time_ms)
+        return a->ops->oem_time_ms(a->ops->ctx);
+    if (a->ops->eventlog_time_ms)
+        return a->ops->eventlog_time_ms(a->ops->ctx);
+    if (a->ops->idle_time_ms)
+        return a->ops->idle_time_ms(a->ops->ctx);
+    return 0;
+}
+
+static int prepare_autobackup(struct jr_assembly407 *a,
+                              const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !a->settings_enabled || !ops->backup_path ||
+        !ops->backup_path[0]) return 1;
+    struct jr_autobackup407_ops *o = &a->autobackup_ops;
+    o->ctx = a;
+    o->time_ms = backup_clock_configured(ops) ?
+        platform_backup_time_ms : NULL;
+    o->snapshot = autobackup_snapshot;
+    o->write = autobackup_write;
+    o->delay_ms = ops->backup_delay_ms ? ops->backup_delay_ms :
+        JR_AUTOBACKUP407_DEFAULT_DELAY_MS;
+    if (jr_autobackup407_init(&a->autobackup, o) != 0) return 0;
+    a->autobackup_enabled = 1;
+    return 1;
+}
+
 static int thermal_configured(const struct jr_assembly407_ops *ops)
 {
     return ops->thermal_read || ops->thermal_time_ms ||
@@ -1903,6 +1990,8 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
                     "assembly-calibration");
     if (!prepare_backup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
+    if (!prepare_autobackup(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_THERMAL, "assembly-thermal");
     if (!prepare_usbguard(a, ops))
@@ -1984,6 +2073,7 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     if (!a->button_enabled) return 0;
     int rc = jr_button407_update(&a->button, now_ms);
     selftest_combo_update(a, now_ms);
@@ -2006,6 +2096,7 @@ int jr_assembly407_set_touch_settings(struct jr_assembly407 *a,
     if (!a || !a->active || !a->settings_enabled) return 0;
     if (!jr_settings407_set_touch(&a->settings, x_min, x_max, y_min, y_max,
                                   swap_xy, invert_x, invert_y)) return 0;
+    autobackup_notify(a);
     const struct jr_settings407_data *data =
         jr_settings407_data(&a->settings);
     if (!data) return 0;
@@ -2021,6 +2112,7 @@ int jr_assembly407_set_audio_settings(struct jr_assembly407 *a, int big_endian,
     if (!a || !a->active || !a->settings_enabled) return 0;
     if (!jr_settings407_set_audio(&a->settings, big_endian, rate, channels))
         return 0;
+    autobackup_notify(a);
     const struct jr_settings407_data *data =
         jr_settings407_data(&a->settings);
     if (!data) return 0;
@@ -2039,6 +2131,7 @@ int jr_assembly407_set_audio_output(struct jr_assembly407 *a, unsigned gain,
 {
     if (!a || !a->active || !a->settings_enabled) return 0;
     if (!jr_settings407_set_output(&a->settings, gain, muted)) return 0;
+    autobackup_notify(a);
     const struct jr_settings407_data *data =
         jr_settings407_data(&a->settings);
     if (!data) return 0;
@@ -2051,6 +2144,7 @@ int jr_assembly407_set_mic_config(struct jr_assembly407 *a,
 {
     if (!a || !a->active || !a->settings_enabled || !cfg) return 0;
     if (!jr_settings407_set_mic(&a->settings, cfg)) return 0;
+    autobackup_notify(a);
     const struct jr_settings407_data *data =
         jr_settings407_data(&a->settings);
     if (!data) return 0;
@@ -2069,6 +2163,7 @@ int jr_assembly407_set_display_settings(struct jr_assembly407 *a,
     if (!jr_settings407_set_display(&a->settings, backlight_normal,
                                     backlight_dim, idle_dim_ms, idle_off_ms,
                                     ambient_min, ambient_max)) return 0;
+    autobackup_notify(a);
     const struct jr_settings407_data *data =
         jr_settings407_data(&a->settings);
     if (!data) return 0;
@@ -2120,11 +2215,22 @@ int jr_assembly407_touch_calibration_result(const struct jr_assembly407 *a)
     return jr_calibration407_result(&a->calibration);
 }
 
+int jr_assembly407_backup_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->autobackup_enabled) return 0;
+    return jr_autobackup407_update(&a->autobackup);
+}
+
 int jr_assembly407_backup_settings(struct jr_assembly407 *a, const char *path)
 {
     if (!a || !a->active || !a->backup_enabled)
         return JR_BACKUP407_ERR_INPUT;
-    return jr_backup407_write(&a->backup, &a->settings, path);
+    int result = jr_backup407_write(&a->backup, &a->settings, path);
+    if (result == JR_BACKUP407_OK && a->autobackup_enabled && a->ops &&
+        text_same(path, a->ops->backup_path))
+        autobackup_mark(a);
+    return result;
 }
 
 int jr_assembly407_restore_settings(struct jr_assembly407 *a,
@@ -2132,7 +2238,14 @@ int jr_assembly407_restore_settings(struct jr_assembly407 *a,
 {
     if (!a || !a->active || !a->backup_enabled)
         return JR_BACKUP407_ERR_INPUT;
-    return jr_backup407_restore(&a->backup, path);
+    int result = jr_backup407_restore(&a->backup, path);
+    if (result == JR_BACKUP407_OK && a->autobackup_enabled) {
+        if (a->ops && text_same(path, a->ops->backup_path))
+            autobackup_mark(a);
+        else
+            autobackup_notify(a);
+    }
+    return result;
 }
 
 int jr_assembly407_backup_result(const struct jr_assembly407 *a)
@@ -2152,6 +2265,7 @@ int jr_assembly407_thermal_update(struct jr_assembly407 *a)
     if (!a || !a->active) return JR_THERMAL407_ERR_INPUT;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     if (!a->thermal_enabled) return 0;
     return jr_thermal407_update(&a->thermal);
 }
@@ -2174,6 +2288,7 @@ int jr_assembly407_usb_guard_update(struct jr_assembly407 *a)
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     if (!a->usbguard_enabled) return 0;
     return jr_usbguard407_update(&a->usbguard);
 }
@@ -2196,6 +2311,7 @@ int jr_assembly407_oem_audio_retry_update(struct jr_assembly407 *a)
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     return jr_oem407_audio_retry_update(&a->oem);
 }
 
@@ -2204,6 +2320,7 @@ int jr_assembly407_display_idle_update(struct jr_assembly407 *a)
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     if (!a->display.idle_enabled) return 0;
     return jr_display407_idle_update(&a->display);
 }
@@ -2219,6 +2336,7 @@ int jr_assembly407_video_stall_update(struct jr_assembly407 *a)
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     return jr_display407_video_stall_update(&a->display);
 }
 
@@ -2227,6 +2345,7 @@ int jr_assembly407_audio_stall_update(struct jr_assembly407 *a)
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     return jr_media407_audio_stall_update(&a->media);
 }
 
@@ -2243,6 +2362,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
+    autobackup_update(a);
     if (!a->volkeys_enabled) return 0;
     int rc = jr_volkey407_update(&a->volkeys, now_ms);
     selftest_combo_update(a, now_ms);

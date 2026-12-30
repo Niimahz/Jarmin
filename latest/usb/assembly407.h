@@ -20,6 +20,7 @@
 #include "selftest407.h"
 #include "eventlog407.h"
 #include "idle407.h"
+#include "autobackup407.h"
 
 struct jr_chain_health;
 
@@ -167,8 +168,15 @@ struct jr_assembly407_ops {
     int (*backup_open_read)(void *, const char *path, size_t *size);
     int (*backup_read)(void *, uint8_t *buffer, size_t cap, size_t *length);
     void (*backup_close_read)(void *);
-    /* Optional path for automatic settings backup before thermal shutdown. */
+    /* Optional path for automatic settings backup after valid saved changes
+     * and before thermal shutdown. Without backup callbacks or a non-empty
+     * path nothing is written automatically. */
     const char *backup_path;
+    /* Optional clock and delay for automatic settings backup. When no clock
+     * callback is configured the pending backup flushes on the next periodic
+     * update. A zero delay uses JR_AUTOBACKUP407_DEFAULT_DELAY_MS. */
+    uint32_t (*backup_time_ms)(void *);
+    uint32_t backup_delay_ms;
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -212,6 +220,7 @@ struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
     int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
+    int autobackup_enabled;
     int selftest_enabled;
     int eventlog_enabled;
     int idle_enabled;
@@ -242,6 +251,7 @@ struct jr_assembly407 {
     struct jr_selftest407 selftest;
     struct jr_eventlog407 eventlog;
     struct jr_idle407 idle;
+    struct jr_autobackup407 autobackup;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -257,6 +267,7 @@ struct jr_assembly407 {
     struct jr_selftest407_ops selftest_ops;
     struct jr_eventlog407_ops eventlog_ops;
     struct jr_idle407_ops idle_ops;
+    struct jr_autobackup407_ops autobackup_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -305,6 +316,7 @@ int jr_assembly407_touch_calibration_update(struct jr_assembly407 *,
 int jr_assembly407_touch_calibration_running(const struct jr_assembly407 *);
 int jr_assembly407_touch_calibration_state(const struct jr_assembly407 *);
 int jr_assembly407_touch_calibration_result(const struct jr_assembly407 *);
+int jr_assembly407_backup_update(struct jr_assembly407 *);
 int jr_assembly407_backup_settings(struct jr_assembly407 *, const char *path);
 int jr_assembly407_restore_settings(struct jr_assembly407 *, const char *path);
 int jr_assembly407_backup_result(const struct jr_assembly407 *);
