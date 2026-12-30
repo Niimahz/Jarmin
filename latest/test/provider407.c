@@ -449,6 +449,7 @@ static void test_errors(void)
            -14);
     assert(status.stage == JR_BOOT407_STAGE_FRONT_OPEN);
     assert(jr_provider407_ready(&second) == 0);
+    reset_stubs();
     fill_input(&input);
     assert(jr_provider407_boot(&second, &input, &client, &front, &status) ==
            0);
