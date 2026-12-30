@@ -62,7 +62,7 @@
 | callback | نقش | وضعیت | سرویس/دادهٔ واقعی 4.07 | تست میزبان | آزمون فیزیکی |
 |---|---|---|---|---|---|
 | `net.ncm_bind` | ساخت/فعال‌سازی رابط NCM با نام و MAC محلی | **پ/ش/ف** | پیاده‌سازی واقعی رابط NCM روی USB gadget و شبکهٔ 4.07 | `test/assembly407.c`: `test_full_session`; `test/net407.c` | ساخت رابط NCM واقعی و دیده‌شدن آن توسط آیفون/سیستم |
-| `net.ncm_unbind` | حذف رابط NCM قبلی هنگام bind مجدد | **ن/ش/ف** | همان رابط/سرویس NCM واقعی؛ فعلاً فقط در `ncm_prepare` مجدد صدا زده می‌شود و در shutdown/بازگشت OEM مسیر صریحی ندارد | `test/net407.c` (re-prepare) | unbind تمیز هنگام قطع/OEM و عدم باقی‌ماندن رابط قدیمی |
+| `net.ncm_unbind` | حذف رابط NCM قبلی هنگام bind مجدد یا پایان جلسه | **پ/ش/ف** | همان رابط/سرویس NCM واقعی؛ اکنون در `ncm_prepare` مجدد و `jr_net407_shutdown` (شامل `assembly407_shutdown`/بازگشت OEM) صدا زده می‌شود | `test/net407.c` (re-prepare و shutdown); `test/assembly407.c`; `test/ncm407.c` | unbind تمیز هنگام قطع/OEM و عدم باقی‌ماندن رابط قدیمی |
 | `net.tcp_listen` | ساخت listener TCP در `rhb_net` | **پ/ش/ف** | پشتهٔ TCP واقعی 4.07 و handle قابل‌بستن/بیدارکردن | `test/assembly407.c`: `test_full_session`; `test/net407.c` | گوش‌دادن واقعی روی شبکهٔ NCM و اتصال آیفون |
 | `net.tcp_accept` | پذیرش اتصال TCP | **پ/ش/ف** | پذیرش واقعی و wake/cancel هنگام قطع | `test/assembly407.c`: `test_full_session`; `test/net407.c` | پذیرش اتصال واقعی CarPlay/AllPlay |
 | `net.tcp_read` | خواندن از اتصال TCP | **پ/ش/ف** | خواندن واقعی با تایم‌اوت/خطا و عدم بازپخش دادهٔ کهنه | `test/assembly407.c`: `test_full_session`; `test/net407.c` | انتقال واقعی داده و قطع تمیز |
@@ -173,9 +173,10 @@
 2. **`usb_board`:** `assembly407` شیء `jr_r8_board_device` را نمی‌سازد و `jr_r8_board_init`
    را صدا نمی‌زند؛ provider باید پیش از `jr_assembly407_cold_start` آن را با
    `jr_r8_board_init`، `struct jr_r8_board_hw` واقعی، descriptorها و bridge مقداردهی کند.
-3. **`net.ncm_unbind`:** فقط در `ncm_prepare` مجدد صدا زده می‌شود؛ در `jr_assembly407_shutdown`
-   یا بازگشت OEM مسیر صریح unbind وجود ندارد. provider/engine باید آزادسازی رابط NCM را
-   در چرخهٔ پایان جلسه تضمین کند.
+3. **`net.ncm_unbind`:** مسیر `jr_net407_shutdown` در `jr_assembly407_shutdown`/بازگشت OEM
+   اکنون mDNS و handleها را می‌بندد و `ncm_unbind` را صدا می‌زند؛ بک‌اند واقعی `ncm407`
+   نیز روی `jr_device_stream` پیاده شده است. اتصال EP0 کلاس NCM به R8 و اثبات روی
+   آیفون/RHB همچنان آزمون فیزیکی لازم دارد.
 4. **`audio_config`/`audio_frame`/`audio_reset`:** در `prepare_bridge` وجودشان اجباری نیست؛
    در صورت NULL بودن، callbackهای bridge در زمان اجرا شکست/no-op می‌شوند. provider باید
    مشخص کند کدام مسیر audio پایه را استفاده می‌کند و هر سه را واقعی تأمین کند.
