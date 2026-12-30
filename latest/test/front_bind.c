@@ -115,6 +115,7 @@ int main(void){
     puts("PASS 05ac:12a8 manual, generation, interface, endpoints, mock OUT/IN, release, detach");
 
     /* Dashboard socket (0) uses the same binding path and retains slot 0. */
+    memset(&peer, 0, sizeof peer);
     memset(&m, 0, sizeof m);
     memset(&lease, 0, sizeof lease);
     m.dashboard = 1;
