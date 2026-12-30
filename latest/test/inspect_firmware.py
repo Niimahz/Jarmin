@@ -115,10 +115,9 @@ def follow_code(image, addr, thumb, limit=180):
             reg = parts[0]
             imm = int(parts[1].lstrip('#'), 0)
             if mode:
-                # Capstone gives the absolute target for Thumb ADR.
-                target = imm
+                target = ((ins.address + 4) & ~3) + imm
             else:
-                target = imm
+                target = ((ins.address + 8) & ~3) + imm
             known[reg] = target
         elif ins.mnemonic == 'add' and 'pc' in ins.op_str:
             parts = [p.strip() for p in ins.op_str.split(',')]
@@ -213,7 +212,7 @@ def main(argv):
                                    ' '.join('%02x' % b for b in chunk)))
         return 0
     if group == 'taskdesc':
-        for addr in (0x807418d8, 0x807cdd08, 0x807cdd94):
+        for addr in (0x807418d8, 0x807cdd08, 0x807cdd2c, 0x807cdd94):
             off = addr - compat.GARMIN_BASE
             chunk = image[off:off + 48]
             words = struct.unpack('<%dI' % (len(chunk) // 4), chunk)
