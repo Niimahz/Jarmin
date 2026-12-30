@@ -275,6 +275,7 @@ static void test_actual_sample_files(void)
     mem.cert_path = JR_APPLE_AUTH407_DEFAULT_CERTIFICATE_PATH;
     mem.key_path = JR_APPLE_AUTH407_DEFAULT_KEY_PATH;
     ops.ctx = &mem;
+    ops.read_file = memory_read;
     memset(&auth, 0, sizeof auth);
     cfg.ops = &ops;
     cfg.certificate_path = NULL;
