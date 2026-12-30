@@ -3727,6 +3727,11 @@ static void test_selftest_screen(void)
     ops.calibration_timeout_ms = 1000;
     ops.calibration_success_ms = 200;
     ops.display_time_ms = display_time_ms;
+    ops.backlight = backlight;
+    ops.backlight_normal = 1000;
+    ops.backlight_dim = 200;
+    ops.idle_dim_ms = 1000;
+    ops.idle_off_ms = 2500;
     ops.button_read = button_read;
     ops.button_debounce_ms = 30;
     ops.button_long_ms = 500;
