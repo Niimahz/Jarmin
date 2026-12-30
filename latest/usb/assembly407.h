@@ -24,6 +24,7 @@
 #include "backupscreen407.h"
 #include "eventlogusb407.h"
 #include "eventlogscreen407.h"
+#include "statusscreen407.h"
 
 struct jr_chain_health;
 
@@ -54,7 +55,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_IDLE = -27,
     JR_ASSEMBLY407_ERR_BACKUP_SCREEN = -28,
     JR_ASSEMBLY407_ERR_EVENTLOG_USB = -29,
-    JR_ASSEMBLY407_ERR_EVENTLOG_SCREEN = -30
+    JR_ASSEMBLY407_ERR_EVENTLOG_SCREEN = -30,
+    JR_ASSEMBLY407_ERR_STATUS_SCREEN = -31
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -201,6 +203,10 @@ struct jr_assembly407_ops {
      * JR_EVENTLOGSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock is
      * available. */
     uint32_t eventlog_screen_timeout_ms;
+    /* Optional timeout for the Device Status screen. A zero timeout uses
+     * JR_STATUSSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock is
+     * available. */
+    uint32_t status_screen_timeout_ms;
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -259,6 +265,7 @@ struct jr_assembly407 {
     int eventlog_enabled;
     int eventlogusb_enabled;
     int eventlogscreen_enabled;
+    int statusscreen_enabled;
     int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
@@ -290,6 +297,7 @@ struct jr_assembly407 {
     struct jr_eventlog407 eventlog;
     struct jr_eventlogusb407 eventlogusb;
     struct jr_eventlogscreen407 eventlogscreen;
+    struct jr_statusscreen407 statusscreen;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
     struct jr_backupscreen407 backupscreen;
@@ -309,6 +317,7 @@ struct jr_assembly407 {
     struct jr_eventlog407_ops eventlog_ops;
     struct jr_eventlogusb407_ops eventlogusb_ops;
     struct jr_eventlogscreen407_ops eventlogscreen_ops;
+    struct jr_statusscreen407_ops statusscreen_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
     struct jr_backupscreen407_ops backupscreen_ops;
@@ -395,6 +404,10 @@ int jr_assembly407_eventlog_screen_open(struct jr_assembly407 *);
 int jr_assembly407_eventlog_screen_close(struct jr_assembly407 *);
 int jr_assembly407_eventlog_screen_update(struct jr_assembly407 *);
 int jr_assembly407_eventlog_screen_running(const struct jr_assembly407 *);
+int jr_assembly407_status_screen_open(struct jr_assembly407 *);
+int jr_assembly407_status_screen_close(struct jr_assembly407 *);
+int jr_assembly407_status_screen_update(struct jr_assembly407 *);
+int jr_assembly407_status_screen_running(const struct jr_assembly407 *);
 int jr_assembly407_eventlog_record(struct jr_assembly407 *, unsigned type,
                                    int code);
 int jr_assembly407_eventlog_flush(struct jr_assembly407 *);

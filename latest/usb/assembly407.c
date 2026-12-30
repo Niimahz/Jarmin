@@ -25,6 +25,8 @@ static int text_same(const char *a, const char *b)
 
 static int backup_clock_configured(const struct jr_assembly407_ops *ops);
 static uint32_t platform_backup_time_ms(void *ctx);
+static uint32_t selftest_norm_coord(uint16_t raw, uint16_t lo, uint16_t hi,
+                                    int invert);
 
 static int fail(struct jr_boot407_status *status, int error, const char *name)
 {
@@ -601,6 +603,205 @@ static int eventlogscreen_clear(void *ctx)
     return jr_eventlog407_clear(&a->eventlog) ? 1 : 0;
 }
 
+static void status_card_set(struct jr_statusscreen407_snapshot *out,
+                            unsigned card, int level, const char *detail)
+{
+    if (!out || card >= JR_STATUSSCREEN407_CARDS) return;
+    out->level[card] = level;
+    size_t n = 0;
+    if (detail) {
+        while (detail[n] && n + 1 < JR_STATUSSCREEN407_DETAIL_MAX) {
+            out->detail[card][n] = detail[n];
+            n++;
+        }
+    }
+    out->detail[card][n] = 0;
+}
+
+static void status_card_records(struct jr_statusscreen407_snapshot *out,
+                                unsigned card, int level, unsigned count,
+                                const char *suffix)
+{
+    char detail[JR_STATUSSCREEN407_DETAIL_MAX];
+    char digits[12];
+    unsigned nd = 0;
+    if (!count) digits[nd++] = '0';
+    while (count && nd < sizeof digits) {
+        digits[nd++] = (char)('0' + count % 10u);
+        count /= 10u;
+    }
+    size_t used = 0;
+    while (nd && used + 1 < sizeof detail) detail[used++] = digits[--nd];
+    if (suffix && suffix[0]) {
+        if (used + 1 < sizeof detail) detail[used++] = ' ';
+        for (size_t i = 0; suffix[i] && used + 1 < sizeof detail; i++)
+            detail[used++] = suffix[i];
+    }
+    detail[used] = 0;
+    status_card_set(out, card, level, detail);
+}
+
+static int status_screen_collect(void *ctx,
+                                 struct jr_statusscreen407_snapshot *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !out) return 0;
+    clear_bytes(out, sizeof *out);
+    for (unsigned card = 0; card < JR_STATUSSCREEN407_CARDS; card++)
+        status_card_set(out, card, JR_STATUSSCREEN407_UNKNOWN,
+                        "unavailable");
+    const struct jr_chain_health *health =
+        (a->ops && a->ops->chain_health) ?
+        a->ops->chain_health(a->ops->ctx) : NULL;
+
+    if (!a->booted) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_ERROR, "not booted");
+    } else if (health && health->startup_result != 0) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_ERROR,
+                        text_present(health->startup_stage) ?
+                        health->startup_stage : "startup failed");
+    } else if (health && !health->heap_ok) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_ERROR, "heap invalid");
+    } else if (a->boot_restore_state ==
+               JR_ASSEMBLY407_BOOT_RESTORE_APPLIED) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_OK, "restored");
+    } else if (a->boot_restore_state ==
+               JR_ASSEMBLY407_BOOT_RESTORE_INVALID) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_WARN, "backup invalid");
+    } else if (a->boot_restore_state ==
+               JR_ASSEMBLY407_BOOT_RESTORE_FAILED) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_ERROR, "restore failed");
+    } else if (a->boot_restore_state ==
+               JR_ASSEMBLY407_BOOT_RESTORE_NOT_FOUND) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_WARN, "no backup");
+    } else if (a->boot_restore_state ==
+               JR_ASSEMBLY407_BOOT_RESTORE_DISABLED) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_UNKNOWN, "restore off");
+    } else {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BOOT,
+                        JR_STATUSSCREEN407_OK, "booted");
+    }
+
+    const char *path = (a->ops && a->ops->backup_path) ?
+        a->ops->backup_path : "";
+    int backup_configured = a->backup_enabled && a->settings_enabled &&
+        path[0];
+    if (!backup_configured) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BACKUP,
+                        JR_STATUSSCREEN407_UNKNOWN, "not configured");
+    } else if (!a->backup_last_attempted) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BACKUP,
+                        JR_STATUSSCREEN407_UNKNOWN, "no backup");
+    } else if (a->backup_last_result == JR_BACKUP407_OK) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BACKUP,
+                        JR_STATUSSCREEN407_OK, "ok");
+    } else {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_BACKUP,
+                        JR_STATUSSCREEN407_ERROR,
+                        jr_backup407_result_name(a->backup_last_result));
+    }
+
+    if (!a->eventlog_enabled) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_EVENTLOG,
+                        JR_STATUSSCREEN407_UNKNOWN, "unavailable");
+    } else if (a->eventlog.corrupt || a->eventlog.load_errors) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_EVENTLOG,
+                        JR_STATUSSCREEN407_ERROR, "corrupt log");
+    } else {
+        int level = a->eventlog.write_errors ? JR_STATUSSCREEN407_WARN :
+            JR_STATUSSCREEN407_OK;
+        status_card_records(out, JR_STATUSSCREEN407_CARD_EVENTLOG, level,
+                            a->eventlog.count,
+                            a->eventlog.write_errors ?
+                            "records, write error" : "records");
+    }
+
+    if (!a->display.active) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_ERROR, "display off");
+    } else if (!a->ops || !a->ops->screen_clear || !a->ops->screen_text ||
+               !a->ops->screen_present) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_ERROR, "no screen");
+    } else if (a->display.video_stalled) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_ERROR, "video stalled");
+    } else if (!a->media.active) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_WARN, "audio off");
+    } else if (a->media.backend_errors || a->media.pcm_errors ||
+               a->media.mic_errors || a->media.mic_config_errors) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_ERROR, "audio error");
+    } else if (a->media.audio_stalled) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_WARN, "audio stalled");
+    } else if (a->media.pcm_open || a->media.mic_open ||
+               a->display.display_owned) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_OK, "active");
+    } else {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
+                        JR_STATUSSCREEN407_OK, "ready");
+    }
+
+    if (health) {
+        if (health->route == JR_FRONT_CARPLAY) {
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_OK, "carplay");
+        } else if (health->route == JR_FRONT_AUTH) {
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_OK, "auth");
+        } else if (health->route == JR_FRONT_NEGOTIATE) {
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_OK, "negotiate");
+        } else if (health->route == JR_FRONT_STOCK) {
+            if (text_present(health->route_reason) &&
+                !text_same(health->route_reason, "none"))
+                status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                                JR_STATUSSCREEN407_ERROR,
+                                health->route_reason);
+            else
+                status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                                JR_STATUSSCREEN407_UNKNOWN, "no phone");
+        } else {
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_UNKNOWN, "waiting");
+        }
+    } else if (a->bridge.usb.used) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                        JR_STATUSSCREEN407_OK, "phone open");
+    } else if (a->usbguard_enabled) {
+        int state = jr_usbguard407_state(&a->usbguard);
+        if (state == JR_USBGUARD407_FAILED ||
+            state == JR_USBGUARD407_FAULT)
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_ERROR, "guard fault");
+        else if (state == JR_USBGUARD407_HEALTHY)
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_OK, "link healthy");
+        else if (state == JR_USBGUARD407_WAIT_READY ||
+                 state == JR_USBGUARD407_RETRY_WAIT)
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_UNKNOWN, "recovering");
+        else
+            status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                            JR_STATUSSCREEN407_UNKNOWN, "no phone");
+    } else {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                        JR_STATUSSCREEN407_UNKNOWN, "no phone");
+    }
+    return 1;
+}
+
 static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
                             uint16_t y_min, uint16_t y_max, int swap_xy,
                             int invert_x, int invert_y)
@@ -949,6 +1150,8 @@ static void sync_idle_inhibit(struct jr_assembly407 *a)
         jr_backupscreen407_running(&a->backupscreen)) inhibit = 1;
     if (a->eventlogscreen_enabled &&
         jr_eventlogscreen407_running(&a->eventlogscreen)) inhibit = 1;
+    if (a->statusscreen_enabled &&
+        jr_statusscreen407_running(&a->statusscreen)) inhibit = 1;
     (void)jr_display407_idle_inhibit(&a->display, inhibit);
 }
 
@@ -962,6 +1165,12 @@ static int eventlog_screen_running_internal(const struct jr_assembly407 *a)
 {
     return a && a->eventlogscreen_enabled &&
         jr_eventlogscreen407_running(&a->eventlogscreen);
+}
+
+static int status_screen_running_internal(const struct jr_assembly407 *a)
+{
+    return a && a->statusscreen_enabled &&
+        jr_statusscreen407_running(&a->statusscreen);
 }
 
 static void close_selftest_screen(struct jr_assembly407 *a)
@@ -991,6 +1200,15 @@ static void close_eventlog_screen(struct jr_assembly407 *a)
     }
 }
 
+static void close_status_screen(struct jr_assembly407 *a)
+{
+    if (!a || !a->statusscreen_enabled) return;
+    if (jr_statusscreen407_running(&a->statusscreen)) {
+        (void)jr_statusscreen407_close(&a->statusscreen);
+        sync_idle_inhibit(a);
+    }
+}
+
 /* Physical OEM/rear-camera key actions. A short press toggles the OEM/rear
  * camera input; a long press ends the CarPlay session and restores display,
  * rear camera and factory Bluetooth through oem407. While the self-test
@@ -1003,6 +1221,7 @@ static void end_carplay_session(struct jr_assembly407 *a)
     close_selftest_screen(a);
     close_backup_screen(a);
     close_eventlog_screen(a);
+    close_status_screen(a);
     eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
     if (a->bridge.active) {
         const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
@@ -1064,6 +1283,7 @@ static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
                    !jr_selftest407_running(&a->selftest) &&
                    !backup_screen_running_internal(a) &&
                    !eventlog_screen_running_internal(a) &&
+                   !status_screen_running_internal(a) &&
                    (uint32_t)(now_ms - a->combo_since_ms) >= hold) {
             if (jr_assembly407_selftest_open(a)) a->combo_suppress = 1;
         }
@@ -1103,6 +1323,7 @@ static void backup_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
                    !backup_screen_running_internal(a) &&
                    !jr_selftest407_running(&a->selftest) &&
                    !eventlog_screen_running_internal(a) &&
+                   !status_screen_running_internal(a) &&
                    (uint32_t)(now_ms - a->backup_combo_since_ms) >= hold) {
             if (jr_assembly407_backup_screen_open(a))
                 a->backup_combo_suppress = 1;
@@ -1140,6 +1361,7 @@ static void eventlog_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
         } else if (!a->eventlog_combo_suppress &&
                    !eventlog_screen_running_internal(a) &&
                    !backup_screen_running_internal(a) &&
+                   !status_screen_running_internal(a) &&
                    !(a->selftest_enabled &&
                      jr_selftest407_running(&a->selftest)) &&
                    (uint32_t)(now_ms - a->eventlog_combo_since_ms) >= hold) {
@@ -1159,6 +1381,10 @@ static void button_short_press(void *ctx)
     if (!a || !a->active || !a->ops) return;
     if (a->combo_suppress || a->backup_combo_suppress ||
         a->eventlog_combo_suppress) return;
+    if (status_screen_running_internal(a)) {
+        close_status_screen(a);
+        return;
+    }
     if (eventlog_screen_running_internal(a)) {
         close_eventlog_screen(a);
         return;
@@ -1285,6 +1511,7 @@ static int guard_oem_restore(void *ctx)
     idle_stop(a);
     close_backup_screen(a);
     close_eventlog_screen(a);
+    close_status_screen(a);
     if (a->display.display_owned ||
         jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
         session_display_restore(a);
@@ -1300,6 +1527,38 @@ static int platform_button_read(void *ctx)
     if (pressed > 0 && a->display.idle_enabled)
         (void)jr_display407_idle_wake(&a->display);
     return pressed;
+}
+
+static int platform_statusscreen_touch_read(void *ctx, uint16_t *x,
+                                            uint16_t *y, int *pressed)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !x || !y || !pressed) return -1;
+    uint16_t raw_x = 0, raw_y = 0;
+    int down = 0;
+    int rc = platform_touch_read(a, &raw_x, &raw_y, &down);
+    if (rc <= 0) return rc;
+    uint32_t nx = selftest_norm_coord(raw_x, a->display.touch_x_min,
+                                      a->display.touch_x_max,
+                                      a->display.invert_x);
+    uint32_t ny = selftest_norm_coord(raw_y, a->display.touch_y_min,
+                                      a->display.touch_y_max,
+                                      a->display.invert_y);
+    if (a->display.swap_xy) {
+        uint32_t t = nx;
+        nx = ny;
+        ny = t;
+    }
+    unsigned width = a->statusscreen.width ? a->statusscreen.width : 1;
+    unsigned height = a->statusscreen.height ? a->statusscreen.height : 1;
+    uint32_t px = (nx * width) >> 16;
+    uint32_t py = (ny * height) >> 16;
+    if (px >= width) px = width - 1;
+    if (py >= height) py = height - 1;
+    *x = (uint16_t)px;
+    *y = (uint16_t)py;
+    *pressed = down ? 1 : 0;
+    return 1;
 }
 
 static int platform_volume_keys_read(void *ctx)
@@ -2355,6 +2614,33 @@ static int prepare_eventlogscreen(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_statusscreen(struct jr_assembly407 *a,
+                                const struct jr_assembly407_ops *ops)
+{
+    if (!screen_configured(ops)) return 1;
+    if (!ops->screen_clear || !ops->screen_fill || !ops->screen_line ||
+        !ops->screen_circle || !ops->screen_text || !ops->screen_present ||
+        !ops->touch_read || ops->width < 200 || ops->height < 200) return 0;
+    struct jr_statusscreen407_ops *o = &a->statusscreen_ops;
+    o->ctx = a;
+    o->width = (unsigned)ops->width;
+    o->height = (unsigned)ops->height;
+    o->clear = platform_screen_clear;
+    o->fill_rect = platform_screen_fill;
+    o->draw_line = platform_screen_line;
+    o->draw_circle = platform_screen_circle;
+    o->draw_text = platform_screen_text;
+    o->present = platform_screen_present;
+    o->touch_read = platform_statusscreen_touch_read;
+    o->time_ms = screen_clock_configured(ops) ?
+        platform_selftest_time_ms : NULL;
+    o->collect = status_screen_collect;
+    o->timeout_ms = ops->status_screen_timeout_ms;
+    if (jr_statusscreen407_init(&a->statusscreen, o) != 0) return 0;
+    a->statusscreen_enabled = 1;
+    return 1;
+}
+
 static int prepare_calibration(struct jr_assembly407 *a,
                                const struct jr_assembly407_ops *ops)
 {
@@ -2654,6 +2940,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_eventlogscreen(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_EVENTLOG_SCREEN,
                     "assembly-eventlog-screen");
+    if (!prepare_statusscreen(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_STATUS_SCREEN,
+                    "assembly-status-screen");
     a->active = 1;
     boot_restore_settings(a);
     copy_boot_interface(&a->boot_interface, &ops->boot);
@@ -2681,6 +2970,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
     close_selftest_screen(a);
     close_backup_screen(a);
     close_eventlog_screen(a);
+    close_status_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
     if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
@@ -3075,6 +3365,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
 int jr_assembly407_selftest_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->selftest_enabled) return 0;
+    if (status_screen_running_internal(a)) return 0;
     if (!jr_selftest407_open(&a->selftest)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -3108,6 +3399,7 @@ int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (eventlog_screen_running_internal(a)) return 0;
+    if (status_screen_running_internal(a)) return 0;
     if (!jr_backupscreen407_open(&a->backupscreen)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -3144,6 +3436,7 @@ int jr_assembly407_eventlog_screen_open(struct jr_assembly407 *a)
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
+    if (status_screen_running_internal(a)) return 0;
     if (!jr_eventlogscreen407_open(&a->eventlogscreen)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -3172,6 +3465,43 @@ int jr_assembly407_eventlog_screen_running(const struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->eventlogscreen_enabled) return 0;
     return jr_eventlogscreen407_running(&a->eventlogscreen);
+}
+
+int jr_assembly407_status_screen_open(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->statusscreen_enabled) return 0;
+    if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
+        return 0;
+    if (backup_screen_running_internal(a)) return 0;
+    if (eventlog_screen_running_internal(a)) return 0;
+    if (!jr_statusscreen407_open(&a->statusscreen)) return 0;
+    (void)jr_display407_idle_wake(&a->display);
+    sync_idle_inhibit(a);
+    return 1;
+}
+
+int jr_assembly407_status_screen_close(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->statusscreen_enabled) return 0;
+    int was_open = jr_statusscreen407_running(&a->statusscreen);
+    (void)jr_statusscreen407_close(&a->statusscreen);
+    sync_idle_inhibit(a);
+    return was_open;
+}
+
+int jr_assembly407_status_screen_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->statusscreen_enabled) return -1;
+    int rc = jr_statusscreen407_update(&a->statusscreen);
+    if (!jr_statusscreen407_running(&a->statusscreen))
+        sync_idle_inhibit(a);
+    return rc;
+}
+
+int jr_assembly407_status_screen_running(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->statusscreen_enabled) return 0;
+    return jr_statusscreen407_running(&a->statusscreen);
 }
 
 int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,
