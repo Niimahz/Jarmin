@@ -3657,6 +3657,84 @@ int jr_assembly407_selftest_running(const struct jr_assembly407 *a)
     return jr_selftest407_running(&a->selftest);
 }
 
+static void selftest_reason_copy(char *out, size_t cap, const char *src)
+{
+    if (!out || !cap) return;
+    size_t n = 0;
+    if (src) {
+        while (src[n] && n + 1 < cap) {
+            out[n] = src[n];
+            n++;
+        }
+    }
+    out[n] = 0;
+}
+
+static void selftest_snapshot_unavailable(
+    struct jr_assembly407_selftest_snapshot *out)
+{
+    clear_bytes(out, sizeof *out);
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        out->row_status[row] = JR_SELFTEST407_UNKNOWN;
+        selftest_reason_copy(out->row_reason[row],
+                             JR_SELFTEST407_REASON_MAX, "unavailable");
+    }
+    out->overall_status = JR_SELFTEST407_UNKNOWN;
+    out->dashboard_status = JR_SELFTEST407_UNKNOWN;
+    selftest_reason_copy(out->dashboard_reason,
+                         JR_SELFTEST407_REASON_MAX, "unavailable");
+}
+
+int jr_assembly407_selftest_snapshot(
+    struct jr_assembly407 *a, struct jr_assembly407_selftest_snapshot *out)
+{
+    if (!out) return 0;
+    selftest_snapshot_unavailable(out);
+    if (!a || !a->active) return 0;
+    struct jr_selftest407_snapshot raw;
+    clear_bytes(&raw, sizeof raw);
+    if (!selftest_collect(a, &raw)) return 0;
+    clear_bytes(out, sizeof *out);
+    unsigned fail_rows = 0;
+    int any_unknown = 0;
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        int status = raw.rows[row].status;
+        if (status != JR_SELFTEST407_PASS &&
+            status != JR_SELFTEST407_FAIL)
+            status = JR_SELFTEST407_UNKNOWN;
+        out->row_status[row] = status;
+        selftest_reason_copy(out->row_reason[row],
+                             JR_SELFTEST407_REASON_MAX,
+                             raw.rows[row].reason);
+        if (status == JR_SELFTEST407_FAIL) fail_rows++;
+        else if (status != JR_SELFTEST407_PASS) any_unknown = 1;
+    }
+    unsigned reported = raw.error_count;
+    out->error_count = reported > fail_rows ? reported : fail_rows;
+    if (fail_rows)
+        out->overall_status = JR_SELFTEST407_FAIL;
+    else if (any_unknown)
+        out->overall_status = JR_SELFTEST407_UNKNOWN;
+    else
+        out->overall_status = JR_SELFTEST407_PASS;
+    unsigned dashboard = JR_SELFTEST407_ROW_USB_DASHBOARD;
+    out->dashboard_status = out->row_status[dashboard];
+    selftest_reason_copy(out->dashboard_reason,
+                         JR_SELFTEST407_REASON_MAX,
+                         out->row_reason[dashboard]);
+    out->have_time = screen_clock_configured(a->ops) ? 1 : 0;
+    out->checked_ms = out->have_time ? platform_selftest_time_ms(a) : 0;
+    a->selftest_last = *out;
+    a->selftest_last_valid = 1;
+    return 1;
+}
+
+const struct jr_assembly407_selftest_snapshot *
+jr_assembly407_selftest_last(const struct jr_assembly407 *a)
+{
+    return a && a->selftest_last_valid ? &a->selftest_last : NULL;
+}
+
 int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->backupscreen_enabled) return 0;

@@ -72,6 +72,20 @@ enum jr_assembly407_boot_restore_state {
     JR_ASSEMBLY407_BOOT_RESTORE_FAILED = 5
 };
 
+/* Headless self-test snapshot: the same ten rows, overall result, error count
+ * and read-only dashboard probe result as the on-screen self-test, without
+ * opening the LCD screen or requiring screen callbacks. */
+struct jr_assembly407_selftest_snapshot {
+    int row_status[JR_SELFTEST407_ROWS];
+    char row_reason[JR_SELFTEST407_ROWS][JR_SELFTEST407_REASON_MAX];
+    int overall_status;
+    unsigned error_count;
+    int dashboard_status;
+    char dashboard_reason[JR_SELFTEST407_REASON_MAX];
+    uint32_t checked_ms;
+    int have_time;
+};
+
 struct jr_assembly407_ops {
     void *ctx;
     const char *state_dir;
@@ -279,6 +293,8 @@ struct jr_assembly407 {
     int statusscreen_enabled;
     int statusreport_enabled;
     int selftestreport_enabled;
+    int selftest_last_valid;
+    struct jr_assembly407_selftest_snapshot selftest_last;
     int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
@@ -419,6 +435,16 @@ int jr_assembly407_selftest_open(struct jr_assembly407 *);
 int jr_assembly407_selftest_close(struct jr_assembly407 *);
 int jr_assembly407_selftest_update(struct jr_assembly407 *);
 int jr_assembly407_selftest_running(const struct jr_assembly407 *);
+/* Collect the self-test snapshot without opening the LCD screen. Uses the
+ * same row reasons and read-only dashboard probe as the on-screen self-test;
+ * missing sections report their unavailable messages. Returns 1 when
+ * collected (active assembly), 0 on invalid input/inactive and fills the
+ * snapshot with unavailable rows. The last result is kept for status/report
+ * queries. */
+int jr_assembly407_selftest_snapshot(
+    struct jr_assembly407 *, struct jr_assembly407_selftest_snapshot *);
+const struct jr_assembly407_selftest_snapshot *
+jr_assembly407_selftest_last(const struct jr_assembly407 *);
 int jr_assembly407_backup_screen_open(struct jr_assembly407 *);
 int jr_assembly407_backup_screen_close(struct jr_assembly407 *);
 int jr_assembly407_backup_screen_update(struct jr_assembly407 *);

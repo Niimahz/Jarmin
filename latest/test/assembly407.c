@@ -6952,6 +6952,200 @@ static void test_selftest_dashboard_probe(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_selftest_headless_snapshot(void)
+{
+    struct jr_boot407_status st;
+    struct jr_assembly407_selftest_snapshot snap;
+    memset(&st, 0, sizeof st);
+
+    /* Headless snapshot with fake hardware: same rows and read-only dashboard
+     * probe as the on-screen self-test without opening/rendering the LCD. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.chain_health = selftest_health;
+    memset(&selftest_health_data, 0, sizeof selftest_health_data);
+    selftest_health_data.route = JR_FRONT_CARPLAY;
+    selftest_health_data.route_reason = "none";
+    selftest_health_data.auth_state = JR_CHAIN_AUTH_VERIFIED;
+    selftest_health_data.authenticated = 1;
+    selftest_health_data.pnd_state = 2;
+    selftest_health_data.startup_result = 0;
+    selftest_health_data.startup_stage = "jr_front_open";
+    selftest_health_data.heap_aligned = 1;
+    selftest_health_data.heap_ok = 1;
+    selftest_health_data.heap_size = 0x1800;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.selftest_enabled);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    int clears = f.screen_clear_calls;
+    int presents = f.screen_present_calls;
+    f.usb_route_calls = 0;
+    f.usb_cfg_writes = 0;
+    unsigned pulls = (unsigned)f.usb_pulls;
+    unsigned drains = (unsigned)f.usb_drains;
+    unsigned restores = (unsigned)f.usb_restores;
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_selftest_last(&a) == NULL);
+    assert(jr_assembly407_selftest_snapshot(&a, &snap) == 1);
+    assert(!jr_assembly407_selftest_running(&a));
+    assert(a.selftest.renders == 0);
+    assert(f.screen_clear_calls == clears &&
+           f.screen_present_calls == presents);
+    assert(snap.overall_status == JR_SELFTEST407_UNKNOWN);
+    assert(snap.error_count == 0);
+    assert(snap.dashboard_status == JR_SELFTEST407_PASS);
+    assert(!strcmp(snap.dashboard_reason, "slot0 route ok"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_PASS);
+    assert(!strcmp(snap.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+                   "slot0 route ok"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_BOOT] ==
+           JR_SELFTEST407_PASS);
+    assert(strstr(snap.row_reason[JR_SELFTEST407_ROW_BOOT],
+                  "50.00.07/4.07"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_USB] ==
+           JR_SELFTEST407_PASS);
+    assert(snap.row_status[JR_SELFTEST407_ROW_AUTH] ==
+           JR_SELFTEST407_PASS);
+    assert(snap.row_status[JR_SELFTEST407_ROW_PND] ==
+           JR_SELFTEST407_PASS);
+    assert(snap.row_status[JR_SELFTEST407_ROW_DISPLAY] ==
+           JR_SELFTEST407_PASS);
+    assert(snap.row_status[JR_SELFTEST407_ROW_BACKUP] ==
+           JR_SELFTEST407_PASS);
+    assert(snap.row_status[JR_SELFTEST407_ROW_ERRORS] ==
+           JR_SELFTEST407_PASS);
+    assert(snap.have_time == 1 && snap.checked_ms == 1000);
+    assert(f.usb_route_calls == 1);
+    assert(f.usb_cfg_writes == 0 && (unsigned)f.usb_pulls == pulls &&
+           (unsigned)f.usb_drains == drains &&
+           (unsigned)f.usb_restores == restores);
+    assert(!f.usb_board_dev.owned && f.usb_board_dev.generation == 0);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    const struct jr_assembly407_selftest_snapshot *last =
+        jr_assembly407_selftest_last(&a);
+    assert(last && last->overall_status == snap.overall_status &&
+           last->error_count == snap.error_count &&
+           last->dashboard_status == snap.dashboard_status &&
+           !strcmp(last->dashboard_reason, snap.dashboard_reason));
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        assert(last->row_status[row] == snap.row_status[row]);
+        assert(!strcmp(last->row_reason[row], snap.row_reason[row]));
+    }
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* No screen callbacks: headless still works and reports the missing
+     * display section with its unavailable rows. */
+    reset_env();
+    setup_usb_board_ops(11);
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.selftest_enabled);
+    assert(jr_assembly407_selftest_snapshot(&a, &snap) == 1);
+    assert(snap.row_status[JR_SELFTEST407_ROW_DISPLAY] ==
+           JR_SELFTEST407_FAIL);
+    assert(!strcmp(snap.row_reason[JR_SELFTEST407_ROW_DISPLAY],
+                   "no screen"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_AUTH] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(snap.row_reason[JR_SELFTEST407_ROW_AUTH], "no health"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_BACKUP] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(snap.row_reason[JR_SELFTEST407_ROW_BACKUP],
+                   "backup not configured"));
+    assert(snap.dashboard_status == JR_SELFTEST407_PASS);
+    assert(!strcmp(snap.dashboard_reason, "slot0 route ok"));
+    assert(snap.overall_status == JR_SELFTEST407_FAIL);
+    assert(snap.error_count >= 1);
+    assert(snap.row_status[JR_SELFTEST407_ROW_ERRORS] ==
+           JR_SELFTEST407_FAIL);
+    assert(f.screen_clear_calls == 0 && f.screen_present_calls == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Dashboard route error is reported read-only from the headless API. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.chain_health = selftest_health;
+    memset(&selftest_health_data, 0, sizeof selftest_health_data);
+    selftest_health_data.route = JR_FRONT_CARPLAY;
+    selftest_health_data.route_reason = "none";
+    selftest_health_data.auth_state = JR_CHAIN_AUTH_VERIFIED;
+    selftest_health_data.authenticated = 1;
+    selftest_health_data.pnd_state = 2;
+    selftest_health_data.heap_ok = 1;
+    selftest_health_data.heap_aligned = 1;
+    selftest_health_data.startup_result = 0;
+    f.display_now = 1000;
+    f.usb_route_fail = 1;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    f.usb_route_calls = 0;
+    f.usb_cfg_writes = 0;
+    f.usb_pulls = 0;
+    f.usb_drains = 0;
+    f.usb_restores = 0;
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_selftest_snapshot(&a, &snap) == 1);
+    assert(snap.dashboard_status == JR_SELFTEST407_FAIL);
+    assert(!strcmp(snap.dashboard_reason, "route error"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_FAIL);
+    assert(snap.overall_status == JR_SELFTEST407_FAIL);
+    assert(snap.error_count >= 1);
+    assert(snap.row_status[JR_SELFTEST407_ROW_ERRORS] ==
+           JR_SELFTEST407_FAIL);
+    assert(f.usb_route_calls == 1 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    assert(!f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Unavailable sections keep their explicit messages and the API handles
+     * invalid/inactive input with unavailable rows. */
+    reset_env();
+    setup_backup_screen_ops();
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_selftest_snapshot(&a, &snap) == 1);
+    assert(snap.dashboard_status == JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(snap.dashboard_reason, "dashboard unavailable"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(snap.row_status[JR_SELFTEST407_ROW_AUTH] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(snap.row_reason[JR_SELFTEST407_ROW_AUTH], "no health"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_PND] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(snap.row_reason[JR_SELFTEST407_ROW_PND], "no health"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_BACKUP] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(strstr(snap.row_reason[JR_SELFTEST407_ROW_BACKUP], "no backup"));
+    assert(snap.row_status[JR_SELFTEST407_ROW_DISPLAY] ==
+           JR_SELFTEST407_PASS);
+    assert(snap.overall_status == JR_SELFTEST407_UNKNOWN);
+    assert(snap.error_count == 0);
+    struct jr_assembly407_selftest_snapshot empty;
+    assert(jr_assembly407_selftest_snapshot(NULL, &empty) == 0);
+    assert(empty.overall_status == JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(empty.row_reason[0], "unavailable"));
+    assert(jr_assembly407_selftest_snapshot(&a, NULL) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_selftest_snapshot(&a, &empty) == 0);
+    assert(empty.overall_status == JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(empty.row_reason[0], "unavailable"));
+    assert(!strcmp(empty.dashboard_reason, "unavailable"));
+}
+
 int main(void)
 {
     test_target_gate();
@@ -6987,6 +7181,7 @@ int main(void)
     test_identity_files();
     test_selftest_screen();
     test_selftest_dashboard_probe();
+    test_selftest_headless_snapshot();
     test_selftest_backup_status();
     test_selftest_report_export();
     test_backup_screen();
