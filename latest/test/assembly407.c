@@ -7699,6 +7699,10 @@ static void test_usbdiag_report_export(void)
            a.eventlog_enabled && a.backup_enabled);
     assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
                                              0, 0, 0) == 1);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
     assert(jr_assembly407_usbdiag_screen_open(&a) == 1);
     assert(f.ud_export_seen && f.ud_refresh_seen && f.ud_exit_seen);
     assert(jr_usbdiag407_feedback(&a.usbdiagscreen) ==
