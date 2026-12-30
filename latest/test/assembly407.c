@@ -93,6 +93,8 @@ struct fake {
     int ss_display_seen, ss_front_seen;
     int ss_records2_seen, ss_records3_seen, ss_records4_seen;
     int ss_ready_seen, ss_no_phone_seen;
+    int ss_export_seen, ss_report_saved_seen, ss_export_failed_seen;
+    int ss_unconfigured_seen;
     uint8_t eventlog_blob[600];
     size_t eventlog_length;
     int eventlog_read_fail, eventlog_write_fail;
@@ -132,6 +134,13 @@ struct fake {
     int backup_log_open_read_fail, backup_log_read_fail;
     size_t backup_log_read_pos;
     int backup_writing_log, backup_reading_log;
+    uint8_t backup_status_data[JR_STATUSREPORT407_PACKAGE_SIZE];
+    size_t backup_status_length;
+    int backup_status_present;
+    int backup_status_open_write_calls, backup_status_write_calls;
+    int backup_status_close_write_calls;
+    int backup_status_open_write_fail, backup_status_write_fail;
+    int backup_writing_status;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -710,6 +719,10 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "4 records")) f.ss_records4_seen = 1;
     if (!strcmp(text, "ready")) f.ss_ready_seen = 1;
     if (!strcmp(text, "no phone")) f.ss_no_phone_seen = 1;
+    if (!strcmp(text, "EXPORT REPORT")) f.ss_export_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.ss_report_saved_seen = 1;
+    if (!strcmp(text, "EXPORT FAILED")) f.ss_export_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.ss_unconfigured_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -723,9 +736,11 @@ static int backup_path_kind(const char *path)
 {
     assert(path && (!strcmp(path, "settings.bak") ||
                     !strcmp(path, "settings.bak.prev") ||
-                    !strcmp(path, "settings.bak.log")));
+                    !strcmp(path, "settings.bak.log") ||
+                    !strcmp(path, "settings.bak.status")));
     if (!strcmp(path, "settings.bak.prev")) return 1;
     if (!strcmp(path, "settings.bak.log")) return 2;
+    if (!strcmp(path, "settings.bak.status")) return 3;
     return 0;
 }
 
@@ -735,6 +750,14 @@ static int backup_open_write(void *ctx, const char *path)
     int kind = backup_path_kind(path);
     f.backup_writing_prev = kind == 1;
     f.backup_writing_log = kind == 2;
+    f.backup_writing_status = kind == 3;
+    if (kind == 3) {
+        f.backup_status_open_write_calls++;
+        if (f.backup_status_open_write_fail) return 0;
+        f.backup_status_length = 0;
+        f.backup_status_present = 0;
+        return 1;
+    }
     if (kind == 2) {
         f.backup_log_open_write_calls++;
         if (f.backup_log_open_write_fail) return 0;
@@ -760,6 +783,15 @@ static int backup_open_write(void *ctx, const char *path)
 static int backup_write(void *ctx, const uint8_t *data, size_t length)
 {
     assert(ctx == &f && data);
+    if (f.backup_writing_status) {
+        f.backup_status_write_calls++;
+        if (f.backup_status_write_fail) return 0;
+        assert(length <= sizeof f.backup_status_data);
+        memcpy(f.backup_status_data, data, length);
+        f.backup_status_length = length;
+        f.backup_status_present = 1;
+        return 1;
+    }
     if (f.backup_writing_log) {
         f.backup_log_write_calls++;
         if (f.backup_log_write_fail) return 0;
@@ -789,7 +821,8 @@ static int backup_write(void *ctx, const uint8_t *data, size_t length)
 static void backup_close_write(void *ctx)
 {
     assert(ctx == &f);
-    if (f.backup_writing_log) f.backup_log_close_write_calls++;
+    if (f.backup_writing_status) f.backup_status_close_write_calls++;
+    else if (f.backup_writing_log) f.backup_log_close_write_calls++;
     else if (f.backup_writing_prev) f.backup_prev_close_write_calls++;
     else f.backup_close_write_calls++;
 }
@@ -5903,6 +5936,194 @@ static void test_status_screen(void)
            !jr_assembly407_status_screen_running(NULL));
 }
 
+static void test_status_report_export(void)
+{
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.statusscreen_enabled && a.statusreport_enabled &&
+           a.backup_enabled && a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_export_seen && f.ss_refresh_seen);
+    assert(jr_statusscreen407_feedback(&a.statusscreen) ==
+           JR_STATUSSCREEN407_FEEDBACK_READY);
+    int ex = a.statusscreen.export_x + a.statusscreen.export_w / 2;
+    int ey = a.statusscreen.export_y + a.statusscreen.export_h / 2;
+    unsigned events = jr_assembly407_eventlog_count(&a);
+    status_screen_tap(ex, ey);
+    assert(a.statusreport.exports == 1 && a.statusreport.errors == 0);
+    assert(f.backup_status_open_write_calls == 1 &&
+           f.backup_status_write_calls == 1 &&
+           f.backup_status_close_write_calls == 1 &&
+           f.backup_status_present);
+    assert(f.backup_status_length == JR_STATUSREPORT407_PACKAGE_SIZE);
+    assert(f.backup_status_data[0] == 'J' &&
+           f.backup_status_data[1] == 'S' &&
+           f.backup_status_data[2] == 'R' &&
+           f.backup_status_data[3] == '1' &&
+           f.backup_status_data[4] == JR_STATUSREPORT407_VERSION);
+    assert(f.backup_status_data[7] == 1);
+    assert(f.backup_status_data[8] == (1000 & 0xff) &&
+           f.backup_status_data[9] == ((1000 >> 8) & 0xff));
+    assert(f.backup_status_data[JR_STATUSREPORT407_HEADER_SIZE] ==
+           (uint8_t)a.statusscreen.overall);
+    for (unsigned card = 0; card < JR_STATUSSCREEN407_CARDS; card++) {
+        const uint8_t *entry = f.backup_status_data +
+            JR_STATUSREPORT407_HEADER_SIZE + 4 +
+            card * JR_STATUSREPORT407_CARD_SIZE;
+        assert(entry[0] == (uint8_t)a.statusscreen.level[card]);
+        assert(!strcmp((const char *)(entry + 1),
+                       a.statusscreen.detail[card]));
+    }
+    assert(jr_statusscreen407_feedback(&a.statusscreen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_OK);
+    assert(f.ss_report_saved_seen);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
+    int count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_STATUS_REPORT_OK &&
+           rows[count - 1].code == 0);
+
+    /* A USB open failure is shown on screen and logged; refresh still works. */
+    int overall_before = a.statusscreen.overall;
+    int eventlog_level = a.statusscreen.level[JR_STATUSSCREEN407_CARD_EVENTLOG];
+    f.backup_status_open_write_fail = 1;
+    status_screen_tap(ex, ey);
+    assert(a.statusreport.exports == 1 && a.statusreport.errors == 1);
+    assert(f.backup_status_open_write_calls == 2 &&
+           f.backup_status_write_calls == 1 &&
+           f.backup_status_close_write_calls == 1);
+    assert(jr_statusscreen407_feedback(&a.statusscreen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_FAILED);
+    assert(f.ss_export_failed_seen);
+    assert(jr_assembly407_status_screen_running(&a));
+    assert(a.statusscreen.overall == overall_before &&
+           a.statusscreen.level[JR_STATUSSCREEN407_CARD_EVENTLOG] ==
+               eventlog_level);
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_STATUS_REPORT_ERROR &&
+           rows[count - 1].code == JR_STATUSREPORT407_ERR_FILE &&
+           rows[count - 1].repeat == 1);
+    unsigned refreshes = a.statusscreen.refreshes;
+    int rx = a.statusscreen.refresh_x + a.statusscreen.refresh_w / 2;
+    int ry = a.statusscreen.refresh_y + a.statusscreen.refresh_h / 2;
+    status_screen_tap(rx, ry);
+    assert(a.statusscreen.refreshes == refreshes + 1);
+    assert(jr_assembly407_status_screen_running(&a));
+
+    /* A USB write failure closes the file, reports failure and keeps the
+     * screen usable and OEM return intact. */
+    f.backup_status_open_write_fail = 0;
+    f.backup_status_write_fail = 1;
+    status_screen_tap(ex, ey);
+    assert(a.statusreport.exports == 1 && a.statusreport.errors == 2);
+    assert(f.backup_status_open_write_calls == 3 &&
+           f.backup_status_write_calls == 2 &&
+           f.backup_status_close_write_calls == 2);
+    assert(jr_statusscreen407_feedback(&a.statusscreen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_FAILED);
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_STATUS_REPORT_ERROR &&
+           rows[count - 1].code == JR_STATUSREPORT407_ERR_FILE &&
+           rows[count - 1].repeat == 2);
+    int rear_before = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int stage = jr_oem407_stage(&a.oem);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_status_screen_running(&a) &&
+           !a.display.idle_inhibited);
+    assert(f.rear == rear_before && f.rear_set_calls == rear_sets);
+    assert(jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup path gives a clear screen message and logs the failure. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_path = "";
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.statusscreen_enabled && !a.statusreport_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    events = jr_assembly407_eventlog_count(&a);
+    ex = a.statusscreen.export_x + a.statusscreen.export_w / 2;
+    ey = a.statusscreen.export_y + a.statusscreen.export_h / 2;
+    status_screen_tap(ex, ey);
+    assert(a.statusscreen.export_attempts == 1 &&
+           a.statusscreen.export_unavailable == 1 &&
+           a.statusscreen.export_errors == 0);
+    assert(f.ss_unconfigured_seen);
+    assert(jr_statusscreen407_feedback(&a.statusscreen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.backup_status_open_write_calls == 0);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_STATUS_REPORT_ERROR &&
+           rows[count - 1].code == JR_STATUSREPORT407_ERR_INPUT);
+    assert(jr_assembly407_status_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing USB file callbacks also show the clear unconfigured message. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    ops.backup_path = NULL;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.statusscreen_enabled && !a.backup_enabled &&
+           !a.statusreport_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    ex = a.statusscreen.export_x + a.statusscreen.export_w / 2;
+    ey = a.statusscreen.export_y + a.statusscreen.export_h / 2;
+    status_screen_tap(ex, ey);
+    assert(a.statusscreen.export_unavailable == 1 && f.ss_unconfigured_seen);
+    assert(jr_assembly407_status_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void test_eventlog_integration(void)
 {
     reset_env();
@@ -6266,6 +6487,7 @@ int main(void)
     test_eventlog_screen_clear();
     test_eventlog_screen_shortcut();
     test_status_screen();
+    test_status_report_export();
     test_eventlog_integration();
     test_eventlog_backup_restore();
     test_eventlog_usb_export_restore();

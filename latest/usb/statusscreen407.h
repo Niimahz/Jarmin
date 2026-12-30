@@ -7,9 +7,10 @@
  * header "Device Status", a summary card showing the overall status and last
  * update time, a grid of status cards (Boot/Restore, Settings Backup, Event
  * Log, Display/Audio, Front/USB) each with a coloured status icon and short
- * detail, plus a bottom OEM exit hint and touch REFRESH button. The screen
- * closes through the assembly API/OEM key or after timeout when a platform
- * clock is available and never blocks OEM return. */
+ * detail, a report export feedback line, touch EXPORT REPORT and REFRESH
+ * buttons, plus a bottom OEM exit hint. The screen closes through the assembly
+ * API/OEM key or after timeout when a platform clock is available and never
+ * blocks OEM return. */
 enum {
     JR_STATUSSCREEN407_BG = 0x0841,
     JR_STATUSSCREEN407_CARD = 0x18E3,
@@ -39,6 +40,13 @@ enum jr_statusscreen407_level {
     JR_STATUSSCREEN407_ERROR = 3
 };
 
+enum jr_statusscreen407_feedback {
+    JR_STATUSSCREEN407_FEEDBACK_READY = 0,
+    JR_STATUSSCREEN407_FEEDBACK_EXPORT_OK = 1,
+    JR_STATUSSCREEN407_FEEDBACK_EXPORT_FAILED = 2,
+    JR_STATUSSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE = 3
+};
+
 struct jr_statusscreen407_snapshot {
     int level[JR_STATUSSCREEN407_CARDS];
     char detail[JR_STATUSSCREEN407_CARDS][JR_STATUSSCREEN407_DETAIL_MAX];
@@ -63,6 +71,9 @@ struct jr_statusscreen407_ops {
     uint32_t (*time_ms)(void *);
     /* Fill the status cards; returns 1 on success, 0 unavailable. */
     int (*collect)(void *, struct jr_statusscreen407_snapshot *out);
+    /* Optional status report export: 1 on success, 0 on USB file error, -1
+     * when the USB path or file callbacks are unavailable. */
+    int (*export_report)(void *);
     uint32_t timeout_ms;
 };
 
@@ -74,10 +85,12 @@ struct jr_statusscreen407 {
     int have_time;
     int level[JR_STATUSSCREEN407_CARDS];
     char detail[JR_STATUSSCREEN407_CARDS][JR_STATUSSCREEN407_DETAIL_MAX];
-    int overall;
+    int overall, feedback;
     int refresh_x, refresh_y, refresh_w, refresh_h;
+    int export_x, export_y, export_w, export_h;
     unsigned refreshes, renders, present_errors;
     unsigned touch_events, touch_errors, collect_errors, timeouts;
+    unsigned export_attempts, export_ok, export_errors, export_unavailable;
 };
 
 int jr_statusscreen407_init(struct jr_statusscreen407 *,
@@ -91,4 +104,5 @@ int jr_statusscreen407_refresh(struct jr_statusscreen407 *);
 int jr_statusscreen407_update(struct jr_statusscreen407 *);
 int jr_statusscreen407_running(const struct jr_statusscreen407 *);
 int jr_statusscreen407_status(const struct jr_statusscreen407 *);
+int jr_statusscreen407_feedback(const struct jr_statusscreen407 *);
 #endif

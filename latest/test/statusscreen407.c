@@ -23,6 +23,9 @@ struct fake {
     int display_label_seen, front_label_seen;
     int ok_detail_color, warn_detail_color, error_detail_color;
     int unavailable_seen, restored_seen, corrupt_log_seen, no_backup_seen;
+    int export_calls, export_result;
+    int export_label_seen, report_saved_seen, export_failed_seen;
+    int usb_unconfigured_seen;
 };
 
 static struct fake f;
@@ -41,6 +44,7 @@ static int present_cb(void *ctx);
 static int touch_read_cb(void *ctx, uint16_t *x, uint16_t *y, int *pressed);
 static uint32_t time_cb(void *ctx);
 static int collect_cb(void *ctx, struct jr_statusscreen407_snapshot *out);
+static int export_cb(void *ctx);
 
 static void reset_fake(void)
 {
@@ -59,8 +63,10 @@ static void reset_fake(void)
     ops.touch_read = touch_read_cb;
     ops.time_ms = time_cb;
     ops.collect = collect_cb;
+    ops.export_report = export_cb;
     ops.timeout_ms = 5000;
     f.now = 1000;
+    f.export_result = 1;
     for (unsigned i = 0; i < JR_STATUSSCREEN407_CARDS; i++) {
         f.src_level[i] = JR_STATUSSCREEN407_OK;
         snprintf(f.src_detail[i], sizeof f.src_detail[i], "ok %u", i);
@@ -112,6 +118,10 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "Device Status")) f.header_seen = 1;
     if (!strcmp(text, "OEM KEY: EXIT")) f.exit_seen = 1;
     if (!strcmp(text, "REFRESH")) f.refresh_seen = 1;
+    if (!strcmp(text, "EXPORT REPORT")) f.export_label_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
+    if (!strcmp(text, "EXPORT FAILED")) f.export_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.usb_unconfigured_seen = 1;
     if (!strcmp(text, "OVERALL: OK")) {
         f.overall_ok_seen = 1;
         if (color == JR_STATUSSCREEN407_GREEN) f.overall_ok_green = 1;
@@ -186,6 +196,13 @@ static int collect_cb(void *ctx, struct jr_statusscreen407_snapshot *out)
                  f.src_detail[i]);
     }
     return 1;
+}
+
+static int export_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.export_calls++;
+    return f.export_result;
 }
 
 static void set_card(unsigned card, int level, const char *detail)
@@ -356,12 +373,77 @@ static void test_collect_failure_and_timeout(void)
     assert(jr_statusscreen407_close(&screen) == 1);
 }
 
+static void test_export_report_feedback(void)
+{
+    reset_fake();
+    assert(jr_statusscreen407_init(&screen, &ops) == 0);
+    assert(jr_statusscreen407_open(&screen) == 1);
+    assert(f.export_label_seen && f.refresh_seen);
+    assert(jr_statusscreen407_feedback(&screen) ==
+           JR_STATUSSCREEN407_FEEDBACK_READY);
+    assert(jr_statusscreen407_feedback(NULL) ==
+           JR_STATUSSCREEN407_FEEDBACK_READY);
+    int ex = screen.export_x + screen.export_w / 2;
+    int ey = screen.export_y + screen.export_h / 2;
+    int rx = screen.refresh_x + screen.refresh_w / 2;
+    int ry = screen.refresh_y + screen.refresh_h / 2;
+    tap(ex, ey);
+    assert(f.export_calls == 1 && screen.export_attempts == 1 &&
+           screen.export_ok == 1 && screen.export_errors == 0);
+    assert(jr_statusscreen407_feedback(&screen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_OK);
+    assert(f.report_saved_seen && screen.renders >= 2);
+
+    f.export_result = 0;
+    tap(ex, ey);
+    assert(f.export_calls == 2 && screen.export_attempts == 2 &&
+           screen.export_errors == 1 && screen.export_ok == 1);
+    assert(jr_statusscreen407_feedback(&screen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_FAILED);
+    assert(f.export_failed_seen);
+    assert(jr_statusscreen407_status(&screen) == JR_STATUSSCREEN407_OK);
+    unsigned collects = f.collect_calls;
+    unsigned refreshes = screen.refreshes;
+    tap(rx, ry);
+    assert(f.collect_calls == collects + 1 &&
+           screen.refreshes == refreshes + 1);
+    assert(jr_statusscreen407_status(&screen) == JR_STATUSSCREEN407_OK);
+
+    f.export_result = -1;
+    tap(ex, ey);
+    assert(f.export_calls == 3 && screen.export_attempts == 3 &&
+           screen.export_unavailable == 1);
+    assert(jr_statusscreen407_feedback(&screen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.usb_unconfigured_seen);
+    assert(jr_statusscreen407_close(&screen) == 1);
+    assert(jr_statusscreen407_open(&screen) == 1);
+    assert(jr_statusscreen407_feedback(&screen) ==
+           JR_STATUSSCREEN407_FEEDBACK_READY);
+    assert(jr_statusscreen407_close(&screen) == 1);
+
+    reset_fake();
+    ops.export_report = NULL;
+    assert(jr_statusscreen407_init(&screen, &ops) == 0);
+    assert(jr_statusscreen407_open(&screen) == 1);
+    ex = screen.export_x + screen.export_w / 2;
+    ey = screen.export_y + screen.export_h / 2;
+    tap(ex, ey);
+    assert(f.export_calls == 0 && screen.export_attempts == 1 &&
+           screen.export_unavailable == 1 && screen.export_errors == 0);
+    assert(jr_statusscreen407_feedback(&screen) ==
+           JR_STATUSSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.usb_unconfigured_seen);
+    assert(jr_statusscreen407_close(&screen) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
     test_render_refresh_and_overall();
     test_collect_failure_and_timeout();
+    test_export_report_feedback();
     puts("PASS statusscreen407: Device Status summary, card colours, "
-         "refresh, unavailable states and timeout");
+         "refresh, report export feedback and timeout");
     return 0;
 }

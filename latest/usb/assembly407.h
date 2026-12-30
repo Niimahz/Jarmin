@@ -25,6 +25,7 @@
 #include "eventlogusb407.h"
 #include "eventlogscreen407.h"
 #include "statusscreen407.h"
+#include "statusreport407.h"
 
 struct jr_chain_health;
 
@@ -266,6 +267,7 @@ struct jr_assembly407 {
     int eventlogusb_enabled;
     int eventlogscreen_enabled;
     int statusscreen_enabled;
+    int statusreport_enabled;
     int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
@@ -298,6 +300,7 @@ struct jr_assembly407 {
     struct jr_eventlogusb407 eventlogusb;
     struct jr_eventlogscreen407 eventlogscreen;
     struct jr_statusscreen407 statusscreen;
+    struct jr_statusreport407 statusreport;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
     struct jr_backupscreen407 backupscreen;
@@ -318,6 +321,7 @@ struct jr_assembly407 {
     struct jr_eventlogusb407_ops eventlogusb_ops;
     struct jr_eventlogscreen407_ops eventlogscreen_ops;
     struct jr_statusscreen407_ops statusscreen_ops;
+    struct jr_statusreport407_ops statusreport_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
     struct jr_backupscreen407_ops backupscreen_ops;

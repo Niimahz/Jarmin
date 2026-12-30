@@ -105,6 +105,28 @@ static uint32_t level_color(int level)
     return JR_STATUSSCREEN407_YELLOW;
 }
 
+static const char *feedback_text(int feedback)
+{
+    switch (feedback) {
+    case JR_STATUSSCREEN407_FEEDBACK_EXPORT_OK: return "REPORT SAVED";
+    case JR_STATUSSCREEN407_FEEDBACK_EXPORT_FAILED: return "EXPORT FAILED";
+    case JR_STATUSSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE:
+        return "USB NOT CONFIGURED";
+    default: return "";
+    }
+}
+
+static uint32_t feedback_color(int feedback)
+{
+    if (feedback == JR_STATUSSCREEN407_FEEDBACK_EXPORT_OK)
+        return JR_STATUSSCREEN407_GREEN;
+    if (feedback == JR_STATUSSCREEN407_FEEDBACK_EXPORT_FAILED)
+        return JR_STATUSSCREEN407_RED;
+    if (feedback == JR_STATUSSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE)
+        return JR_STATUSSCREEN407_YELLOW;
+    return JR_STATUSSCREEN407_GRAY;
+}
+
 static int clamp_level(int level)
 {
     if (level >= JR_STATUSSCREEN407_UNKNOWN &&
@@ -157,8 +179,17 @@ static void render(struct jr_statusscreen407 *s)
     if (footer_h < 16) footer_h = 16;
     if (footer_h > 32) footer_h = 32;
     int footer_y = height - margin - footer_h;
-    int cards_start = summary_y + summary_h + 4;
-    int cards_h = footer_y - cards_start - 4;
+    int actions_h = height / 18;
+    if (actions_h < 16) actions_h = 16;
+    if (actions_h > 24) actions_h = 24;
+    int actions_y = footer_y - actions_h - 2;
+    if (actions_y < summary_y + summary_h)
+        actions_y = summary_y + summary_h;
+    int message_y = summary_y + summary_h + 2;
+    int message_h = 10;
+    int cards_start = message_y + message_h + 2;
+    int cards_h = actions_y - cards_start - 4;
+    if (cards_h < 18) cards_h = 18;
     int gap = margin / 2;
     if (gap < 2) gap = 2;
     if (gap > 8) gap = 8;
@@ -201,6 +232,13 @@ static void render(struct jr_statusscreen407 *s)
         updated_y = summary_y + summary_h - 9;
     if (updated_y < summary_y + 1) updated_y = summary_y + 1;
     draw_centered(s, updated_text, updated_y, JR_STATUSSCREEN407_GRAY, 1);
+    if (s->feedback != JR_STATUSSCREEN407_FEEDBACK_READY) {
+        int feedback_y = message_y;
+        if (feedback_y + 8 > actions_y)
+            feedback_y = actions_y > 8 ? actions_y - 8 : 0;
+        draw_centered(s, feedback_text(s->feedback), feedback_y,
+                      feedback_color(s->feedback), 1);
+    }
 
     for (unsigned card = 0; card < JR_STATUSSCREEN407_CARDS; card++) {
         int row = (int)(card / 2);
@@ -247,24 +285,53 @@ static void render(struct jr_statusscreen407 *s)
     if (hint_y < footer_y + 1) hint_y = footer_y + 1;
     o->draw_text(o->ctx, margin + 4, hint_y, "OEM KEY: EXIT",
                  JR_STATUSSCREEN407_WHITE, 1);
-    const char *refresh_label = "REFRESH";
-    int label_w = text_length(refresh_label) * 6;
-    int pad = width < 360 ? 4 : 12;
-    int button_w = label_w + pad * 2;
-    if (button_w > width / 2) button_w = width / 2;
-    if (button_w < label_w + 4) button_w = label_w + 4;
-    int button_x = width - margin - button_w;
-    if (button_x < margin + 4) button_x = margin + 4;
-    s->refresh_x = button_x;
-    s->refresh_y = footer_y;
+    int button_gap = margin;
+    if (button_gap < 4) button_gap = 4;
+    int total_w = width - margin * 2;
+    int button_w = (total_w - button_gap) / 2;
+    if (button_w < 20) button_w = 20;
+    int export_x = margin;
+    int refresh_x = margin + button_w + button_gap;
+    if (refresh_x + button_w > width - margin) {
+        button_w = width - margin - refresh_x;
+        if (button_w < 20) button_w = 20;
+    }
+    s->export_x = export_x;
+    s->export_y = actions_y;
+    s->export_w = button_w;
+    s->export_h = actions_h;
+    s->refresh_x = refresh_x;
+    s->refresh_y = actions_y;
     s->refresh_w = button_w;
-    s->refresh_h = footer_h;
-    o->fill_rect(o->ctx, button_x, footer_y, button_w, footer_h,
+    s->refresh_h = actions_h;
+    o->fill_rect(o->ctx, s->export_x, s->export_y, s->export_w, s->export_h,
                  JR_STATUSSCREEN407_BUTTON);
-    int button_text_x = button_x + (button_w - label_w) / 2;
-    if (button_text_x < 0) button_text_x = 0;
-    o->draw_text(o->ctx, button_text_x, hint_y, refresh_label,
-                 JR_STATUSSCREEN407_WHITE, 1);
+    o->fill_rect(o->ctx, s->refresh_x, s->refresh_y, s->refresh_w,
+                 s->refresh_h, JR_STATUSSCREEN407_BUTTON);
+    int button_scale = actions_h >= 20 && width >= 420 ? 2 : 1;
+    const char *export_label = "EXPORT REPORT";
+    int export_w = text_length(export_label) * 6 * button_scale;
+    if (export_w > s->export_w - 4) {
+        button_scale = 1;
+        export_w = text_length(export_label) * 6;
+    }
+    int label_y = actions_y + (actions_h - 8 * button_scale) / 2;
+    if (label_y < actions_y + 1) label_y = actions_y + 1;
+    int export_text_x = s->export_x + (s->export_w - export_w) / 2;
+    if (export_text_x < 0) export_text_x = 0;
+    o->draw_text(o->ctx, export_text_x, label_y, export_label,
+                 JR_STATUSSCREEN407_WHITE, button_scale);
+    const char *refresh_label = "REFRESH";
+    int refresh_scale = button_scale;
+    int refresh_w = text_length(refresh_label) * 6 * refresh_scale;
+    if (refresh_w > s->refresh_w - 4) {
+        refresh_scale = 1;
+        refresh_w = text_length(refresh_label) * 6;
+    }
+    int refresh_text_x = s->refresh_x + (s->refresh_w - refresh_w) / 2;
+    if (refresh_text_x < 0) refresh_text_x = 0;
+    o->draw_text(o->ctx, refresh_text_x, label_y, refresh_label,
+                 JR_STATUSSCREEN407_WHITE, refresh_scale);
     if (o->present(o->ctx) != 1) s->present_errors++;
     s->renders++;
 }
@@ -303,6 +370,12 @@ int jr_statusscreen407_status(const struct jr_statusscreen407 *s)
     return s && s->active ? s->overall : JR_STATUSSCREEN407_UNKNOWN;
 }
 
+int jr_statusscreen407_feedback(const struct jr_statusscreen407 *s)
+{
+    return s && s->active ? s->feedback :
+        JR_STATUSSCREEN407_FEEDBACK_READY;
+}
+
 int jr_statusscreen407_refresh(struct jr_statusscreen407 *s)
 {
     if (!s || !s->active || !s->ops || !s->ops->collect) return 0;
@@ -337,6 +410,7 @@ int jr_statusscreen407_open(struct jr_statusscreen407 *s)
     if (!s || !s->active || !s->ops) return 0;
     s->open = 1;
     s->touch_down = 0;
+    s->feedback = JR_STATUSSCREEN407_FEEDBACK_READY;
     s->have_time = s->ops->time_ms != NULL;
     s->opened_ms = s->have_time ? s->ops->time_ms(s->ops->ctx) : 0;
     (void)jr_statusscreen407_refresh(s);
@@ -383,8 +457,27 @@ int jr_statusscreen407_update(struct jr_statusscreen407 *s)
         s->touch_down = 1;
         if ((int)x >= s->refresh_x && (int)y >= s->refresh_y &&
             (int)x < s->refresh_x + s->refresh_w &&
-            (int)y < s->refresh_y + s->refresh_h)
+            (int)y < s->refresh_y + s->refresh_h) {
             (void)jr_statusscreen407_refresh(s);
+        } else if ((int)x >= s->export_x && (int)y >= s->export_y &&
+                   (int)x < s->export_x + s->export_w &&
+                   (int)y < s->export_y + s->export_h) {
+            s->export_attempts++;
+            int result = s->ops->export_report ?
+                s->ops->export_report(s->ops->ctx) : -1;
+            if (result == 1) {
+                s->export_ok++;
+                s->feedback = JR_STATUSSCREEN407_FEEDBACK_EXPORT_OK;
+            } else if (result < 0) {
+                s->export_unavailable++;
+                s->feedback =
+                    JR_STATUSSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE;
+            } else {
+                s->export_errors++;
+                s->feedback = JR_STATUSSCREEN407_FEEDBACK_EXPORT_FAILED;
+            }
+            render(s);
+        }
     }
     return 1;
 }

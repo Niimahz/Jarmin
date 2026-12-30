@@ -136,6 +136,15 @@ static void eventlog_usb_restore_event(struct jr_assembly407 *a, int result)
         eventlog_note(a, JR_EVENTLOG407_EVENT_LOG_RESTORE_ERROR, result);
 }
 
+static void status_report_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_STATUSREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_STATUS_REPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_STATUS_REPORT_ERROR, result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -800,6 +809,47 @@ static int status_screen_collect(void *ctx,
                         JR_STATUSSCREEN407_UNKNOWN, "no phone");
     }
     return 1;
+}
+
+static void status_report_fill(const struct jr_assembly407 *a,
+                               struct jr_statusreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    out->overall = a->statusscreen.overall;
+    out->updated_ms = a->statusscreen.last_refresh_ms;
+    out->have_time = a->statusscreen.have_time;
+    for (unsigned card = 0; card < JR_STATUSSCREEN407_CARDS; card++) {
+        out->level[card] = a->statusscreen.level[card];
+        size_t n = 0;
+        while (a->statusscreen.detail[card][n] &&
+               n + 1 < JR_STATUSSCREEN407_DETAIL_MAX) {
+            out->detail[card][n] = a->statusscreen.detail[card][n];
+            n++;
+        }
+        out->detail[card][n] = 0;
+    }
+}
+
+static int status_screen_export(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->statusscreen_enabled) return -1;
+    if (!a->statusreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        status_report_event(a, JR_STATUSREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_STATUSREPORT407_PATH_MAX];
+    if (!jr_statusreport407_path(a->ops->backup_path, path, sizeof path)) {
+        status_report_event(a, JR_STATUSREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_statusreport407_data data;
+    status_report_fill(a, &data);
+    int result = jr_statusreport407_export(&a->statusreport, &data, path);
+    status_report_event(a, result);
+    if (result == JR_STATUSREPORT407_OK) return 1;
+    return result == JR_STATUSREPORT407_ERR_INPUT ? -1 : 0;
 }
 
 static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
@@ -2635,6 +2685,7 @@ static int prepare_statusscreen(struct jr_assembly407 *a,
     o->time_ms = screen_clock_configured(ops) ?
         platform_selftest_time_ms : NULL;
     o->collect = status_screen_collect;
+    o->export_report = status_screen_export;
     o->timeout_ms = ops->status_screen_timeout_ms;
     if (jr_statusscreen407_init(&a->statusscreen, o) != 0) return 0;
     a->statusscreen_enabled = 1;
@@ -2726,6 +2777,20 @@ static uint32_t platform_backup_time_ms(void *ctx)
     if (a->ops->idle_time_ms)
         return a->ops->idle_time_ms(a->ops->ctx);
     return 0;
+}
+
+static int prepare_statusreport(struct jr_assembly407 *a,
+                                const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_statusreport407_ops *o = &a->statusreport_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_statusreport407_init(&a->statusreport, o) == 0)
+        a->statusreport_enabled = 1;
+    return 1;
 }
 
 static int prepare_autobackup(struct jr_assembly407 *a,
@@ -2912,6 +2977,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
                     "assembly-calibration");
     if (!prepare_backup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
+    if (!prepare_statusreport(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-status-report");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))
