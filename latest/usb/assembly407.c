@@ -33,6 +33,54 @@ static int fail(struct jr_boot407_status *status, int error, const char *name)
     return error;
 }
 
+static int eventlog_note(struct jr_assembly407 *a, unsigned type, int code)
+{
+    if (!a || !a->active || !a->eventlog_enabled) return 0;
+    return jr_eventlog407_record(&a->eventlog, type, code);
+}
+
+static int eventlog_clock_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops && (ops->eventlog_time_ms || ops->display_time_ms ||
+                   ops->usb_time_ms || ops->thermal_time_ms ||
+                   ops->audio_time_ms || ops->oem_time_ms);
+}
+
+static int platform_eventlog_read(void *ctx, uint8_t *buffer, size_t cap,
+                                  size_t *length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->eventlog_read) return 0;
+    return a->ops->eventlog_read(a->ops->ctx, buffer, cap, length);
+}
+
+static int platform_eventlog_write(void *ctx, const uint8_t *data,
+                                   size_t length)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->eventlog_write) return 0;
+    return a->ops->eventlog_write(a->ops->ctx, data, length);
+}
+
+static uint32_t platform_eventlog_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return 0;
+    if (a->ops->eventlog_time_ms)
+        return a->ops->eventlog_time_ms(a->ops->ctx);
+    if (a->ops->display_time_ms)
+        return a->ops->display_time_ms(a->ops->ctx);
+    if (a->ops->usb_time_ms)
+        return a->ops->usb_time_ms(a->ops->ctx);
+    if (a->ops->thermal_time_ms)
+        return a->ops->thermal_time_ms(a->ops->ctx);
+    if (a->ops->audio_time_ms)
+        return a->ops->audio_time_ms(a->ops->ctx);
+    if (a->ops->oem_time_ms)
+        return a->ops->oem_time_ms(a->ops->ctx);
+    return 0;
+}
+
 static void copy_net(struct rhb_net *dst, const struct rhb_net *src)
 {
     dst->ctx = src->ctx;
@@ -582,6 +630,7 @@ static void end_carplay_session(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->ops) return;
     close_selftest_screen(a);
+    eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
     if (a->bridge.active) {
         const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
         if (jr_bridge407_usb_open(&a->bridge) && base && base->usb_close)
@@ -807,14 +856,15 @@ static int bridge_open_phone(void *ctx, unsigned address, int config,
     if (!a || !a->ops || !a->ops->open_phone) return 0;
     if (!a->ops->open_phone(a->ops->ctx, address, config, phone, stream))
         return 0;
+    a->usb_phone_address = address;
+    a->usb_phone_config = (unsigned)config;
     if (a->usbguard_enabled) {
-        a->usb_phone_address = address;
-        a->usb_phone_config = (unsigned)config;
         if (!jr_usbguard407_bind_stream(&a->usbguard, stream)) {
             if (a->ops->close_phone) a->ops->close_phone(a->ops->ctx);
             return 0;
         }
     }
+    eventlog_note(a, JR_EVENTLOG407_EVENT_IPHONE_CONNECT, (int)address);
     return 1;
 }
 
@@ -822,6 +872,8 @@ static void bridge_close_phone(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops) return;
+    eventlog_note(a, JR_EVENTLOG407_EVENT_IPHONE_DISCONNECT,
+                  (int)a->usb_phone_address);
     session_stop_audio(a);
     if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
         jr_oem407_disconnected(&a->oem);
@@ -861,8 +913,9 @@ static void bridge_audio_reset(void *ctx)
 static void bridge_state(void *ctx, unsigned state, const char *reason)
 {
     struct jr_assembly407 *a = ctx;
-    if (!a || !a->ops || !a->ops->state) return;
-    a->ops->state(a->ops->ctx, state, reason);
+    if (!a || !a->ops) return;
+    eventlog_note(a, JR_EVENTLOG407_EVENT_ROUTE_CHANGE, (int)state);
+    if (a->ops->state) a->ops->state(a->ops->ctx, state, reason);
 }
 
 static int bridge_ncm_prepare(void *ctx, const struct rhb_phone *phone,
@@ -1480,6 +1533,24 @@ static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
     return 1;
 }
 
+static int prepare_eventlog(struct jr_assembly407 *a,
+                            const struct jr_assembly407_ops *ops)
+{
+    if (!ops->eventlog_read && !ops->eventlog_write) return 1;
+    if (!ops->eventlog_read || !ops->eventlog_write) return 0;
+    struct jr_eventlog407_ops *o = &a->eventlog_ops;
+    o->ctx = a;
+    o->read = platform_eventlog_read;
+    o->write = platform_eventlog_write;
+    o->time_ms = eventlog_clock_configured(ops) ?
+        platform_eventlog_time_ms : NULL;
+    o->max_records = ops->eventlog_max_records;
+    o->dedup_ms = ops->eventlog_dedup_ms;
+    if (jr_eventlog407_init(&a->eventlog, o) != 0) return 0;
+    a->eventlog_enabled = 1;
+    return 1;
+}
+
 static int screen_configured(const struct jr_assembly407_ops *ops);
 
 static int prepare_selftest(struct jr_assembly407 *a,
@@ -1750,6 +1821,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
     if (!prepare_button(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BUTTON, "assembly-button");
+    if (!prepare_eventlog(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_EVENTLOG,
+                    "assembly-eventlog");
     if (!prepare_selftest(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_SELFTEST,
                     "assembly-selftest");
@@ -1759,6 +1833,7 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     int result = jr_boot407_cold_start(&a->boot_device, &a->boot_interface,
                                        client, front, status);
     if (result != 0) {
+        eventlog_note(a, JR_EVENTLOG407_EVENT_STARTUP_ERROR, result);
         jr_assembly407_shutdown(a);
         return result;
     }
@@ -1770,6 +1845,10 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
 {
     if (!a || !a->ops) return -1;
     if (!a->active) return 0;
+    int returning = a->display.display_owned ||
+        jr_oem407_stage(&a->oem) != JR_OEM407_OEM ||
+        jr_bridge407_usb_open(&a->bridge) ||
+        jr_bridge407_display_owned(&a->bridge);
     close_selftest_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
@@ -1778,6 +1857,9 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
     if (a->display.display_owned)
         jr_display407_display_restore(&a->display);
     jr_net407_shutdown(&a->net);
+    if (returning)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
+    if (a->eventlog_enabled) (void)jr_eventlog407_flush(&a->eventlog);
     a->active = 0;
     a->booted = 0;
     return 0;
@@ -2085,4 +2167,80 @@ int jr_assembly407_selftest_running(const struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->selftest_enabled) return 0;
     return jr_selftest407_running(&a->selftest);
+}
+
+int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,
+                                   int code)
+{
+    if (!a || !a->active || !a->eventlog_enabled) return 0;
+    return jr_eventlog407_record(&a->eventlog, type, code);
+}
+
+int jr_assembly407_eventlog_flush(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlog_enabled) return 0;
+    return jr_eventlog407_flush(&a->eventlog);
+}
+
+int jr_assembly407_eventlog_snapshot(const struct jr_assembly407 *a,
+                                     struct jr_eventlog407_record *out,
+                                     unsigned capacity)
+{
+    if (!a || !a->active || !a->eventlog_enabled) return -1;
+    return jr_eventlog407_snapshot(&a->eventlog, out, capacity);
+}
+
+unsigned jr_assembly407_eventlog_count(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlog_enabled) return 0;
+    return jr_eventlog407_count(&a->eventlog);
+}
+
+int jr_assembly407_eventlog_sync(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->eventlog_enabled) return 0;
+    const struct jr_chain_health *health =
+        (a->ops && a->ops->chain_health) ?
+        a->ops->chain_health(a->ops->ctx) : NULL;
+    if (!health) return 1;
+    int startup = health->startup_result ? health->startup_result :
+        (health->heap_ok ? 0 : -16);
+    if (startup) {
+        if (a->eventlog_startup_result != startup) {
+            eventlog_note(a, JR_EVENTLOG407_EVENT_STARTUP_ERROR, startup);
+            a->eventlog_startup_result = startup;
+        }
+    } else {
+        a->eventlog_startup_result = 0;
+    }
+    if (health->route != a->eventlog_route) {
+        eventlog_note(a, JR_EVENTLOG407_EVENT_ROUTE_CHANGE, health->route);
+        a->eventlog_route = health->route;
+    }
+    int authenticated = health->authenticated ? 1 : 0;
+    if (health->auth_state != a->eventlog_auth_state ||
+        authenticated != a->eventlog_authenticated) {
+        eventlog_note(a, JR_EVENTLOG407_EVENT_AUTH_RESULT,
+                      health->auth_state);
+        a->eventlog_auth_state = health->auth_state;
+        a->eventlog_authenticated = authenticated;
+    }
+    unsigned pnd_errors = 0;
+    int last_pnd_code = 0;
+    for (unsigned i = 0; i < health->error_count; i++) {
+        if (text_same(health->errors[i].source, "pnd")) {
+            pnd_errors++;
+            last_pnd_code = health->errors[i].code;
+        }
+    }
+    if (pnd_errors &&
+        (pnd_errors != (unsigned)a->eventlog_pnd_errors ||
+         last_pnd_code != a->eventlog_pnd_last_code)) {
+        eventlog_note(a, JR_EVENTLOG407_EVENT_PND_ERROR, last_pnd_code);
+    }
+    a->eventlog_pnd_errors = (int)pnd_errors;
+    if (pnd_errors) a->eventlog_pnd_last_code = last_pnd_code;
+    a->eventlog_health_valid = 1;
+    return 1;
 }

@@ -18,6 +18,7 @@
 #include "usbguard407.h"
 #include "volkey407.h"
 #include "selftest407.h"
+#include "eventlog407.h"
 
 struct jr_chain_health;
 
@@ -43,7 +44,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_THERMAL = -22,
     JR_ASSEMBLY407_ERR_USBGUARD = -23,
     JR_ASSEMBLY407_ERR_VOLKEY = -24,
-    JR_ASSEMBLY407_ERR_SELFTEST = -25
+    JR_ASSEMBLY407_ERR_SELFTEST = -25,
+    JR_ASSEMBLY407_ERR_EVENTLOG = -26
 };
 
 struct jr_assembly407_ops {
@@ -190,6 +192,12 @@ struct jr_assembly407_ops {
      * through jr_assembly407_selftest_open. */
     const struct jr_chain_health *(*chain_health)(void *);
     uint32_t selftest_combo_ms;
+    /* Optional persistent rotating event-log storage callbacks and bounds. */
+    int (*eventlog_read)(void *, uint8_t *, size_t cap, size_t *length);
+    int (*eventlog_write)(void *, const uint8_t *, size_t length);
+    uint32_t (*eventlog_time_ms)(void *);
+    unsigned eventlog_max_records;
+    uint32_t eventlog_dedup_ms;
 };
 
 struct jr_assembly407 {
@@ -197,6 +205,11 @@ struct jr_assembly407 {
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
     int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
     int selftest_enabled;
+    int eventlog_enabled;
+    int eventlog_health_valid;
+    int eventlog_route, eventlog_auth_state, eventlog_authenticated;
+    int eventlog_pnd_errors, eventlog_pnd_last_code;
+    int eventlog_startup_result;
     int shutdown_backup_done;
     int button_raw_cache, volume_raw_cache;
     int combo_active, combo_suppress;
@@ -218,6 +231,7 @@ struct jr_assembly407 {
     struct jr_usbguard407 usbguard;
     struct jr_volkey407 volkeys;
     struct jr_selftest407 selftest;
+    struct jr_eventlog407 eventlog;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -231,6 +245,7 @@ struct jr_assembly407 {
     struct jr_usbguard407_ops usbguard_ops;
     struct jr_volkey407_ops volkeys_ops;
     struct jr_selftest407_ops selftest_ops;
+    struct jr_eventlog407_ops eventlog_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -302,4 +317,12 @@ int jr_assembly407_selftest_open(struct jr_assembly407 *);
 int jr_assembly407_selftest_close(struct jr_assembly407 *);
 int jr_assembly407_selftest_update(struct jr_assembly407 *);
 int jr_assembly407_selftest_running(const struct jr_assembly407 *);
+int jr_assembly407_eventlog_record(struct jr_assembly407 *, unsigned type,
+                                   int code);
+int jr_assembly407_eventlog_flush(struct jr_assembly407 *);
+int jr_assembly407_eventlog_snapshot(const struct jr_assembly407 *,
+                                     struct jr_eventlog407_record *out,
+                                     unsigned capacity);
+unsigned jr_assembly407_eventlog_count(const struct jr_assembly407 *);
+int jr_assembly407_eventlog_sync(struct jr_assembly407 *);
 #endif

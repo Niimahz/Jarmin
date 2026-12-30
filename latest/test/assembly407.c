@@ -72,6 +72,10 @@ struct fake {
     int screen_green_lines, screen_orange_fills;
     int selftest_header_seen, selftest_exit_seen, selftest_rerun_seen;
     int selftest_pass_seen, selftest_fail_seen, selftest_unknown_seen;
+    uint8_t eventlog_blob[600];
+    size_t eventlog_length;
+    int eventlog_read_fail, eventlog_write_fail;
+    int eventlog_read_calls, eventlog_write_calls;
     uint8_t backup_data[128];
     size_t backup_length;
     int backup_present;
@@ -712,6 +716,28 @@ static const struct jr_chain_health *selftest_health(void *ctx)
 {
     assert(ctx == &f);
     return &selftest_health_data;
+}
+
+static int eventlog_read(void *ctx, uint8_t *buffer, size_t cap, size_t *len)
+{
+    assert(ctx == &f && buffer && len);
+    f.eventlog_read_calls++;
+    if (f.eventlog_read_fail) return 0;
+    size_t copy = f.eventlog_length < cap ? f.eventlog_length : cap;
+    if (copy) memcpy(buffer, f.eventlog_blob, copy);
+    *len = f.eventlog_length;
+    return 1;
+}
+
+static int eventlog_write(void *ctx, const uint8_t *data, size_t length)
+{
+    assert(ctx == &f && data);
+    f.eventlog_write_calls++;
+    if (f.eventlog_write_fail) return 0;
+    if (length > sizeof f.eventlog_blob) return 0;
+    memcpy(f.eventlog_blob, data, length);
+    f.eventlog_length = length;
+    return 1;
 }
 
 static uint32_t audio_time_ms(void *ctx)
@@ -3925,6 +3951,132 @@ static void test_selftest_screen(void)
            jr_assembly407_selftest_close(NULL) == 0);
 }
 
+static void test_eventlog_integration(void)
+{
+    reset_env();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.display_time_ms = display_time_ms;
+    f.display_now = 500;
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.eventlog_enabled && a.eventlog.max_records ==
+           JR_EVENTLOG407_DEFAULT_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->display_allowed(base->ctx) == 1);
+    void *handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle != NULL);
+    assert(jr_assembly407_eventlog_count(&a) == 1);
+    struct jr_eventlog407_record rows[16];
+    int count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 1 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[0].code == 7 && rows[0].timestamp == 500 &&
+           rows[0].flags == JR_EVENTLOG407_FLAG_TIME);
+    base->state(base->ctx, 7, "carplay");
+    base->state(base->ctx, 7, "carplay");
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 2 &&
+           rows[1].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[1].code == 7 && rows[1].repeat == 2);
+    base->usb_close(base->ctx, handle);
+    assert(jr_assembly407_eventlog_count(&a) == 3);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    count = jr_eventlog407_snapshot(&a.eventlog, rows, 16);
+    assert(count == 4 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_IPHONE_DISCONNECT &&
+           rows[2].code == 7 &&
+           rows[3].type == JR_EVENTLOG407_EVENT_OEM_RETURN);
+    assert(f.eventlog_length == JR_EVENTLOG407_HEADER_SIZE +
+           JR_EVENTLOG407_DEFAULT_RECORDS * JR_EVENTLOG407_RECORD_SIZE);
+
+    /* Chain-health transitions record route/auth/PND/startup errors once. */
+    reset_env();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.chain_health = selftest_health;
+    memset(&selftest_health_data, 0, sizeof selftest_health_data);
+    selftest_health_data.startup_result = -16;
+    selftest_health_data.heap_ok = 0;
+    selftest_health_data.route = JR_FRONT_CARPLAY;
+    selftest_health_data.auth_state = JR_CHAIN_AUTH_VERIFIED;
+    selftest_health_data.authenticated = 1;
+    selftest_health_data.error_count = 1;
+    selftest_health_data.errors[0].source = "pnd";
+    selftest_health_data.errors[0].code = -3;
+    selftest_health_data.errors[0].reason = "short-drain";
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_eventlog_sync(&a) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 4);
+    int seen_startup = 0, seen_route = 0, seen_auth = 0, seen_pnd = 0;
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    for (int i = 0; i < count; i++) {
+        if (rows[i].type == JR_EVENTLOG407_EVENT_STARTUP_ERROR &&
+            rows[i].code == -16) seen_startup = 1;
+        if (rows[i].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+            rows[i].code == JR_FRONT_CARPLAY) seen_route = 1;
+        if (rows[i].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+            rows[i].code == JR_CHAIN_AUTH_VERIFIED) seen_auth = 1;
+        if (rows[i].type == JR_EVENTLOG407_EVENT_PND_ERROR &&
+            rows[i].code == -3) seen_pnd = 1;
+    }
+    assert(seen_startup && seen_route && seen_auth && seen_pnd);
+    assert(jr_assembly407_eventlog_sync(&a) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 4);
+    selftest_health_data.startup_result = 0;
+    selftest_health_data.heap_ok = 1;
+    selftest_health_data.route = JR_FRONT_STOCK;
+    selftest_health_data.auth_state = JR_CHAIN_AUTH_NONE;
+    selftest_health_data.authenticated = 0;
+    selftest_health_data.error_count = 0;
+    assert(jr_assembly407_eventlog_sync(&a) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 6);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 6 &&
+           rows[4].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[4].code == JR_FRONT_STOCK &&
+           rows[5].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[5].code == JR_CHAIN_AUTH_NONE);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 5) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 7);
+    f.eventlog_write_fail = 1;
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_STARTUP_ERROR, -99) == 0);
+    assert(a.eventlog.write_errors == 1 && a.eventlog.dirty);
+    f.eventlog_write_fail = 0;
+    assert(jr_assembly407_eventlog_flush(&a) == 1);
+    assert(!a.eventlog.dirty);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* A failed cold start is logged before shutdown. */
+    reset_env();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    start_code = -12;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == -12);
+    count = jr_eventlog407_snapshot(&a.eventlog, rows, 16);
+    assert(count == 1 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_STARTUP_ERROR &&
+           rows[0].code == -12);
+    assert(jr_assembly407_eventlog_snapshot(&a, rows, 16) == -1);
+    assert(jr_assembly407_eventlog_record(NULL,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 0) == 0);
+    assert(jr_assembly407_eventlog_sync(NULL) == -1);
+
+    reset_env();
+    ops.eventlog_read = eventlog_read;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_EVENTLOG);
+    assert(st.stage_name && !strcmp(st.stage_name, "assembly-eventlog"));
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -3955,6 +4107,7 @@ int main(void)
     test_volume_keys_persistence();
     test_identity_files();
     test_selftest_screen();
+    test_eventlog_integration();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

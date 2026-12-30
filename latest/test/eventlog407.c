@@ -1,0 +1,387 @@
+#include "../usb/eventlog407.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+struct fake {
+    uint8_t blob[600];
+    size_t length;
+    int read_fail;
+    int write_fail_remaining;
+    int write_fail;
+    unsigned read_calls, write_calls, time_calls;
+    uint32_t now;
+};
+
+static struct fake f;
+static struct jr_eventlog407 log;
+static struct jr_eventlog407_ops ops;
+
+static int fake_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
+{
+    assert(ctx == &f && buffer && length);
+    f.read_calls++;
+    if (f.read_fail) return 0;
+    size_t copy = f.length < cap ? f.length : cap;
+    if (copy) memcpy(buffer, f.blob, copy);
+    *length = f.length;
+    return 1;
+}
+
+static int fake_write(void *ctx, const uint8_t *data, size_t length)
+{
+    assert(ctx == &f && data);
+    f.write_calls++;
+    if (f.write_fail || f.write_fail_remaining > 0) {
+        if (f.write_fail_remaining > 0) f.write_fail_remaining--;
+        return 0;
+    }
+    if (length > sizeof f.blob) return 0;
+    memcpy(f.blob, data, length);
+    f.length = length;
+    return 1;
+}
+
+static uint32_t fake_time(void *ctx)
+{
+    assert(ctx == &f);
+    f.time_calls++;
+    return f.now;
+}
+
+static void reset_fake(void)
+{
+    memset(&f, 0, sizeof f);
+    memset(&log, 0, sizeof log);
+    memset(&ops, 0, sizeof ops);
+    ops.ctx = &f;
+    ops.read = fake_read;
+    ops.write = fake_write;
+    ops.time_ms = fake_time;
+}
+
+static void records(struct jr_eventlog407_record *out, int *count)
+{
+    *count = jr_eventlog407_snapshot(&log, out, JR_EVENTLOG407_MAX_RECORDS);
+    assert(*count >= 0);
+}
+
+static void test_init_validation_and_empty(void)
+{
+    reset_fake();
+    assert(jr_eventlog407_init(NULL, &ops) < 0);
+    assert(jr_eventlog407_init(&log, NULL) < 0);
+    struct jr_eventlog407_ops bad = ops;
+    bad.read = NULL;
+    assert(jr_eventlog407_init(&log, &bad) < 0);
+    bad = ops;
+    bad.write = NULL;
+    assert(jr_eventlog407_init(&log, &bad) < 0);
+    bad = ops;
+    bad.max_records = JR_EVENTLOG407_MAX_RECORDS + 1;
+    assert(jr_eventlog407_init(&log, &bad) < 0);
+
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(log.active && log.max_records == JR_EVENTLOG407_DEFAULT_RECORDS);
+    assert(log.count == 0 && log.corrupt == 0 && log.load_errors == 0);
+    assert(jr_eventlog407_count(&log) == 0);
+    struct jr_eventlog407_record rows[2];
+    assert(jr_eventlog407_snapshot(&log, rows, 2) == 0);
+    assert(jr_eventlog407_snapshot(NULL, rows, 2) == -1);
+    assert(jr_eventlog407_snapshot(&log, NULL, 2) == -1);
+    assert(jr_eventlog407_snapshot(&log, NULL, 0) == 0);
+    assert(jr_eventlog407_record(&log, 0, 1) == 0);
+    assert(jr_eventlog407_record(&log, JR_EVENTLOG407_EVENT_MAX + 1, 1)
+           == 0);
+    assert(f.write_calls == 0);
+    assert(jr_eventlog407_flush(&log) == 1);
+
+    reset_fake();
+    f.read_fail = 1;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(log.count == 0 && log.corrupt == 1 && log.load_errors == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(log.count == 1 && f.write_calls == 1);
+
+    reset_fake();
+    ops.max_records = 1;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(log.max_records == 1);
+}
+
+static void test_record_snapshot_and_time(void)
+{
+    reset_fake();
+    ops.max_records = 8;
+    f.now = 1234;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 2) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_PND_ERROR, -1) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_STARTUP_ERROR, -16) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 0) == 1);
+    assert(log.count == 6 && log.writes == 6 && !log.dirty);
+    assert(jr_eventlog407_count(&log) == 6);
+    struct jr_eventlog407_record rows[8];
+    int count = 0;
+    records(rows, &count);
+    assert(count == 6);
+    for (int i = 0; i < count; i++) {
+        assert(rows[i].sequence == (uint32_t)(i + 1));
+        assert(rows[i].timestamp == 1234);
+        assert(rows[i].flags == JR_EVENTLOG407_FLAG_TIME);
+        assert(rows[i].repeat == 1);
+    }
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[0].code == 7);
+    assert(rows[1].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[1].code == 2);
+    assert(rows[2].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[2].code == 2);
+    assert(rows[3].type == JR_EVENTLOG407_EVENT_PND_ERROR &&
+           rows[3].code == -1);
+    assert(rows[4].type == JR_EVENTLOG407_EVENT_STARTUP_ERROR &&
+           rows[4].code == -16);
+    assert(rows[5].type == JR_EVENTLOG407_EVENT_OEM_RETURN &&
+           rows[5].code == 0);
+    assert(jr_eventlog407_snapshot(&log, rows, 2) == 2);
+    assert(rows[0].sequence == 1 && rows[1].sequence == 2);
+
+    reset_fake();
+    ops.time_ms = NULL;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_DISCONNECT, 7) == 1);
+    records(rows, &count);
+    assert(count == 2);
+    assert(rows[0].sequence == 1 && rows[0].timestamp == 0 &&
+           rows[0].flags == 0);
+    assert(rows[1].sequence == 2 && rows[1].timestamp == 0 &&
+           rows[1].flags == 0);
+}
+
+static void test_rotation_and_reboot(void)
+{
+    reset_fake();
+    ops.max_records = 3;
+    f.now = 500;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    for (int i = 1; i <= 5; i++)
+        assert(jr_eventlog407_record(&log,
+            JR_EVENTLOG407_EVENT_PND_ERROR, i) == 1);
+    assert(log.count == 3 && log.rotations == 2 && log.writes == 5);
+    assert(f.length == JR_EVENTLOG407_HEADER_SIZE +
+           3 * JR_EVENTLOG407_RECORD_SIZE);
+    struct jr_eventlog407_record rows[4];
+    int count = 0;
+    records(rows, &count);
+    assert(count == 3);
+    assert(rows[0].sequence == 3 && rows[0].code == 3);
+    assert(rows[1].sequence == 4 && rows[1].code == 4);
+    assert(rows[2].sequence == 5 && rows[2].code == 5);
+
+    struct jr_eventlog407 reloaded;
+    memset(&reloaded, 0, sizeof reloaded);
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 3 && reloaded.corrupt == 0 &&
+           reloaded.load_errors == 0 && reloaded.next_sequence == 6);
+    struct jr_eventlog407_record loaded[4];
+    assert(jr_eventlog407_snapshot(&reloaded, loaded, 4) == 3);
+    for (int i = 0; i < 3; i++) {
+        assert(loaded[i].sequence == rows[i].sequence &&
+               loaded[i].code == rows[i].code &&
+               loaded[i].timestamp == 500);
+    }
+    assert(jr_eventlog407_record(&reloaded,
+        JR_EVENTLOG407_EVENT_PND_ERROR, 6) == 1);
+    assert(reloaded.rotations == 1);
+    assert(jr_eventlog407_snapshot(&reloaded, loaded, 4) == 3);
+    assert(loaded[0].sequence == 4 && loaded[2].sequence == 6 &&
+           loaded[2].code == 6);
+}
+
+static void test_corruption_and_version(void)
+{
+    /* Checksum damage. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    uint8_t saved[JR_EVENTLOG407_HEADER_SIZE +
+                   4 * JR_EVENTLOG407_RECORD_SIZE];
+    size_t saved_len = f.length;
+    memcpy(saved, f.blob, saved_len);
+    f.blob[JR_EVENTLOG407_HEADER_SIZE] ^= 0x40;
+    struct jr_eventlog407 bad;
+    assert(jr_eventlog407_init(&bad, &ops) == 0);
+    assert(bad.count == 0 && bad.corrupt == 1 && bad.load_errors == 1);
+    struct jr_eventlog407_record rows[4];
+    assert(jr_eventlog407_snapshot(&bad, rows, 4) == 0);
+    assert(jr_eventlog407_record(&bad,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 9) == 1);
+    assert(bad.count == 1);
+    assert(jr_eventlog407_snapshot(&bad, rows, 4) == 1);
+    assert(rows[0].sequence == 1 && rows[0].code == 9);
+
+    /* Wrong version is treated as empty. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 0) == 1);
+    f.blob[4] = JR_EVENTLOG407_VERSION + 1;
+    assert(jr_eventlog407_init(&bad, &ops) == 0);
+    assert(bad.count == 0 && bad.corrupt == 1);
+
+    /* Wrong magic, truncated blob and capacity mismatch are rejected. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    uint8_t saved2[JR_EVENTLOG407_HEADER_SIZE +
+                    4 * JR_EVENTLOG407_RECORD_SIZE];
+    size_t saved2_len = f.length;
+    memcpy(saved2, f.blob, saved2_len);
+    f.blob[0] = 'X';
+    assert(jr_eventlog407_init(&bad, &ops) == 0);
+    assert(bad.count == 0 && bad.corrupt == 1);
+    memcpy(f.blob, saved2, saved2_len);
+    f.length = JR_EVENTLOG407_HEADER_SIZE;
+    assert(jr_eventlog407_init(&bad, &ops) == 0);
+    assert(bad.count == 0 && bad.corrupt == 1);
+    memcpy(f.blob, saved2, saved2_len);
+    f.length = saved2_len;
+    ops.max_records = 5;
+    assert(jr_eventlog407_init(&bad, &ops) == 0);
+    assert(bad.count == 0 && bad.corrupt == 1);
+}
+
+static void test_write_errors(void)
+{
+    reset_fake();
+    ops.max_records = 3;
+    f.now = 42;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    f.write_fail = 1;
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 0);
+    assert(log.count == 1 && log.write_errors == 1 && log.dirty);
+    assert(log.writes == 0 && f.length == 0);
+    struct jr_eventlog407_record rows[4];
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 1);
+    assert(rows[0].sequence == 1 && rows[0].code == 7);
+    assert(jr_eventlog407_flush(&log) == 0);
+    assert(log.write_errors == 2 && log.dirty);
+    f.write_fail = 0;
+    assert(jr_eventlog407_flush(&log) == 1);
+    assert(log.writes == 1 && !log.dirty &&
+           f.length == JR_EVENTLOG407_HEADER_SIZE +
+                       3 * JR_EVENTLOG407_RECORD_SIZE);
+    struct jr_eventlog407 reloaded;
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 1 && reloaded.corrupt == 0);
+    assert(jr_eventlog407_snapshot(&reloaded, rows, 4) == 1);
+    assert(rows[0].code == 7 && rows[0].timestamp == 42);
+
+    /* Write failure while rotating keeps the in-memory new order and the
+     * next successful flush persists it. */
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 2) == 1);
+    f.write_fail_remaining = 1;
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_OEM_RETURN, 0) == 0);
+    assert(log.count == 3 && log.rotations == 1 && log.dirty);
+    assert(jr_eventlog407_flush(&log) == 1);
+    assert(!log.dirty);
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 3);
+    assert(jr_eventlog407_snapshot(&reloaded, rows, 4) == 3);
+    assert(rows[0].sequence == 2 && rows[2].sequence == 4);
+}
+
+static void test_dedup(void)
+{
+    reset_fake();
+    ops.max_records = 8;
+    ops.dedup_ms = 100;
+    f.now = 1000;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(f.write_calls == 1 && log.count == 1);
+    f.now = 1050;
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(log.count == 1 && log.suppressed == 1 && log.dirty);
+    assert(f.write_calls == 1);
+    struct jr_eventlog407_record rows[4];
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 1);
+    assert(rows[0].repeat == 2 && rows[0].timestamp == 1000);
+    assert(jr_eventlog407_flush(&log) == 1);
+    assert(f.write_calls == 2);
+    f.now = 1200;
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(log.count == 2 && f.write_calls == 3);
+    f.now = 1210;
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(log.count == 3);
+    f.now = 1220;
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(log.count == 3 && log.suppressed == 2);
+    f.now = 1300;
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 3) == 1);
+    assert(log.count == 4);
+
+    /* Without a clock consecutive identical events coalesce and persist on
+     * flush; distinct events still append. */
+    reset_fake();
+    ops.max_records = 4;
+    ops.time_ms = NULL;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    for (int i = 0; i < 5; i++)
+        assert(jr_eventlog407_record(&log,
+            JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    assert(log.count == 1 && log.suppressed == 4 && log.writes == 1);
+    assert(jr_eventlog407_flush(&log) == 1);
+    assert(log.writes == 2);
+    struct jr_eventlog407 reloaded;
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 1);
+    assert(jr_eventlog407_snapshot(&reloaded, rows, 4) == 1);
+    assert(rows[0].repeat == 5 && rows[0].timestamp == 0 &&
+           rows[0].flags == 0);
+    assert(jr_eventlog407_record(&reloaded,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 2) == 1);
+    assert(reloaded.count == 2);
+}
+
+int main(void)
+{
+    test_init_validation_and_empty();
+    test_record_snapshot_and_time();
+    test_rotation_and_reboot();
+    test_corruption_and_version();
+    test_write_errors();
+    test_dedup();
+    puts("PASS eventlog407: rotation, CRC/version recovery, reboot reload, "
+         "write errors, dedup and snapshots");
+    return 0;
+}
