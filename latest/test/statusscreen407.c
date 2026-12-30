@@ -20,7 +20,7 @@ struct fake {
     int overall_ok_green, overall_error_red, overall_unknown_yellow;
     int updated_time_seen, updated_none_seen;
     int boot_label_seen, backup_label_seen, eventlog_label_seen;
-    int display_label_seen, front_label_seen;
+    int display_label_seen, front_label_seen, dashboard_label_seen;
     int ok_detail_color, warn_detail_color, error_detail_color;
     int unavailable_seen, restored_seen, corrupt_log_seen, no_backup_seen;
     int export_calls, export_result;
@@ -144,6 +144,7 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "EVENT LOG")) f.eventlog_label_seen = 1;
     if (!strcmp(text, "DISPLAY/AUDIO")) f.display_label_seen = 1;
     if (!strcmp(text, "FRONT/USB")) f.front_label_seen = 1;
+    if (!strcmp(text, "USB DASHBOARD")) f.dashboard_label_seen = 1;
     if (!strcmp(text, "restored")) {
         f.restored_seen = 1;
         if (color == JR_STATUSSCREEN407_GREEN) f.ok_detail_color = 1;
@@ -268,6 +269,8 @@ static void test_render_refresh_and_overall(void)
              "ready");
     set_card(JR_STATUSSCREEN407_CARD_FRONT_USB, JR_STATUSSCREEN407_OK,
              "carplay");
+    set_card(JR_STATUSSCREEN407_CARD_USB_DASHBOARD, JR_STATUSSCREEN407_OK,
+             "route ok, ready");
     assert(jr_statusscreen407_init(&screen, &ops) == 0);
     assert(jr_statusscreen407_open(&screen) == 1);
     assert(jr_statusscreen407_running(&screen));
@@ -276,10 +279,10 @@ static void test_render_refresh_and_overall(void)
     assert(f.header_seen && f.exit_seen && f.refresh_seen);
     assert(f.boot_label_seen && f.backup_label_seen &&
            f.eventlog_label_seen && f.display_label_seen &&
-           f.front_label_seen);
+           f.front_label_seen && f.dashboard_label_seen);
     assert(f.overall_ok_seen && f.overall_ok_green);
     assert(f.updated_time_seen && f.restored_seen && f.ok_detail_color);
-    assert(f.circle_calls == 5 && f.fill_calls >= 8 &&
+    assert(f.circle_calls == JR_STATUSSCREEN407_CARDS && f.fill_calls >= 9 &&
            f.clear_calls == 1 && f.present_calls == 1);
     assert(screen.present_errors == 0);
 
@@ -294,6 +297,8 @@ static void test_render_refresh_and_overall(void)
              JR_STATUSSCREEN407_UNKNOWN, "audio off");
     set_card(JR_STATUSSCREEN407_CARD_FRONT_USB, JR_STATUSSCREEN407_OK,
              "no phone");
+    set_card(JR_STATUSSCREEN407_CARD_USB_DASHBOARD, JR_STATUSSCREEN407_OK,
+             "route ok, ready");
     int sx = screen.refresh_x + screen.refresh_w / 2;
     int sy = screen.refresh_y + screen.refresh_h / 2;
     tap(sx, sy);

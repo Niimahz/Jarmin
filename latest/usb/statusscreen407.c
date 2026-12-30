@@ -85,6 +85,7 @@ static const char *card_label(unsigned card)
     case JR_STATUSSCREEN407_CARD_EVENTLOG: return "EVENT LOG";
     case JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO: return "DISPLAY/AUDIO";
     case JR_STATUSSCREEN407_CARD_FRONT_USB: return "FRONT/USB";
+    case JR_STATUSSCREEN407_CARD_USB_DASHBOARD: return "USB DASHBOARD";
     default: return "STATUS";
     }
 }

@@ -660,6 +660,57 @@ static void status_card_records(struct jr_statusscreen407_snapshot *out,
     status_card_set(out, card, level, detail);
 }
 
+static void status_usb_dashboard_card(
+    const struct jr_assembly407 *a, struct jr_statusscreen407_snapshot *out)
+{
+    if (!a || !a->ops || !a->ops->usb_board) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_UNKNOWN,
+                        "dashboard unavailable");
+        return;
+    }
+    struct jr_r8_board_probe probe;
+    if (jr_r8_board_probe_readonly(a->ops->usb_board, 0,
+                                   a->ops->usb_generation, &probe) < 0) {
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_UNKNOWN,
+                        "dashboard unavailable");
+        return;
+    }
+    switch (probe.state) {
+    case JR_R8_BOARD_PROBE_OK:
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_OK, "route ok, ready");
+        break;
+    case JR_R8_BOARD_PROBE_NOT_READY:
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_WARN, "route ok, not ready");
+        break;
+    case JR_R8_BOARD_PROBE_ROUTE_PENDING:
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_WARN, "route pending");
+        break;
+    case JR_R8_BOARD_PROBE_ROUTE_ERROR:
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_ERROR, "route error");
+        break;
+    case JR_R8_BOARD_PROBE_STALE_GENERATION:
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_ERROR, "generation mismatch");
+        break;
+    case JR_R8_BOARD_PROBE_IO_ERROR:
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_ERROR, "r8 io error");
+        break;
+    default:
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        JR_STATUSSCREEN407_UNKNOWN,
+                        probe.reason && probe.reason[0] ? probe.reason :
+                        "dashboard unavailable");
+        break;
+    }
+}
+
 static int status_screen_collect(void *ctx,
                                  struct jr_statusscreen407_snapshot *out)
 {
@@ -818,6 +869,7 @@ static int status_screen_collect(void *ctx,
         status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
                         JR_STATUSSCREEN407_UNKNOWN, "no phone");
     }
+    status_usb_dashboard_card(a, out);
     return 1;
 }
 

@@ -93,6 +93,9 @@ struct fake {
     int ss_overall_error_seen, ss_overall_unknown_seen;
     int ss_updated_seen, ss_boot_seen, ss_backup_seen, ss_eventlog_seen;
     int ss_display_seen, ss_front_seen;
+    int ss_dashboard_seen, ss_dashboard_route_ok_seen;
+    int ss_dashboard_route_error_seen, ss_dashboard_unavailable_seen;
+    int ss_dashboard_callback_seen, ss_dashboard_generation_seen;
     int ss_records2_seen, ss_records3_seen, ss_records4_seen;
     int ss_ready_seen, ss_no_phone_seen;
     int ss_export_seen, ss_report_saved_seen, ss_export_failed_seen;
@@ -743,6 +746,15 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "EVENT LOG")) f.ss_eventlog_seen = 1;
     if (!strcmp(text, "DISPLAY/AUDIO")) f.ss_display_seen = 1;
     if (!strcmp(text, "FRONT/USB")) f.ss_front_seen = 1;
+    if (!strcmp(text, "USB DASHBOARD")) f.ss_dashboard_seen = 1;
+    if (!strcmp(text, "route ok, ready")) f.ss_dashboard_route_ok_seen = 1;
+    if (!strcmp(text, "route error")) f.ss_dashboard_route_error_seen = 1;
+    if (!strcmp(text, "dashboard unavailable"))
+        f.ss_dashboard_unavailable_seen = 1;
+    if (!strcmp(text, "r8 callback missing"))
+        f.ss_dashboard_callback_seen = 1;
+    if (!strcmp(text, "generation mismatch"))
+        f.ss_dashboard_generation_seen = 1;
     if (!strcmp(text, "2 records")) f.ss_records2_seen = 1;
     if (!strcmp(text, "3 records")) f.ss_records3_seen = 1;
     if (!strcmp(text, "4 records")) f.ss_records4_seen = 1;
@@ -6302,7 +6314,13 @@ static void test_status_screen(void)
     assert(a.display.idle_inhibited);
     assert(f.ss_header_seen && f.ss_exit_seen && f.ss_refresh_seen);
     assert(f.ss_boot_seen && f.ss_backup_seen && f.ss_eventlog_seen &&
-           f.ss_display_seen && f.ss_front_seen);
+           f.ss_display_seen && f.ss_front_seen && f.ss_dashboard_seen);
+    assert(f.ss_dashboard_unavailable_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "dashboard unavailable"));
     assert(f.ss_overall_warning_seen && f.ss_updated_seen);
     assert(f.ss_records3_seen && f.ss_ready_seen && f.ss_no_phone_seen);
     assert(a.statusscreen.overall == JR_STATUSSCREEN407_WARN);
@@ -6374,6 +6392,166 @@ static void test_status_screen(void)
            jr_assembly407_status_screen_update(NULL) == -1 &&
            jr_assembly407_status_screen_close(NULL) == 0 &&
            !jr_assembly407_status_screen_running(NULL));
+}
+
+static void test_status_screen_dashboard_card(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* Healthy slot 0 dashboard probe and REFRESH transitions to route error
+     * and back without changing USB ownership or OEM state. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.statusscreen_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    f.usb_route_calls = 0;
+    f.usb_cfg_writes = 0;
+    f.usb_pulls = 0;
+    f.usb_drains = 0;
+    f.usb_restores = 0;
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(jr_assembly407_status_screen_running(&a) &&
+           a.display.idle_inhibited);
+    assert(f.ss_dashboard_seen && f.ss_dashboard_route_ok_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_OK);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "route ok, ready"));
+    assert(f.usb_route_calls == 1 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    assert(!f.usb_board_dev.owned && f.usb_board_dev.generation == 0);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    int rx = a.statusscreen.refresh_x + a.statusscreen.refresh_w / 2;
+    int ry = a.statusscreen.refresh_y + a.statusscreen.refresh_h / 2;
+
+    f.usb_route_fail = 1;
+    status_screen_tap(rx, ry);
+    assert(a.statusscreen.refreshes == 2);
+    assert(f.ss_dashboard_route_error_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_ERROR);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "route error"));
+    assert(a.statusscreen.overall == JR_STATUSSCREEN407_ERROR);
+    assert(f.usb_route_calls == 2 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    assert(!f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    f.usb_route_fail = 0;
+    status_screen_tap(rx, ry);
+    assert(a.statusscreen.refreshes == 3);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_OK);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "route ok, ready"));
+    assert(f.usb_route_calls == 3 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    assert(!f.usb_board_dev.owned);
+    assert(jr_assembly407_status_screen_close(&a) == 1);
+    assert(!a.display.idle_inhibited);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!jr_assembly407_status_screen_running(&a) &&
+           !a.display.idle_inhibited && !jr_assembly407_booted(&a));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing board: clear unavailable message and yellow level. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_dashboard_unavailable_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "dashboard unavailable"));
+    rx = a.statusscreen.refresh_x + a.statusscreen.refresh_w / 2;
+    ry = a.statusscreen.refresh_y + a.statusscreen.refresh_h / 2;
+    status_screen_tap(rx, ry);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "dashboard unavailable"));
+    assert(jr_assembly407_status_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing R8 callback: explicit callback-missing message, read-only. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.status_screen_timeout_ms = 5000;
+    f.usb_hw.port0_route = NULL;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_dashboard_callback_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "r8 callback missing"));
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 && f.usb_drains == 0 &&
+           f.usb_restores == 0 && !f.usb_board_dev.owned);
+    assert(jr_assembly407_status_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Generation mismatch: clear red message, no USB role changes. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    f.usb_board_dev.owned = 1;
+    f.usb_board_dev.slot = 0;
+    f.usb_board_dev.generation = 12;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    f.usb_route_calls = 0;
+    f.usb_cfg_writes = 0;
+    f.usb_pulls = 0;
+    f.usb_drains = 0;
+    f.usb_restores = 0;
+    stage = jr_oem407_stage(&a.oem);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_dashboard_generation_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_USB_DASHBOARD] ==
+           JR_STATUSSCREEN407_ERROR);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
+        "generation mismatch"));
+    assert(f.usb_route_calls == 0 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    assert(f.usb_board_dev.owned && f.usb_board_dev.slot == 0 &&
+           f.usb_board_dev.generation == 12);
+    assert(jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
 static void test_status_report_export(void)
@@ -7508,6 +7686,7 @@ int main(void)
     test_eventlog_screen_clear();
     test_eventlog_screen_shortcut();
     test_status_screen();
+    test_status_screen_dashboard_card();
     test_status_report_export();
     test_usbdiag_screen();
     test_eventlog_integration();
