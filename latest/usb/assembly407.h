@@ -83,7 +83,9 @@ struct jr_assembly407_ops {
     /* Optional video frame stall watchdog using display_time_ms. */
     uint32_t video_stall_ms;
     unsigned video_recovery_limit;
-    /* PCM output and microphone platform callbacks. */
+    /* PCM output and microphone platform callbacks. When media_override is
+     * set it replaces the raw media callbacks below (used by a hardware
+     * backend such as audio_backend407). */
     int (*pcm_open)(void *, int, int, int);
     int (*pcm_write)(void *, const uint8_t *, size_t, uint32_t);
     void (*pcm_close)(void *);
@@ -96,6 +98,7 @@ struct jr_assembly407_ops {
     int pcm_big_endian;
     uint8_t *pcm_scratch;
     size_t pcm_scratch_size;
+    const struct jr_media407_ops *media_override;
     /* Optional PCM output stall watchdog using audio_time_ms. */
     uint32_t (*audio_time_ms)(void *);
     uint32_t audio_stall_ms;
@@ -121,6 +124,9 @@ struct jr_assembly407_ops {
     int (*rear_camera_get)(void *, int *);
     int (*rear_camera_set)(void *, int);
     int (*audio_route_oem)(void *);
+    /* When set, replaces the raw factory BT/rear-camera/audio-route
+     * callbacks above (used by audio_backend407). */
+    const struct jr_oem407_ops *oem_override;
     /* Optional timed retry of the OEM audio route after a failed handoff. */
     uint32_t (*oem_time_ms)(void *);
     uint32_t oem_retry_ms;

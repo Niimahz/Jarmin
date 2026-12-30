@@ -927,6 +927,17 @@ static int prepare_display(struct jr_assembly407 *a,
 static int prepare_media(struct jr_assembly407 *a,
                          const struct jr_assembly407_ops *ops)
 {
+    struct jr_media407_ops *o = &a->media_ops;
+    if (ops->media_override) {
+        const struct jr_media407_ops *src = ops->media_override;
+        if (!src->sink_open || !src->sink_write || !src->sink_close ||
+            !src->mic_open || !src->mic_read || !src->mic_close ||
+            !src->output_control || !src->initial_gain ||
+            src->initial_gain > 1000 || !src->pcm_scratch ||
+            !src->pcm_scratch_size) return 0;
+        *o = *src;
+        return jr_media407_init(&a->media, o) == 0;
+    }
     if (!ops->pcm_open || !ops->pcm_write || !ops->pcm_close ||
         !ops->mic_open || !ops->mic_read || !ops->mic_close ||
         !ops->pcm_control || !ops->pcm_initial_gain ||
@@ -936,7 +947,6 @@ static int prepare_media(struct jr_assembly407 *a,
         if (ops->mic_rate < 8000 || ops->mic_rate > 192000 ||
             ops->mic_channels < 1 || ops->mic_channels > 8) return 0;
     }
-    struct jr_media407_ops *o = &a->media_ops;
     o->ctx = a;
     o->sink_open = platform_pcm_open;
     o->sink_write = platform_pcm_write;
@@ -960,9 +970,17 @@ static int prepare_media(struct jr_assembly407 *a,
 static int prepare_oem(struct jr_assembly407 *a,
                        const struct jr_assembly407_ops *ops)
 {
+    struct jr_oem407_ops *o = &a->oem_ops;
+    if (ops->oem_override) {
+        const struct jr_oem407_ops *src = ops->oem_override;
+        if (!src->bluetooth_get || !src->bluetooth_set ||
+            !src->rear_camera_get || !src->rear_camera_set ||
+            !src->display_restore) return 0;
+        *o = *src;
+        return jr_oem407_init(&a->oem, o) == 0;
+    }
     if (!ops->bluetooth_get || !ops->bluetooth_set ||
         !ops->rear_camera_get || !ops->rear_camera_set) return 0;
-    struct jr_oem407_ops *o = &a->oem_ops;
     o->ctx = a;
     o->bluetooth_get = platform_bluetooth_get;
     o->bluetooth_set = platform_bluetooth_set;
