@@ -56,13 +56,16 @@ struct jr_assembly407_ops {
     void (*audio_frame)(void *, const uint8_t *, size_t, uint32_t);
     void (*audio_reset)(void *);
     void (*state)(void *, unsigned, const char *);
-    /* Display, H.264 and touch platform callbacks. */
+    /* Display, H.264 and touch platform callbacks. When display_override is
+     * set, it replaces the raw display callbacks below (used by a hardware
+     * backend such as display_backend407). */
     int (*display_allowed)(void *);
     void (*display_restore)(void *);
     int (*decode)(void *, const uint8_t *, size_t, unsigned, unsigned,
                   const uint8_t **, unsigned *, unsigned *);
     int (*present_rgb565)(void *, const uint8_t *, unsigned, unsigned);
     int (*touch_read)(void *, uint16_t *, uint16_t *, int *);
+    const struct jr_display407_ops *display_override;
     uint16_t touch_x_min, touch_x_max;
     uint16_t touch_y_min, touch_y_max;
     int swap_xy, invert_x, invert_y;

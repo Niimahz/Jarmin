@@ -877,12 +877,22 @@ static void bridge_stop_pcm(void *ctx)
 static int prepare_display(struct jr_assembly407 *a,
                            const struct jr_assembly407_ops *ops)
 {
+    struct jr_display407_ops *o = &a->display_ops;
+    if (ops->display_override) {
+        const struct jr_display407_ops *src = ops->display_override;
+        if (!src->display_allowed || !src->display_restore || !src->decode ||
+            !src->present_rgb565 || !src->touch_read || !src->au_scratch ||
+            !src->au_scratch_size ||
+            src->touch_x_max <= src->touch_x_min ||
+            src->touch_y_max <= src->touch_y_min) return 0;
+        *o = *src;
+        return jr_display407_init(&a->display, o) == 0;
+    }
     if (!ops->display_allowed || !ops->display_restore || !ops->decode ||
         !ops->present_rgb565 || !ops->touch_read || !ops->au_scratch ||
         !ops->au_scratch_size ||
         ops->touch_x_max <= ops->touch_x_min ||
         ops->touch_y_max <= ops->touch_y_min) return 0;
-    struct jr_display407_ops *o = &a->display_ops;
     o->ctx = a;
     o->display_allowed = platform_display_allowed;
     o->display_restore = platform_display_restore;

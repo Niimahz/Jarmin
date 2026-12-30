@@ -65,6 +65,8 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb test/apple_auth407.c usb/apple_auth407.c
 "$build/apple_auth407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/display407.c usb/display407.c -o "$build/display407"
 "$build/display407"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/display_backend407.c usb/display_backend407.c usb/display407.c -o "$build/display_backend407"
+"$build/display_backend407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/media407.c usb/media407.c -o "$build/media407"
 "$build/media407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/oem407.c usb/oem407.c -o "$build/oem407"
