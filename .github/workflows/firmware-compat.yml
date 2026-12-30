@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [ops, win]
+        group: [rng, sched, mem, taskapi]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,6 +60,6 @@ jobs:
           JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
           JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
         run: python3 -B test/private_inputs.py
-      - name: Inspect provider group
+      - name: Inspect 4.07 firmware provider evidence
         working-directory: latest
-        run: python3 -B test/inspect_provider.py integrated-provider.LAB.o ${{ matrix.group }}
+        run: python3 -B test/inspect_firmware.py stock.iso ${{ matrix.group }}
