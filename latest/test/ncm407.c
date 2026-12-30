@@ -868,14 +868,15 @@ int main(void)
     assert(rhb->udp_bind(rhb->ctx, 9100, &bound) == NULL);
     rhb->tcp_close(rhb->ctx, listener);
 
-    /* Faulted stream and safe rebind with no stale socket data. */
+    /* Faulted stream recovers and safe rebind has no stale socket data. */
     link.on_idle = NULL;
-    link.fault = 1;
-    assert(jr_ncm407_poll(&ncm, 0) == -1);
-    link.fault = 0;
     assert(jr_net407_ncm_prepare(&net, &p, "ncm1", &info) == 1);
     assert(strcmp(info.ifname, "ncm1") == 0);
     assert(jr_ncm407_active(&ncm) && ncm.aborted == 0);
+    link.fault = 1;
+    assert(jr_ncm407_poll(&ncm, 0) == -1);
+    link.fault = 0;
+    assert(jr_ncm407_poll(&ncm, 0) == 0);
     udp = rhb->udp_bind(rhb->ctx, 9000, &bound);
     assert(udp);
     clear_sent(&link);

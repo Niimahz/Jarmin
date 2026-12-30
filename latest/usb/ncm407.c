@@ -227,7 +227,8 @@ static void neighbor_learn(struct jr_ncm407 *d, const uint8_t ip[16],
             }
         }
         if (!n) {
-            n = &d->neighbors[d->neighbor_next % JR_NCM407_NEIGHBORS];
+            n = &d->neighbors[d->neighbor_next &
+                               (JR_NCM407_NEIGHBORS - 1u)];
             d->neighbor_next++;
         }
         n->valid = 1;
@@ -494,7 +495,7 @@ static int send_tcp_packet(struct jr_ncm407 *d, const uint8_t dst_ip[16],
     put_be16(p + 2, remote_port);
     put_be32(p + 4, seq);
     put_be32(p + 8, ack);
-    p[12] = (uint8_t)((header / 4u) << 4);
+    p[12] = (uint8_t)((header >> 2) << 4);
     p[13] = flags;
     put_be16(p + 14, window);
     put_be16(p + 16, 0);
