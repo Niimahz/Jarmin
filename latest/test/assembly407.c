@@ -7225,7 +7225,7 @@ static void test_usbdiag_screen(void)
     f.display_now = 1000;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(a.usbdiagscreen_enabled && a.selftest_enabled &&
-           a.status_screen_enabled);
+           a.statusscreen_enabled);
     assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
                                              0, 0, 0) == 1);
     const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
