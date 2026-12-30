@@ -23,7 +23,7 @@ static int enable_device(struct jr_r8 *r)
 }
 int jr_r8_begin_local(struct jr_r8 *r,unsigned slot,uint32_t generation)
 {
-    if (!r || r->owned || slot!=1 || !generation) return -1;
+    if (!r || r->owned || slot > 1 || !generation) return -1;
     const struct jr_r8_board *b=r->ops;
     if (!b || !b->acquire || !b->alive || !b->read || !b->write || (!b->arm && !r->arm_ep0) ||
         (r->arm_ep0 && !r->descriptors) ||

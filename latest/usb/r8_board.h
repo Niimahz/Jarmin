@@ -14,7 +14,10 @@ enum {
     JR_R8_BOARD_REG_CFG = 0x00,
     JR_R8_BOARD_REG_STATUS = 0x40,
     JR_R8_BOARD_CFG_CLOCK = 0x400,
-    JR_R8_BOARD_CFG_HOST = 0x40
+    JR_R8_BOARD_CFG_HOST = 0x40,
+    JR_R8_BOARD_CFG_PULLDOWN = 0x20,
+    JR_R8_BOARD_CFG_PULLUP = 0x10,
+    JR_R8_BOARD_CFG_ENABLE = 0x01
 };
 
 typedef int (*jr_r8_ep0_handler)(const struct jr_descriptor_set *,
@@ -28,6 +31,12 @@ struct jr_r8_board_hw {
     int (*write16)(void *, unsigned, uint16_t);
     /* 1 confirmed PORT0 route for generation, 0 pending/detached, -1 error. */
     int (*port0_route)(void *, uint32_t);
+    /* Optional slot-aware route check; preferred when the controller can sit
+     * on either physical port (bit 0 dashboard, bit 1 front/faceplate). */
+    int (*port0_route_slot)(void *, unsigned slot, uint32_t generation);
+    /* Bits 0/1 select supported provider socket slots; zero keeps the legacy
+     * faceplate-only (slot 1) behaviour. */
+    unsigned slot_mask;
     /* 1 success, 0 failure. */
     int (*ep0_install)(void *, const struct jr_descriptor_set *,
                        jr_r8_ep0_handler);

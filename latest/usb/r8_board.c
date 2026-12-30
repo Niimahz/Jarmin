@@ -6,18 +6,33 @@ static void clear_bytes(void *p, size_t n)
     for (size_t i = 0; i < n; i++) b[i] = 0;
 }
 
+static unsigned supported_slots(const struct jr_r8_board_device *d)
+{
+    return d->hw->slot_mask ? d->hw->slot_mask : 2u;
+}
+
+static int route_check(struct jr_r8_board_device *d, unsigned slot,
+                       uint32_t generation)
+{
+    if (d->hw->port0_route_slot)
+        return d->hw->port0_route_slot(d->hw->ctx, slot, generation);
+    if (!d->hw->port0_route) return -1;
+    return d->hw->port0_route(d->hw->ctx, generation);
+}
+
 static int acquire(void *ctx, unsigned slot, uint32_t generation)
 {
     struct jr_r8_board_device *d = ctx;
     if (!d || !d->hw || !d->hw->read16 || !d->hw->write16 ||
-        !d->hw->port0_route || d->owned || slot != 1 || !generation)
+        (!d->hw->port0_route && !d->hw->port0_route_slot) || d->owned ||
+        slot > 1 || !(supported_slots(d) & (1u << slot)) || !generation)
         return -1;
     uint16_t cfg = 0;
     if (d->hw->read16(d->hw->ctx, JR_R8_BOARD_REG_CFG, &cfg) != 0)
         return -1;
     if ((cfg & (JR_R8_BOARD_CFG_CLOCK | JR_R8_BOARD_CFG_HOST)) !=
         (JR_R8_BOARD_CFG_CLOCK | JR_R8_BOARD_CFG_HOST)) return -1;
-    if (d->hw->port0_route(d->hw->ctx, generation) != 1) return -1;
+    if (route_check(d, slot, generation) != 1) return -1;
     d->slot = slot;
     d->generation = generation;
     d->descriptors = NULL;
@@ -32,9 +47,9 @@ static int acquire(void *ctx, unsigned slot, uint32_t generation)
 static int alive(void *ctx, unsigned slot, uint32_t generation)
 {
     struct jr_r8_board_device *d = ctx;
-    if (!d || !d->hw || !d->hw->port0_route || !d->owned ||
+    if (!d || !d->hw || !d->owned ||
         slot != d->slot || generation != d->generation) return 0;
-    int route = d->hw->port0_route(d->hw->ctx, generation);
+    int route = route_check(d, slot, generation);
     if (route < 0) return -1;
     return route == 1 ? 1 : 0;
 }
@@ -120,7 +135,9 @@ int jr_r8_board_init(struct jr_r8_board_device *d,
                      const struct jr_r8_board_hw *hw,
                      const struct rhb_bridge_v1 *bridge_value)
 {
-    if (!d || !hw || !hw->read16 || !hw->write16 || !hw->port0_route ||
+    if (!d || !hw || !hw->read16 || !hw->write16 ||
+        (!hw->port0_route && !hw->port0_route_slot) ||
+        (hw->slot_mask & ~3u) ||
         !hw->ep0_install || !hw->pull_up || !hw->drain ||
         !hw->host_restore || !bridge_value) return -1;
     clear_bytes(d, sizeof *d);
