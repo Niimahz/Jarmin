@@ -1605,7 +1605,7 @@ static int platform_backupscreen_touch_read(void *ctx, uint16_t *x,
     return 1;
 }
 
-static int platform_selftest_time_ms(void *ctx)
+static uint32_t platform_selftest_time_ms(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops) return 0;
