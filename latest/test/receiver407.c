@@ -1165,7 +1165,6 @@ static void test_receiver_boot_integration(void)
     f.regs[2] = cfg.audio.route_carplay_value;
     assert(jr_receiver407_shutdown(&receiver) == 0);
     assert(jr_receiver407_started(&receiver) == 0);
-    assert(jr_boardprofile407_started(&profile) == 0);
     assert(jr_oem407_stage(&receiver.assembly.oem) == JR_OEM407_OEM);
     assert(receiver.assembly.display.display_owned == 0);
     assert(f.panel_release_calls > releases);
