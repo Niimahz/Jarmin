@@ -27,6 +27,9 @@ struct fake {
     int lasterr_dash_unavail_seen, lasterr_front_unavail_seen;
     int lasterr_unavail_seen;
     int green_circles, red_circles, yellow_circles;
+    int export_calls, export_result;
+    int export_label_seen, report_saved_seen, export_failed_seen;
+    int unconfigured_seen;
 };
 
 static struct fake f;
@@ -75,6 +78,10 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "USB Port Diagnostics")) f.header_seen = 1;
     if (!strcmp(text, "OEM KEY: EXIT")) f.exit_seen = 1;
     if (!strcmp(text, "REFRESH")) f.refresh_seen = 1;
+    if (!strcmp(text, "EXPORT REPORT")) f.export_label_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
+    if (!strcmp(text, "EXPORT FAILED")) f.export_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.unconfigured_seen = 1;
     if (!strcmp(text, "LAST CHECK: T=1000ms") ||
         !strcmp(text, "LAST CHECK: T=2000ms")) f.check_time_seen = 1;
     if (!strcmp(text, "LAST CHECK: --")) f.check_none_seen = 1;
@@ -149,6 +156,13 @@ static int collect_cb(void *ctx, struct jr_usbdiag407_snapshot *out)
     return 1;
 }
 
+static int export_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.export_calls++;
+    return f.export_result;
+}
+
 static void set_healthy_port(unsigned slot)
 {
     struct jr_usbdiag407_port *p = &f.src[slot];
@@ -187,8 +201,10 @@ static void reset_fake(void)
     ops.touch_read = touch_read_cb;
     ops.time_ms = time_cb;
     ops.collect = collect_cb;
+    ops.export_report = export_cb;
     ops.timeout_ms = 5000;
     f.now = 1000;
+    f.export_result = 1;
     set_healthy_port(0);
     set_healthy_port(1);
 }
@@ -233,6 +249,7 @@ static void test_init_validation(void)
     assert(jr_usbdiag407_update(NULL) == -1);
     assert(jr_usbdiag407_refresh(NULL) == 0);
     assert(!jr_usbdiag407_running(NULL));
+    assert(jr_usbdiag407_feedback(NULL) == JR_USBDIAG407_FEEDBACK_READY);
 
     reset_fake();
     ops.timeout_ms = 0;
@@ -385,12 +402,78 @@ static void test_timeout_and_touch_error(void)
     assert(jr_usbdiag407_close(&screen) == 0);
 }
 
+static void test_export_report_feedback(void)
+{
+    reset_fake();
+    assert(jr_usbdiag407_init(&screen, &ops) == 0);
+    assert(jr_usbdiag407_open(&screen) == 1);
+    assert(f.export_label_seen && f.refresh_seen && f.exit_seen);
+    assert(jr_usbdiag407_feedback(&screen) ==
+           JR_USBDIAG407_FEEDBACK_READY);
+    int ex = screen.export_x + screen.export_w / 2;
+    int ey = screen.export_y + screen.export_h / 2;
+    int rx = screen.refresh_x + screen.refresh_w / 2;
+    int ry = screen.refresh_y + screen.refresh_h / 2;
+    unsigned collects = f.collect_calls;
+    unsigned refreshes = screen.refreshes;
+    tap(ex, ey);
+    assert(f.export_calls == 1 && screen.export_attempts == 1 &&
+           screen.export_ok == 1 && screen.export_errors == 0);
+    assert(jr_usbdiag407_feedback(&screen) ==
+           JR_USBDIAG407_FEEDBACK_EXPORT_OK);
+    assert(f.report_saved_seen && screen.renders >= 2);
+    assert(f.collect_calls == collects && screen.refreshes == refreshes);
+    assert(jr_usbdiag407_running(&screen));
+
+    f.export_result = 0;
+    tap(ex, ey);
+    assert(f.export_calls == 2 && screen.export_attempts == 2 &&
+           screen.export_errors == 1 && screen.export_ok == 1);
+    assert(jr_usbdiag407_feedback(&screen) ==
+           JR_USBDIAG407_FEEDBACK_EXPORT_FAILED);
+    assert(f.export_failed_seen);
+    assert(f.collect_calls == collects && screen.refreshes == refreshes);
+    tap(rx, ry);
+    assert(f.collect_calls == collects + 1 &&
+           screen.refreshes == refreshes + 1);
+    assert(jr_usbdiag407_running(&screen));
+
+    f.export_result = -1;
+    tap(ex, ey);
+    assert(f.export_calls == 3 && screen.export_attempts == 3 &&
+           screen.export_unavailable == 1);
+    assert(jr_usbdiag407_feedback(&screen) ==
+           JR_USBDIAG407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.unconfigured_seen);
+    assert(jr_usbdiag407_close(&screen) == 1);
+    assert(jr_usbdiag407_open(&screen) == 1);
+    assert(jr_usbdiag407_feedback(&screen) ==
+           JR_USBDIAG407_FEEDBACK_READY);
+    assert(jr_usbdiag407_close(&screen) == 1);
+
+    reset_fake();
+    ops.export_report = NULL;
+    assert(jr_usbdiag407_init(&screen, &ops) == 0);
+    assert(jr_usbdiag407_open(&screen) == 1);
+    ex = screen.export_x + screen.export_w / 2;
+    ey = screen.export_y + screen.export_h / 2;
+    tap(ex, ey);
+    assert(f.export_calls == 0 && screen.export_attempts == 1 &&
+           screen.export_unavailable == 1 && screen.export_errors == 0);
+    assert(jr_usbdiag407_feedback(&screen) ==
+           JR_USBDIAG407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.unconfigured_seen);
+    assert(jr_usbdiag407_running(&screen));
+    assert(jr_usbdiag407_close(&screen) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
     test_render_refresh_and_ports();
     test_timeout_and_touch_error();
+    test_export_report_feedback();
     puts("PASS usbdiagscreen407: USB port cards, read-only rows, colours, "
-         "refresh, unavailable messages and timeout");
+         "refresh, export feedback, unavailable messages and timeout");
     return 0;
 }

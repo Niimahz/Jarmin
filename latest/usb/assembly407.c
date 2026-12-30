@@ -155,6 +155,16 @@ static void selftest_report_event(struct jr_assembly407 *a, int result)
                       result);
 }
 
+static void usbdiag_report_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_USBDIAGREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBDIAG_REPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBDIAG_REPORT_ERROR,
+                      result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -1046,6 +1056,38 @@ static int usbdiag_collect(void *ctx, struct jr_usbdiag407_snapshot *out)
     for (unsigned slot = 0; slot < JR_USBDIAGSCREEN407_PORTS; slot++)
         usbdiag_fill_port(a, &out->ports[slot], slot);
     return 1;
+}
+
+static void usbdiag_report_fill(const struct jr_assembly407 *a,
+                                struct jr_usbdiagreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    out->checked_ms = a->usbdiagscreen.last_refresh_ms;
+    out->have_time = a->usbdiagscreen.have_time;
+    for (unsigned slot = 0; slot < JR_USBDIAGSCREEN407_PORTS; slot++)
+        out->ports[slot] = a->usbdiagscreen.ports[slot];
+}
+
+static int usbdiag_screen_export(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->usbdiagscreen_enabled) return -1;
+    if (!a->usbdiagreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        usbdiag_report_event(a, JR_USBDIAGREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_USBDIAGREPORT407_PATH_MAX];
+    if (!jr_usbdiagreport407_path(a->ops->backup_path, path, sizeof path)) {
+        usbdiag_report_event(a, JR_USBDIAGREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_usbdiagreport407_data data;
+    usbdiag_report_fill(a, &data);
+    int result = jr_usbdiagreport407_export(&a->usbdiagreport, &data, path);
+    usbdiag_report_event(a, result);
+    if (result == JR_USBDIAGREPORT407_OK) return 1;
+    return result == JR_USBDIAGREPORT407_ERR_INPUT ? -1 : 0;
 }
 
 static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
@@ -3137,6 +3179,7 @@ static int prepare_usbdiagscreen(struct jr_assembly407 *a,
     o->time_ms = screen_clock_configured(ops) ?
         platform_selftest_time_ms : NULL;
     o->collect = usbdiag_collect;
+    o->export_report = usbdiag_screen_export;
     o->timeout_ms = ops->usbdiag_screen_timeout_ms;
     if (jr_usbdiag407_init(&a->usbdiagscreen, o) != 0) return 0;
     a->usbdiagscreen_enabled = 1;
@@ -3268,6 +3311,20 @@ static int prepare_selftestreport(struct jr_assembly407 *a,
     o->close_write = platform_backup_close_write;
     if (jr_selftestreport407_init(&a->selftestreport, o) == 0)
         a->selftestreport_enabled = 1;
+    return 1;
+}
+
+static int prepare_usbdiagreport(struct jr_assembly407 *a,
+                                 const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_usbdiagreport407_ops *o = &a->usbdiagreport_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_usbdiagreport407_init(&a->usbdiagreport, o) == 0)
+        a->usbdiagreport_enabled = 1;
     return 1;
 }
 
@@ -3520,6 +3577,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_selftestreport(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
                     "assembly-selftest-report");
+    if (!prepare_usbdiagreport(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-usbdiag-report");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))

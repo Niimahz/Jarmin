@@ -28,6 +28,7 @@
 #include "statusscreen407.h"
 #include "statusreport407.h"
 #include "usbdiagscreen407.h"
+#include "usbdiagreport407.h"
 #include "target407.h"
 
 struct jr_chain_health;
@@ -321,6 +322,7 @@ struct jr_assembly407 {
     int usbdiagscreen_enabled;
     int statusreport_enabled;
     int selftestreport_enabled;
+    int usbdiagreport_enabled;
     int selftest_last_valid;
     struct jr_assembly407_selftest_snapshot selftest_last;
     int dashboard_monitor_enabled;
@@ -368,6 +370,7 @@ struct jr_assembly407 {
     struct jr_usbdiag407 usbdiagscreen;
     struct jr_statusreport407 statusreport;
     struct jr_selftestreport407 selftestreport;
+    struct jr_usbdiagreport407 usbdiagreport;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
     struct jr_backupscreen407 backupscreen;
@@ -391,6 +394,7 @@ struct jr_assembly407 {
     struct jr_usbdiag407_ops usbdiagscreen_ops;
     struct jr_statusreport407_ops statusreport_ops;
     struct jr_selftestreport407_ops selftestreport_ops;
+    struct jr_usbdiagreport407_ops usbdiagreport_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
     struct jr_backupscreen407_ops backupscreen_ops;

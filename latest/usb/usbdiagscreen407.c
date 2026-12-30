@@ -116,6 +116,28 @@ static uint32_t level_color(int level)
     return JR_USBDIAGSCREEN407_YELLOW;
 }
 
+static const char *feedback_text(int feedback)
+{
+    switch (feedback) {
+    case JR_USBDIAG407_FEEDBACK_EXPORT_OK: return "REPORT SAVED";
+    case JR_USBDIAG407_FEEDBACK_EXPORT_FAILED: return "EXPORT FAILED";
+    case JR_USBDIAG407_FEEDBACK_EXPORT_UNAVAILABLE:
+        return "USB NOT CONFIGURED";
+    default: return "";
+    }
+}
+
+static uint32_t feedback_color(int feedback)
+{
+    if (feedback == JR_USBDIAG407_FEEDBACK_EXPORT_OK)
+        return JR_USBDIAGSCREEN407_GREEN;
+    if (feedback == JR_USBDIAG407_FEEDBACK_EXPORT_FAILED)
+        return JR_USBDIAGSCREEN407_RED;
+    if (feedback == JR_USBDIAG407_FEEDBACK_EXPORT_UNAVAILABLE)
+        return JR_USBDIAGSCREEN407_YELLOW;
+    return JR_USBDIAGSCREEN407_GRAY;
+}
+
 static uint32_t guard_color(const struct jr_usbdiag407_port *p)
 {
     if (!p || !p->guard_enabled) return JR_USBDIAGSCREEN407_YELLOW;
@@ -176,8 +198,15 @@ static void render(struct jr_usbdiag407 *s)
     if (footer_h < 12) footer_h = 12;
     if (footer_h > 32) footer_h = 32;
     int footer_y = height - margin - footer_h;
-    int cards_y = summary_y + summary_h + 4;
-    int cards_h = footer_y - cards_y - 3;
+    int actions_h = height / 18;
+    if (actions_h < 16) actions_h = 16;
+    if (actions_h > 24) actions_h = 24;
+    int actions_y = footer_y - actions_h - 2;
+    if (actions_y < summary_y + summary_h)
+        actions_y = summary_y + summary_h;
+    int message_h = 10;
+    int cards_y = summary_y + summary_h + message_h + 4;
+    int cards_h = actions_y - cards_y - 3;
     if (cards_h < 72) cards_h = 72;
     int gap = margin;
     if (gap < 4) gap = 4;
@@ -208,6 +237,10 @@ static void render(struct jr_usbdiag407 *s)
     draw_centered(s, check_text, check_y,
                   s->have_time ? JR_USBDIAGSCREEN407_WHITE :
                                  JR_USBDIAGSCREEN407_GRAY, 1);
+    if (s->feedback != JR_USBDIAG407_FEEDBACK_READY)
+        draw_centered(s, feedback_text(s->feedback),
+                      summary_y + summary_h + 2,
+                      feedback_color(s->feedback), 1);
 
     for (unsigned slot = 0; slot < JR_USBDIAGSCREEN407_PORTS; slot++) {
         const struct jr_usbdiag407_port *p = &s->ports[slot];
@@ -341,24 +374,53 @@ static void render(struct jr_usbdiag407 *s)
     if (hint_y < footer_y + 1) hint_y = footer_y + 1;
     o->draw_text(o->ctx, margin + 4, hint_y, "OEM KEY: EXIT",
                  JR_USBDIAGSCREEN407_WHITE, 1);
-    const char *label = "REFRESH";
-    int label_w = text_length(label) * 6;
-    int button_w = label_w + 32;
-    int max_button_w = (width - margin * 2) / 2;
-    if (button_w > max_button_w) button_w = max_button_w;
-    if (button_w < label_w + 8) button_w = label_w + 8;
-    int button_x = width - margin - button_w;
-    if (button_x < margin + 4) button_x = margin + 4;
-    s->refresh_x = button_x;
-    s->refresh_y = footer_y;
+    int button_gap = margin;
+    if (button_gap < 4) button_gap = 4;
+    int total_w = width - margin * 2;
+    int button_w = (total_w - button_gap) / 2;
+    if (button_w < 20) button_w = 20;
+    int export_x = margin;
+    int refresh_x = margin + button_w + button_gap;
+    if (refresh_x + button_w > width - margin) {
+        button_w = width - margin - refresh_x;
+        if (button_w < 20) button_w = 20;
+    }
+    s->export_x = export_x;
+    s->export_y = actions_y;
+    s->export_w = button_w;
+    s->export_h = actions_h;
+    s->refresh_x = refresh_x;
+    s->refresh_y = actions_y;
     s->refresh_w = button_w;
-    s->refresh_h = footer_h;
-    o->fill_rect(o->ctx, button_x, footer_y, button_w, footer_h,
+    s->refresh_h = actions_h;
+    o->fill_rect(o->ctx, s->export_x, s->export_y, s->export_w, s->export_h,
                  JR_USBDIAGSCREEN407_BUTTON);
-    int label_x = button_x + (button_w - label_w) / 2;
-    if (label_x < 0) label_x = 0;
-    o->draw_text(o->ctx, label_x, hint_y, label,
-                 JR_USBDIAGSCREEN407_WHITE, 1);
+    o->fill_rect(o->ctx, s->refresh_x, s->refresh_y, s->refresh_w,
+                 s->refresh_h, JR_USBDIAGSCREEN407_BUTTON);
+    int button_scale = actions_h >= 20 && width >= 420 ? 2 : 1;
+    const char *export_label = "EXPORT REPORT";
+    int export_label_w = text_length(export_label) * 6 * button_scale;
+    if (export_label_w > s->export_w - 4) {
+        button_scale = 1;
+        export_label_w = text_length(export_label) * 6;
+    }
+    int label_y = actions_y + (actions_h - 8 * button_scale) / 2;
+    if (label_y < actions_y + 1) label_y = actions_y + 1;
+    int export_text_x = s->export_x + (s->export_w - export_label_w) / 2;
+    if (export_text_x < 0) export_text_x = 0;
+    o->draw_text(o->ctx, export_text_x, label_y, export_label,
+                 JR_USBDIAGSCREEN407_WHITE, button_scale);
+    const char *refresh_label = "REFRESH";
+    int refresh_scale = button_scale;
+    int refresh_label_w = text_length(refresh_label) * 6 * refresh_scale;
+    if (refresh_label_w > s->refresh_w - 4) {
+        refresh_scale = 1;
+        refresh_label_w = text_length(refresh_label) * 6;
+    }
+    int refresh_text_x = s->refresh_x + (s->refresh_w - refresh_label_w) / 2;
+    if (refresh_text_x < 0) refresh_text_x = 0;
+    o->draw_text(o->ctx, refresh_text_x, label_y, refresh_label,
+                 JR_USBDIAGSCREEN407_WHITE, refresh_scale);
     if (o->present(o->ctx) != 1) s->present_errors++;
     s->renders++;
 }
@@ -386,6 +448,12 @@ int jr_usbdiag407_init(struct jr_usbdiag407 *s,
 int jr_usbdiag407_running(const struct jr_usbdiag407 *s)
 {
     return s && s->active && s->open ? 1 : 0;
+}
+
+int jr_usbdiag407_feedback(const struct jr_usbdiag407 *s)
+{
+    return s && s->active ? s->feedback :
+        JR_USBDIAG407_FEEDBACK_READY;
 }
 
 int jr_usbdiag407_refresh(struct jr_usbdiag407 *s)
@@ -417,6 +485,7 @@ int jr_usbdiag407_open(struct jr_usbdiag407 *s)
     if (!s || !s->active || !s->ops) return 0;
     s->open = 1;
     s->touch_down = 0;
+    s->feedback = JR_USBDIAG407_FEEDBACK_READY;
     s->have_time = s->ops->time_ms != NULL;
     s->opened_ms = s->have_time ? s->ops->time_ms(s->ops->ctx) : 0;
     (void)jr_usbdiag407_refresh(s);
@@ -463,8 +532,27 @@ int jr_usbdiag407_update(struct jr_usbdiag407 *s)
         s->touch_down = 1;
         if ((int)x >= s->refresh_x && (int)y >= s->refresh_y &&
             (int)x < s->refresh_x + s->refresh_w &&
-            (int)y < s->refresh_y + s->refresh_h)
+            (int)y < s->refresh_y + s->refresh_h) {
             (void)jr_usbdiag407_refresh(s);
+        } else if ((int)x >= s->export_x && (int)y >= s->export_y &&
+                   (int)x < s->export_x + s->export_w &&
+                   (int)y < s->export_y + s->export_h) {
+            s->export_attempts++;
+            int result = s->ops->export_report ?
+                s->ops->export_report(s->ops->ctx) : -1;
+            if (result == 1) {
+                s->export_ok++;
+                s->feedback = JR_USBDIAG407_FEEDBACK_EXPORT_OK;
+            } else if (result < 0) {
+                s->export_unavailable++;
+                s->feedback =
+                    JR_USBDIAG407_FEEDBACK_EXPORT_UNAVAILABLE;
+            } else {
+                s->export_errors++;
+                s->feedback = JR_USBDIAG407_FEEDBACK_EXPORT_FAILED;
+            }
+            render(s);
+        }
     }
     return 1;
 }

@@ -8,8 +8,9 @@
  * header "USB Port Diagnostics", a top summary card showing the last check
  * time, two large port cards "DASHBOARD (SLOT 0)" and "FRONT (SLOT 1)" each
  * with a coloured status icon and rows for PORT0 route, generation, CFG
- * readiness, USB guard state, guard counters and last error, a bottom touch
- * "REFRESH" button and the OEM exit hint. It only displays read-only R8 probe
+ * readiness, USB guard state, guard counters and last error, a report export
+ * feedback line, bottom touch "EXPORT REPORT" and "REFRESH" buttons and the
+ * OEM exit hint. It only displays read-only R8 probe
  * results and guard state (never changing the USB role or OEM state) and
  * closes through the assembly API/OEM key or timeout when a platform clock is
  * available. Without a configured board/callback it shows explicit unavailable
@@ -41,6 +42,13 @@ enum jr_usbdiag407_route {
     JR_USBDIAG407_ROUTE_OK = 1,
     JR_USBDIAG407_ROUTE_PENDING = 2,
     JR_USBDIAG407_ROUTE_ERROR = 3
+};
+
+enum jr_usbdiag407_feedback {
+    JR_USBDIAG407_FEEDBACK_READY = 0,
+    JR_USBDIAG407_FEEDBACK_EXPORT_OK = 1,
+    JR_USBDIAG407_FEEDBACK_EXPORT_FAILED = 2,
+    JR_USBDIAG407_FEEDBACK_EXPORT_UNAVAILABLE = 3
 };
 
 struct jr_usbdiag407_port {
@@ -83,6 +91,9 @@ struct jr_usbdiag407_ops {
     /* Fill both port diagnostics snapshots; returns 1 on success, 0
      * unavailable. */
     int (*collect)(void *, struct jr_usbdiag407_snapshot *out);
+    /* Optional diagnostics report export: 1 on success, 0 on USB file error,
+     * -1 when the USB path or file callbacks are unavailable. */
+    int (*export_report)(void *);
     uint32_t timeout_ms;
 };
 
@@ -92,10 +103,13 @@ struct jr_usbdiag407 {
     unsigned width, height;
     uint32_t opened_ms, last_refresh_ms, timeout_ms;
     int have_time;
+    int feedback;
     struct jr_usbdiag407_port ports[JR_USBDIAGSCREEN407_PORTS];
     int refresh_x, refresh_y, refresh_w, refresh_h;
+    int export_x, export_y, export_w, export_h;
     unsigned refreshes, renders, present_errors;
     unsigned touch_events, touch_errors, collect_errors, timeouts;
+    unsigned export_attempts, export_ok, export_errors, export_unavailable;
 };
 
 int jr_usbdiag407_init(struct jr_usbdiag407 *,
@@ -105,8 +119,9 @@ int jr_usbdiag407_close(struct jr_usbdiag407 *);
 /* Re-read both port snapshots and redraw when open. Returns 1 when
  * collected, 0 when unavailable. */
 int jr_usbdiag407_refresh(struct jr_usbdiag407 *);
-/* Touch REFRESH polling and timeout. Returns 1 while open, 0 when closed or
- * timed out, -1 on invalid input or touch-read error. */
+/* Touch REFRESH/EXPORT REPORT polling and timeout. Returns 1 while open, 0
+ * when closed or timed out, -1 on invalid input or touch-read error. */
 int jr_usbdiag407_update(struct jr_usbdiag407 *);
 int jr_usbdiag407_running(const struct jr_usbdiag407 *);
+int jr_usbdiag407_feedback(const struct jr_usbdiag407 *);
 #endif
