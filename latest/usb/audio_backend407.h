@@ -18,7 +18,7 @@ struct jr_audio_backend407_config {
     uint32_t (*time_ms)(void *);
     /* Board PCM/microphone hooks. PCM bytes are wire-order after media407. */
     int (*pcm_start)(void *, int rate, int channels, int big_endian);
-    int (*pcm_write)(void *, const uint8_t *bytes, size_t bytes);
+    int (*pcm_write)(void *, const uint8_t *bytes, size_t length);
     void (*pcm_stop)(void *);
     int (*mic_start)(void *, int rate, int channels, int big_endian);
     int (*mic_read)(void *, uint8_t *bytes, size_t cap_frames,

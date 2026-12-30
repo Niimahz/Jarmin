@@ -347,7 +347,7 @@ static void test_pcm_open_write_pop(void)
     int writes = s->output_writes;
     assert(jr_media407_audio_stall_update(&e.media) == 1);
     assert(e.hw.reset_calls == 1 && e.hw.reset_seen_muted == 1);
-    assert(s->resets == 1 && s->output_writes > writes);
+    assert(s->resets == 1 && s->output_writes > (uint32_t)writes);
     assert((e.hw.regs[1] & 1u) == 0);
 
     jr_media407_stop_pcm(&e.media);
