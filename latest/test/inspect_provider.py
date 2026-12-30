@@ -17,6 +17,16 @@ GROUPS = {
     'bind1': ('j407_bind_mutex', 'j407_bind_try', 'j407_bind_unlock'),
     'bind2': ('j407_register_profile', 'j407_ready', 'j407_scope_install',
               'j407_scope_current', 'j407_install'),
+    'bind3': ('j407_bind_mutex', 'j407_bind_try', 'j407_bind_unlock',
+              'j407_bind_clock', 'j407_bind_wait_ticks',
+              'j407_bind_sem_signal'),
+    'profile': ('j407_register_profile',),
+    'api1': ('rhb_thread_create', 'rhb_thread_join', 'rhb_mutex_create',
+             'rhb_mutex_destroy', 'rhb_mutex_lock', 'rhb_mutex_trylock',
+             'rhb_mutex_unlock'),
+    'api2': ('rhb_cv_create', 'rhb_cv_destroy', 'rhb_cv_wait',
+             'rhb_cv_notify', 'rhb_monotonic_ms', 'rhb_sleep_ms',
+             'rhb_platform_sleep_millis', 'rhb_libc_threading_ready'),
     'scope': ('j407_scope_install', 'j407_scope_current', 'j407_scope_start',
               'j407_scope_join', 'j407_scope_install_existing'),
     'platform': ('j407_platform_attach', 'rhb_install_platform',
@@ -29,6 +39,13 @@ GROUPS = {
     'rng': ('j407_rng_bind', 'j407_rng_entropy', 'j407_calibrate_ticks'),
     'task': ('jarmin_task_start', 'jarmin_task_start_checked',
              'jarmin_task_join', 'run'),
+}
+
+REFS = {
+    'platform': ('.bss.backend', None),
+    'runtime': ('.bss', (0xe014, 0xe048)),
+    'arena': ('.bss', (0x30, 0x3c)),
+    'io': ('.bss', (0, 0x30)),
 }
 
 PREFIXES = ('jarmin_task', 'j407_rng', 'j407_platform', 'j407_bind',
@@ -64,14 +81,57 @@ def load_relocations(elf):
     return by_section
 
 
+def print_refs(elf, name):
+    label, bounds = REFS[name]
+    symtab = elf.get_section_by_name('.symtab')
+    functions = {}
+    for sym in symtab.iter_symbols():
+        if not sym.name or not isinstance(sym['st_shndx'], int):
+            continue
+        functions.setdefault(sym['st_shndx'], []).append(
+            (sym['st_value'] & ~1, sym['st_size'], sym.name))
+    for section in elf.iter_sections():
+        if not isinstance(section, RelocationSection):
+            continue
+        target_index = section['sh_info']
+        target = elf.get_section(target_index)
+        if target is None:
+            continue
+        target_data = target.data()
+        for rel in section.iter_relocations():
+            sym = symtab.get_symbol(rel['r_info_sym']) if rel['r_info_sym'] else None
+            if sym is None:
+                continue
+            label_name = sym.name or elf.get_section(sym['st_shndx']).name
+            if label_name != label:
+                continue
+            addend = rel['r_addend'] if rel.is_RELA() else 0
+            if not rel.is_RELA() and rel['r_offset'] + 4 <= len(target_data):
+                addend = struct.unpack_from('<I', target_data,
+                                            rel['r_offset'])[0]
+            if bounds is not None and not (bounds[0] <= addend < bounds[1]):
+                continue
+            owner = '?'
+            for start, size, func in functions.get(target_index, ()):
+                if start <= rel['r_offset'] < start + max(size, 4):
+                    owner = func
+                    break
+            print('REF group=%s owner=%s offset=0x%x target=%s add=0x%x' % (
+                name, owner, rel['r_offset'], label_name, addend))
+
+
 def main(argv):
-    if len(argv) != 3 or argv[2] not in GROUPS:
-        print('usage: inspect_provider.py <object> <group: %s>' %
+    if len(argv) != 3 or (argv[2] not in GROUPS and argv[2] != 'refs'):
+        print('usage: inspect_provider.py <object> <group: %s,refs>' %
               ','.join(GROUPS), file=sys.stderr)
         return 2
     group = argv[2]
     with open(argv[1], 'rb') as handle:
         elf = ELFFile(handle)
+        if group == 'refs':
+            for name in REFS:
+                print_refs(elf, name)
+            return 0
         symtab = elf.get_section_by_name('.symtab')
         relocs = load_relocations(elf)
         selected = {}
