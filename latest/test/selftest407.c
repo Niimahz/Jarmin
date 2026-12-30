@@ -16,7 +16,7 @@ struct fake {
     int errors0_seen, errors2_seen;
     int boot_seen, usb_seen, auth_seen, pnd_seen;
     int display_seen, audio_seen, network_seen, errors_seen, backup_seen;
-    int time5000_seen, time20000_seen, reason_ok_seen;
+    int dash_seen, time5000_seen, time20000_seen, reason_ok_seen;
     int green_circles, red_circles, yellow_circles;
     uint32_t clear_color;
     int touch_available, touch_pressed, touch_error;
@@ -77,6 +77,7 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "ERRORS: 2")) f.errors2_seen = 1;
     if (!strcmp(text, "BOOT/STARTUP")) f.boot_seen = 1;
     if (!strcmp(text, "USB FRONT")) f.usb_seen = 1;
+    if (!strcmp(text, "USB DASHBOARD")) f.dash_seen = 1;
     if (!strcmp(text, "APPLE AUTH")) f.auth_seen = 1;
     if (!strcmp(text, "PND SESSION")) f.pnd_seen = 1;
     if (!strcmp(text, "DISPLAY/TOUCH")) f.display_seen = 1;
@@ -201,7 +202,8 @@ static void test_open_pass_render(void)
            f.present_calls == 1);
     assert(f.clear_color == JR_SELFTEST407_BG);
     assert(f.header_seen && f.exit_seen && f.rerun_seen && f.pass_seen);
-    assert(f.errors0_seen && f.boot_seen && f.usb_seen && f.auth_seen &&
+    assert(f.errors0_seen && f.boot_seen && f.usb_seen && f.dash_seen &&
+           f.auth_seen &&
            f.pnd_seen && f.display_seen && f.audio_seen && f.network_seen &&
            f.backup_seen && f.errors_seen);
     assert(f.time5000_seen && f.reason_ok_seen);

@@ -66,6 +66,7 @@ static const char *row_label(unsigned row)
     switch (row) {
     case JR_SELFTEST407_ROW_BOOT: return "BOOT/STARTUP";
     case JR_SELFTEST407_ROW_USB: return "USB FRONT";
+    case JR_SELFTEST407_ROW_USB_DASHBOARD: return "USB DASHBOARD";
     case JR_SELFTEST407_ROW_AUTH: return "APPLE AUTH";
     case JR_SELFTEST407_ROW_PND: return "PND SESSION";
     case JR_SELFTEST407_ROW_DISPLAY: return "DISPLAY/TOUCH";

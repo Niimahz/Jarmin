@@ -6,7 +6,7 @@
 
 struct fake {
     uint16_t cfg, status;
-    int read_fail, write_fail;
+    int read_fail, write_fail, write_calls;
     int route_ok, route_fail;
     uint32_t route_generation;
     int pulled;
@@ -44,6 +44,7 @@ static int read16(void *ctx, unsigned offset, uint16_t *value)
 static int write16(void *ctx, unsigned offset, uint16_t value)
 {
     struct fake *f = ctx;
+    f->write_calls++;
     if (f->write_fail) return -1;
     if (offset == JR_R8_BOARD_REG_CFG) {
         if ((f->cfg ^ value) & JR_R8_BOARD_CFG_HOST)
@@ -302,6 +303,92 @@ int main(void)
     assert(jr_r8_roles.restore(&r, 1, 7) == 0);
     assert(!r.owned && !dev2.owned && g.cfg == 0x461 && !g.pulled);
     assert(g.drain_calls == 1 && g.restore_calls == 1);
+
+    /* Read-only dashboard probe: route/ready/error states, no writes or
+     * ownership changes. */
+    struct jr_r8_board_probe probe;
+    assert(jr_r8_board_probe_readonly(NULL, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_UNAVAILABLE &&
+           !strcmp(probe.reason, "dashboard unavailable"));
+    assert(jr_r8_board_probe_readonly(&dev, 0, 7, NULL) < 0);
+
+    struct jr_r8_board_hw hw3 = hw;
+    hw3.slot_mask = 3;
+    struct jr_r8_board_device probe_dev;
+    assert(jr_r8_board_init(&probe_dev, &hw3, &bridge) == 0);
+    f.write_fail = 0;
+    f.route_ok = 1;
+    f.route_fail = 0;
+    f.route_generation = 7;
+    f.cfg = 0x461;
+    unsigned writes = f.write_calls;
+    unsigned pull_before = f.pull_up_calls;
+    unsigned drain_before = f.drain_calls;
+    unsigned restore_before = f.restore_calls;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_OK && probe.route == 1 &&
+           probe.connected == 1 && probe.ready == 1 && probe.owned == 0 &&
+           probe.have_cfg == 1 && probe.cfg == 0x461 &&
+           !strcmp(probe.reason, "slot0 route ok"));
+    assert(!probe_dev.owned && f.cfg == 0x461 &&
+           f.pull_up_calls == pull_before && f.drain_calls == drain_before &&
+           f.restore_calls == restore_before && f.write_calls == writes);
+
+    f.route_fail = 1;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_ROUTE_ERROR &&
+           probe.route == -1 && !probe.connected && !probe.ready &&
+           !strcmp(probe.reason, "route error"));
+    f.route_fail = 0;
+    f.route_ok = 0;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_ROUTE_PENDING &&
+           probe.route == 0 && !probe.connected &&
+           !strcmp(probe.reason, "route pending"));
+    f.route_ok = 1;
+    f.cfg = 0x061;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_NOT_READY &&
+           probe.connected && !probe.ready &&
+           !strcmp(probe.reason, "port not ready"));
+    f.cfg = 0x461;
+    f.read_fail = 1;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_IO_ERROR &&
+           !strcmp(probe.reason, "r8 io error"));
+    f.read_fail = 0;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 0, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_UNAVAILABLE &&
+           !strcmp(probe.reason, "no generation"));
+    struct jr_r8_board_hw no_route = hw3;
+    no_route.port0_route = NULL;
+    probe_dev.hw = &no_route;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_UNAVAILABLE &&
+           !strcmp(probe.reason, "r8 callback missing"));
+    probe_dev.hw = &hw3;
+    hw3.slot_mask = 2;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_UNAVAILABLE &&
+           !strcmp(probe.reason, "slot unavailable"));
+    hw3.slot_mask = 3;
+    f.route_generation = 7;
+    assert(probe_dev.board.acquire(&probe_dev, 0, 7) == 0);
+    unsigned pull_owned = f.pull_up_calls;
+    unsigned drain_owned = f.drain_calls;
+    unsigned restore_owned = f.restore_calls;
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_OK && probe.owned == 1);
+    assert(jr_r8_board_probe_readonly(&probe_dev, 0, 8, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_STALE_GENERATION &&
+           probe.owned == 1 && !strcmp(probe.reason, "generation mismatch"));
+    assert(probe_dev.owned && probe_dev.slot == 0 &&
+           probe_dev.generation == 7 && f.pull_up_calls == pull_owned &&
+           f.drain_calls == drain_owned && f.restore_calls == restore_owned);
+    assert(jr_r8_board_probe_readonly(&probe_dev, 1, 7, &probe) == 0);
+    assert(probe.state == JR_R8_BOARD_PROBE_ROUTE_PENDING &&
+           !strcmp(probe.reason, "route on other slot"));
+    assert(probe_dev.board.finish(&probe_dev) == 0);
 
     puts("PASS r8_board: PORT0 acquire/alive, ordered 16-bit access, "
          "EP0/pull-up arm, drain/host restore and bridge lookup");

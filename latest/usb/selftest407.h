@@ -5,12 +5,12 @@
 
 /* Production on-LCD hardware/chain self-test screen. A full-screen dark panel
  * with header "Hardware Self-Test", summary card (overall result and error
- * count), nine status rows (boot, USB front, Apple auth, PND session,
- * display/touch, audio/mic, network, settings backup, last errors) with
- * pass/fail/unknown icon, short reason and last-checked timestamp, plus a
- * bottom hint for the OEM exit key and a touch "RE-RUN" button. The collector
- * callback supplies the status snapshot; screen, touch and time callbacks are
- * platform supplied. */
+ * count), ten status rows (boot, USB front, USB dashboard, Apple auth, PND
+ * session, display/touch, audio/mic, network, settings backup, last errors)
+ * with pass/fail/unknown icon, short reason and last-checked timestamp, plus
+ * a bottom hint for the OEM exit key and a touch "RE-RUN" button. The
+ * collector callback supplies the status snapshot; screen, touch and time
+ * callbacks are platform supplied. */
 enum {
     JR_SELFTEST407_BG = 0x0841,
     JR_SELFTEST407_CARD = 0x18E3,
@@ -20,7 +20,7 @@ enum {
     JR_SELFTEST407_RED = 0xF800,
     JR_SELFTEST407_YELLOW = 0xFFE0,
     JR_SELFTEST407_GRAY = 0x8410,
-    JR_SELFTEST407_ROWS = 9,
+    JR_SELFTEST407_ROWS = 10,
     JR_SELFTEST407_REASON_MAX = 48
 };
 
@@ -33,6 +33,7 @@ enum jr_selftest407_status {
 enum jr_selftest407_row_id {
     JR_SELFTEST407_ROW_BOOT = 0,
     JR_SELFTEST407_ROW_USB,
+    JR_SELFTEST407_ROW_USB_DASHBOARD,
     JR_SELFTEST407_ROW_AUTH,
     JR_SELFTEST407_ROW_PND,
     JR_SELFTEST407_ROW_DISPLAY,

@@ -56,6 +56,37 @@ struct jr_r8_board_device {
     int owned, armed, ep0_installed, pulled_up;
 };
 
+/* Read-only PORT0 route/readiness probe. It only reads the CFG register and
+ * calls the route check callback; it never acquires, writes, arms, pulls up,
+ * drains, restores or changes the current USB role or ownership. */
+enum jr_r8_board_probe_state {
+    JR_R8_BOARD_PROBE_OK = 0,
+    JR_R8_BOARD_PROBE_UNAVAILABLE,
+    JR_R8_BOARD_PROBE_ROUTE_PENDING,
+    JR_R8_BOARD_PROBE_ROUTE_ERROR,
+    JR_R8_BOARD_PROBE_NOT_READY,
+    JR_R8_BOARD_PROBE_STALE_GENERATION,
+    JR_R8_BOARD_PROBE_IO_ERROR
+};
+
+struct jr_r8_board_probe {
+    int state;
+    int route;       /* 1 confirmed, 0 pending, -1 error, -2 unread */
+    int connected;   /* 1 when the PORT0 route is confirmed */
+    int ready;       /* 1 when route and CFG clock/host readiness hold */
+    int owned;       /* current board ownership, left unchanged */
+    unsigned slot;
+    uint32_t generation;
+    uint16_t cfg;
+    int have_cfg;
+    const char *reason;
+};
+
+/* Fill out with the read-only result for slot/generation. Returns 0 after
+ * producing a result (even when state is not OK), negative on invalid input. */
+int jr_r8_board_probe_readonly(const struct jr_r8_board_device *,
+                               unsigned slot, uint32_t generation,
+                               struct jr_r8_board_probe *);
 /* Fill the board ops, validate the provider and pin the bridge returned by
  * lookup. Returns 0 on success, negative on invalid inputs. */
 int jr_r8_board_init(struct jr_r8_board_device *,

@@ -11,7 +11,7 @@ static unsigned supported_slots(const struct jr_r8_board_device *d)
     return d->hw->slot_mask ? d->hw->slot_mask : 2u;
 }
 
-static int route_check(struct jr_r8_board_device *d, unsigned slot,
+static int route_check(const struct jr_r8_board_device *d, unsigned slot,
                        uint32_t generation)
 {
     if (d->hw->port0_route_slot)
@@ -129,6 +129,76 @@ static const struct rhb_bridge_v1 *bridge(void *ctx)
 {
     struct jr_r8_board_device *d = ctx;
     return d ? d->bridge : NULL;
+}
+
+int jr_r8_board_probe_readonly(const struct jr_r8_board_device *d,
+                               unsigned slot, uint32_t generation,
+                               struct jr_r8_board_probe *out)
+{
+    if (!out) return -1;
+    clear_bytes(out, sizeof *out);
+    out->state = JR_R8_BOARD_PROBE_UNAVAILABLE;
+    out->route = -2;
+    out->slot = slot;
+    out->generation = generation;
+    out->reason = "dashboard unavailable";
+    if (!d || !d->hw) return 0;
+    out->owned = d->owned ? 1 : 0;
+    const struct jr_r8_board_hw *hw = d->hw;
+    if (!hw->read16 ||
+        (!hw->port0_route_slot && !hw->port0_route)) {
+        out->reason = "r8 callback missing";
+        return 0;
+    }
+    if (slot > 1 || !(supported_slots(d) & (1u << slot))) {
+        out->reason = "slot unavailable";
+        return 0;
+    }
+    if (!generation) {
+        out->reason = "no generation";
+        return 0;
+    }
+    if (d->owned && d->generation && d->generation != generation) {
+        out->state = JR_R8_BOARD_PROBE_STALE_GENERATION;
+        out->reason = "generation mismatch";
+        return 0;
+    }
+    if (d->owned && d->slot != slot) {
+        out->state = JR_R8_BOARD_PROBE_ROUTE_PENDING;
+        out->reason = "route on other slot";
+        return 0;
+    }
+    uint16_t cfg = 0;
+    if (hw->read16(hw->ctx, JR_R8_BOARD_REG_CFG, &cfg) != 0) {
+        out->state = JR_R8_BOARD_PROBE_IO_ERROR;
+        out->reason = "r8 io error";
+        return 0;
+    }
+    out->cfg = cfg;
+    out->have_cfg = 1;
+    int route = route_check(d, slot, generation);
+    out->route = route;
+    if (route < 0) {
+        out->state = JR_R8_BOARD_PROBE_ROUTE_ERROR;
+        out->reason = "route error";
+        return 0;
+    }
+    if (route == 0) {
+        out->state = JR_R8_BOARD_PROBE_ROUTE_PENDING;
+        out->reason = "route pending";
+        return 0;
+    }
+    out->connected = 1;
+    if ((cfg & (JR_R8_BOARD_CFG_CLOCK | JR_R8_BOARD_CFG_HOST)) !=
+        (JR_R8_BOARD_CFG_CLOCK | JR_R8_BOARD_CFG_HOST)) {
+        out->state = JR_R8_BOARD_PROBE_NOT_READY;
+        out->reason = "port not ready";
+        return 0;
+    }
+    out->state = JR_R8_BOARD_PROBE_OK;
+    out->ready = 1;
+    out->reason = slot == 0 ? "slot0 route ok" : "slot route ok";
+    return 0;
 }
 
 int jr_r8_board_init(struct jr_r8_board_device *d,

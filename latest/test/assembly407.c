@@ -157,6 +157,8 @@ struct fake {
     int usb_ready_result, usb_ready_calls;
     uint16_t usb_cfg, usb_status;
     int usb_pulled, usb_pulls, usb_drains, usb_restores;
+    int usb_route_calls, usb_route_fail, usb_route_pending;
+    int usb_cfg_writes;
     struct rhb_bridge_v1 usb_bridge;
     struct jr_r8_board_hw usb_hw;
     struct jr_r8_board_device usb_board_dev;
@@ -1053,6 +1055,7 @@ static int usb_hw_read16(void *ctx, unsigned offset, uint16_t *value)
 static int usb_hw_write16(void *ctx, unsigned offset, uint16_t value)
 {
     assert(ctx == &f);
+    f.usb_cfg_writes++;
     if (offset == JR_R8_BOARD_REG_CFG) {
         f.usb_cfg = value;
         return 0;
@@ -1067,7 +1070,25 @@ static int usb_hw_write16(void *ctx, unsigned offset, uint16_t value)
 static int usb_hw_route(void *ctx, uint32_t generation)
 {
     assert(ctx == &f);
+    f.usb_route_calls++;
+    if (f.usb_route_fail) return -1;
+    if (f.usb_route_pending) return 0;
     return generation == 11 ? 1 : 0;
+}
+
+static void setup_usb_board_ops(uint32_t generation)
+{
+    f.usb_hw.slot_mask = 3;
+    ops.usb_time_ms = usb_time_ms;
+    ops.usb_count = usb_count;
+    ops.usb_ready = usb_ready;
+    ops.usb_board = &f.usb_board_dev;
+    ops.usb_slot = 0;
+    ops.usb_generation = generation;
+    ops.usb_stall_ms = 100;
+    ops.usb_retry_ms = 50;
+    ops.usb_error_limit = 2;
+    ops.usb_max_resets = 2;
 }
 
 static int usb_hw_ep0(void *ctx, const struct jr_descriptor_set *set,
@@ -4667,6 +4688,7 @@ static void test_selftest_screen(void)
     ops.volume_step = 100;
     ops.volume_min_gain = 100;
     ops.volume_max_gain = 900;
+    setup_usb_board_ops(11);
     f.display_now = 1000;
     struct jr_boot407_status st;
     memset(&st, 0, sizeof st);
@@ -4690,6 +4712,10 @@ static void test_selftest_screen(void)
                   "50.00.07/4.07"));
     assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB] ==
            JR_SELFTEST407_PASS);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_PASS);
+    assert(!strcmp(a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+                   "slot0 route ok"));
     assert(a.selftest.row_status[JR_SELFTEST407_ROW_AUTH] ==
            JR_SELFTEST407_PASS);
     assert(a.selftest.row_status[JR_SELFTEST407_ROW_PND] ==
@@ -6545,6 +6571,122 @@ static void test_idle_watchdog(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_selftest_dashboard_probe(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* No R8 board configured: explicit unavailable message. */
+    reset_env();
+    setup_backup_screen_ops();
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(
+        a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+        "dashboard unavailable"));
+    assert(jr_assembly407_selftest_close(&a) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Healthy slot 0 route and readiness: read-only pass, no USB role or
+     * OEM restore side effects. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    f.usb_route_calls = 0;
+    f.usb_cfg_writes = 0;
+    unsigned pulls = (unsigned)f.usb_pulls;
+    unsigned drains = (unsigned)f.usb_drains;
+    unsigned restores = (unsigned)f.usb_restores;
+    int rear = f.rear;
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_PASS);
+    assert(!strcmp(
+        a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+        "slot0 route ok"));
+    assert(f.usb_route_calls == 1);
+    assert(f.usb_cfg_writes == 0 && (unsigned)f.usb_pulls == pulls &&
+           (unsigned)f.usb_drains == drains &&
+           (unsigned)f.usb_restores == restores);
+    assert(!f.usb_board_dev.owned && f.usb_board_dev.generation == 0);
+    assert(jr_assembly407_selftest_close(&a) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(f.rear == rear && jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* PORT0 route error is reported as a failure without changing role. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.display_now = 1000;
+    f.usb_route_fail = 1;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_FAIL);
+    assert(!strcmp(
+        a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+        "route error"));
+    assert(a.selftest.overall_status == JR_SELFTEST407_FAIL);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 && f.usb_drains == 0 &&
+           f.usb_restores == 0 && !f.usb_board_dev.owned);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Route not yet confirmed is reported as pending/unknown. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.display_now = 1000;
+    f.usb_route_pending = 1;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(
+        a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+        "route pending"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing R8 route/read callback gives an explicit unavailable reason. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(!strcmp(
+        a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+        "r8 callback missing"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* An active attachment with a different generation is a mismatch. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.display_now = 1000;
+    f.usb_board_dev.owned = 1;
+    f.usb_board_dev.slot = 0;
+    f.usb_board_dev.generation = 12;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    f.usb_route_calls = 0;
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_FAIL);
+    assert(!strcmp(
+        a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+        "generation mismatch"));
+    assert(f.usb_route_calls == 0 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 int main(void)
 {
     test_target_gate();
@@ -6579,6 +6721,7 @@ int main(void)
     test_volume_keys_persistence();
     test_identity_files();
     test_selftest_screen();
+    test_selftest_dashboard_probe();
     test_selftest_backup_status();
     test_backup_screen();
     test_factory_reset();

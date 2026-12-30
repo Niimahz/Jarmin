@@ -2287,6 +2287,36 @@ static unsigned assembly_error_count(const struct jr_assembly407 *a,
     return count;
 }
 
+static void selftest_set_dashboard_row(struct jr_assembly407 *a,
+                                       struct jr_selftest407_snapshot *out)
+{
+    const struct jr_r8_board_device *board =
+        (a && a->ops) ? a->ops->usb_board : NULL;
+    uint32_t generation = (a && a->ops) ? a->ops->usb_generation : 0;
+    struct jr_r8_board_probe probe;
+    if (jr_r8_board_probe_readonly(board, 0, generation, &probe) != 0) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_USB_DASHBOARD,
+                         JR_SELFTEST407_UNKNOWN, "dashboard unavailable");
+        return;
+    }
+    int status = JR_SELFTEST407_UNKNOWN;
+    switch (probe.state) {
+    case JR_R8_BOARD_PROBE_OK:
+        status = JR_SELFTEST407_PASS;
+        break;
+    case JR_R8_BOARD_PROBE_ROUTE_ERROR:
+    case JR_R8_BOARD_PROBE_STALE_GENERATION:
+    case JR_R8_BOARD_PROBE_IO_ERROR:
+        status = JR_SELFTEST407_FAIL;
+        break;
+    default:
+        status = JR_SELFTEST407_UNKNOWN;
+        break;
+    }
+    selftest_set_row(out, JR_SELFTEST407_ROW_USB_DASHBOARD, status,
+                     probe.reason ? probe.reason : "dashboard unavailable");
+}
+
 static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
 {
     struct jr_assembly407 *a = ctx;
@@ -2397,6 +2427,7 @@ static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
         selftest_set_row(out, JR_SELFTEST407_ROW_USB,
                          JR_SELFTEST407_UNKNOWN, "no phone");
     }
+    selftest_set_dashboard_row(a, out);
 
     if (health) {
         if (health->auth_state == JR_CHAIN_AUTH_VERIFIED &&
