@@ -243,6 +243,7 @@ struct jr_assembly407 {
     int backup_last_attempted, backup_last_result;
     int backup_last_have_time;
     uint32_t backup_last_ms;
+    char selftest_backup_reason[JR_SELFTEST407_REASON_MAX];
     int boot_restore_state, boot_restore_result;
     int selftest_enabled;
     int eventlog_enabled;

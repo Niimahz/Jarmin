@@ -15,7 +15,7 @@ struct fake {
     int pass_seen, fail_seen, unknown_seen;
     int errors0_seen, errors2_seen;
     int boot_seen, usb_seen, auth_seen, pnd_seen;
-    int display_seen, audio_seen, network_seen, errors_seen;
+    int display_seen, audio_seen, network_seen, errors_seen, backup_seen;
     int time5000_seen, time20000_seen, reason_ok_seen;
     int green_circles, red_circles, yellow_circles;
     uint32_t clear_color;
@@ -82,6 +82,7 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "DISPLAY/TOUCH")) f.display_seen = 1;
     if (!strcmp(text, "AUDIO/MIC")) f.audio_seen = 1;
     if (!strcmp(text, "NETWORK")) f.network_seen = 1;
+    if (!strcmp(text, "SETTINGS BACKUP")) f.backup_seen = 1;
     if (!strcmp(text, "LAST ERRORS")) f.errors_seen = 1;
     if (!strcmp(text, "T=5000ms")) f.time5000_seen = 1;
     if (!strcmp(text, "T=20000ms")) f.time20000_seen = 1;
@@ -202,7 +203,7 @@ static void test_open_pass_render(void)
     assert(f.header_seen && f.exit_seen && f.rerun_seen && f.pass_seen);
     assert(f.errors0_seen && f.boot_seen && f.usb_seen && f.auth_seen &&
            f.pnd_seen && f.display_seen && f.audio_seen && f.network_seen &&
-           f.errors_seen);
+           f.backup_seen && f.errors_seen);
     assert(f.time5000_seen && f.reason_ok_seen);
     assert(f.green_circles >= JR_SELFTEST407_ROWS);
     assert(f.red_circles == 0 && f.yellow_circles == 0);

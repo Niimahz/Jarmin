@@ -1637,6 +1637,76 @@ static void selftest_set_row(struct jr_selftest407_snapshot *out,
     out->rows[row].reason = reason;
 }
 
+static void selftest_reason_append(char *out, size_t cap, size_t *used,
+                                   const char *text)
+{
+    if (!out || !used || !text) return;
+    size_t i = 0;
+    while (text[i] && *used + 1 < cap) out[(*used)++] = text[i++];
+    out[*used] = 0;
+}
+
+static void selftest_reason_uint(char *out, size_t cap, size_t *used,
+                                 unsigned value)
+{
+    char digits[12];
+    unsigned count = 0;
+    if (!out || !used) return;
+    if (!value) digits[count++] = '0';
+    while (value && count < sizeof digits) {
+        digits[count++] = (char)('0' + value % 10u);
+        value /= 10u;
+    }
+    while (count && *used + 1 < cap) out[(*used)++] = digits[--count];
+    out[*used] = 0;
+}
+
+static const char *selftest_backup_reason(struct jr_assembly407 *a,
+                                          const char *result,
+                                          int have_result, const char *path)
+{
+    char *out = a->selftest_backup_reason;
+    size_t used = 0;
+    out[0] = 0;
+    selftest_reason_append(out, JR_SELFTEST407_REASON_MAX, &used, result);
+    if (have_result && a->backup_last_have_time) {
+        selftest_reason_append(out, JR_SELFTEST407_REASON_MAX, &used, " T=");
+        selftest_reason_uint(out, JR_SELFTEST407_REASON_MAX, &used,
+                             (unsigned)a->backup_last_ms);
+        selftest_reason_append(out, JR_SELFTEST407_REASON_MAX, &used, "ms");
+    }
+    if (path && path[0]) {
+        selftest_reason_append(out, JR_SELFTEST407_REASON_MAX, &used, " ");
+        selftest_reason_append(out, JR_SELFTEST407_REASON_MAX, &used, path);
+    }
+    return out;
+}
+
+static void selftest_set_backup_row(struct jr_assembly407 *a,
+                                    struct jr_selftest407_snapshot *out)
+{
+    const char *path = (a->ops && a->ops->backup_path) ?
+        a->ops->backup_path : "";
+    int configured = a->backup_enabled && a->settings_enabled && path[0];
+    if (!configured) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_BACKUP,
+                         JR_SELFTEST407_UNKNOWN, "backup not configured");
+        return;
+    }
+    if (!a->backup_last_attempted) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_BACKUP,
+                         JR_SELFTEST407_UNKNOWN,
+                         selftest_backup_reason(a, "no backup", 0, path));
+        return;
+    }
+    int ok = a->backup_last_result == JR_BACKUP407_OK;
+    selftest_set_row(out, JR_SELFTEST407_ROW_BACKUP,
+                     ok ? JR_SELFTEST407_PASS : JR_SELFTEST407_FAIL,
+                     selftest_backup_reason(a,
+                         jr_backup407_result_name(a->backup_last_result), 1,
+                         path));
+}
+
 static unsigned assembly_error_count(const struct jr_assembly407 *a,
                                      const char **reason)
 {
@@ -1851,6 +1921,8 @@ static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
         selftest_set_row(out, JR_SELFTEST407_ROW_NETWORK,
                          JR_SELFTEST407_UNKNOWN, "not bound");
     }
+
+    selftest_set_backup_row(a, out);
 
     const char *assembly_reason = "none";
     unsigned assembly_errors = assembly_error_count(a, &assembly_reason);

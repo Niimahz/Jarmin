@@ -71,6 +71,7 @@ static const char *row_label(unsigned row)
     case JR_SELFTEST407_ROW_DISPLAY: return "DISPLAY/TOUCH";
     case JR_SELFTEST407_ROW_AUDIO: return "AUDIO/MIC";
     case JR_SELFTEST407_ROW_NETWORK: return "NETWORK";
+    case JR_SELFTEST407_ROW_BACKUP: return "SETTINGS BACKUP";
     case JR_SELFTEST407_ROW_ERRORS: return "LAST ERRORS";
     default: return "STATUS";
     }

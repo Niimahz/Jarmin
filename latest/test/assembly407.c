@@ -72,6 +72,7 @@ struct fake {
     int screen_green_lines, screen_orange_fills;
     int selftest_header_seen, selftest_exit_seen, selftest_rerun_seen;
     int selftest_pass_seen, selftest_fail_seen, selftest_unknown_seen;
+    int selftest_backup_seen;
     int bs_header_seen, bs_last_seen, bs_no_backup_seen;
     int bs_unconfigured_seen, bs_unavailable_seen;
     int bs_backup_button_seen, bs_restore_button_seen, bs_exit_seen;
@@ -626,6 +627,7 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "OVERALL: PASS")) f.selftest_pass_seen = 1;
     if (!strcmp(text, "OVERALL: FAIL")) f.selftest_fail_seen = 1;
     if (!strcmp(text, "OVERALL: UNKNOWN")) f.selftest_unknown_seen = 1;
+    if (!strcmp(text, "SETTINGS BACKUP")) f.selftest_backup_seen = 1;
     if (!strcmp(text, "Settings Backup")) f.bs_header_seen = 1;
     if (!strcmp(text, "LAST BACKUP")) f.bs_last_seen = 1;
     if (!strcmp(text, "NO BACKUP YET")) f.bs_no_backup_seen = 1;
@@ -4401,6 +4403,13 @@ static void test_selftest_screen(void)
     ops.chain_health = selftest_health;
     ops.settings_read = settings_read;
     ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "settings.bak";
     ops.screen_clear = screen_clear;
     ops.screen_fill = screen_fill;
     ops.screen_line = screen_line;
@@ -4468,6 +4477,8 @@ static void test_selftest_screen(void)
     assert(base->ncm_prepare(base->ctx, &phone, "ncm0", &ncm) == 1);
     assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
     assert(a.media.pcm_open && a.media.mic_open);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
     f.display_now = 2000;
     assert(jr_assembly407_selftest_close(&a) == 1);
     assert(!a.display.idle_inhibited);
@@ -4642,6 +4653,48 @@ static void setup_backup_screen_ops(void)
     ops.volume_step = 100;
     ops.volume_min_gain = 100;
     ops.volume_max_gain = 900;
+}
+
+static void test_selftest_backup_status(void)
+{
+    reset_env();
+    setup_backup_screen_ops();
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(f.selftest_backup_seen);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_BACKUP] ==
+           JR_SELFTEST407_UNKNOWN);
+    const char *reason =
+        a.selftest.row_reason[JR_SELFTEST407_ROW_BACKUP];
+    assert(strstr(reason, "no backup") && strstr(reason, "settings.bak"));
+
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_selftest_close(&a) == 1);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_BACKUP] ==
+           JR_SELFTEST407_PASS);
+    reason = a.selftest.row_reason[JR_SELFTEST407_ROW_BACKUP];
+    assert(strstr(reason, "ok") && strstr(reason, "T=1000ms") &&
+           strstr(reason, "settings.bak"));
+
+    f.backup_write_fail = 1;
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_FILE);
+    assert(jr_assembly407_selftest_close(&a) == 1);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_BACKUP] ==
+           JR_SELFTEST407_FAIL);
+    reason = a.selftest.row_reason[JR_SELFTEST407_ROW_BACKUP];
+    assert(strstr(reason, "usb-file-error") &&
+           strstr(reason, "T=1000ms") && strstr(reason, "settings.bak"));
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_ERRORS] ==
+           JR_SELFTEST407_FAIL);
+    assert(a.selftest.overall_status == JR_SELFTEST407_FAIL);
+    f.backup_write_fail = 0;
+    assert(jr_assembly407_shutdown(&a) == 0);
 }
 
 static void backup_screen_tap(int x, int y)
@@ -5292,6 +5345,7 @@ int main(void)
     test_volume_keys_persistence();
     test_identity_files();
     test_selftest_screen();
+    test_selftest_backup_status();
     test_backup_screen();
     test_eventlog_integration();
     test_eventlog_backup_restore();
