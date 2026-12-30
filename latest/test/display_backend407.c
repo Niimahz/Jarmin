@@ -460,9 +460,11 @@ static void test_touch_backlight_ambient(void)
     e.hw.touch_fail = 0;
 
     uint32_t original_bl = e.hw.regs[10];
+    uint32_t backlight_writes = s->backlight_writes;
     assert(jr_display_backend407_backlight(&e.backend, 500) == 1);
     uint32_t expect = (original_bl & ~0x0fff0000u) | (500u << 16);
-    assert(e.hw.regs[10] == expect && s->backlight_writes == 1);
+    assert(e.hw.regs[10] == expect &&
+           s->backlight_writes == backlight_writes + 1);
     assert(jr_display_backend407_backlight(&e.backend, 1001) == 0);
     assert(s->backlight_errors == 1);
     e.hw.fail_read_addr = 10;
