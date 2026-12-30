@@ -46,6 +46,8 @@ GROUPS = {
                '_fini', '__getreent'),
     'clock': ('j407_clock_enabled', 'j407_clock_sample', 'j407_time_update',
               'j407_timed', 'j407_self', 'j407_calibrate_ticks'),
+    'clock2': ('j407_clock_enabled', 'j407_clock_sample'),
+    'timeupdate': ('j407_time_update',),
     'bootvalid': ('rhb_boot_inputs_valid',),
 }
 
