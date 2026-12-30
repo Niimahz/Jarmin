@@ -22,6 +22,15 @@ int jr_receiver407_start(struct jr_receiver407 *r,
         return JR_ASSEMBLY407_ERR_INPUT;
     }
     clear_bytes(r, sizeof *r);
+    int target = jr_assembly407_target_check(&r->assembly, &ops->target);
+    if (target != 0) {
+        if (status) {
+            status->result = target;
+            status->stage = JR_BOOT407_STAGE_NONE;
+            status->stage_name = jr_target407_stage_name();
+        }
+        return target;
+    }
     int prepared = jr_provider407_prepare(&r->provider, input, status);
     if (prepared != 0) return prepared;
     const struct jr_boot407_interface *boot =

@@ -632,6 +632,8 @@ static void reset_env(void)
         JR_R8_BOARD_CFG_CLOCK | JR_R8_BOARD_CFG_HOST |
         JR_R8_BOARD_CFG_ENABLE;
     cfg.ctx = &f;
+    cfg.target.radio_release = JR_TARGET407_RADIO_RELEASE;
+    cfg.target.garmin_version = JR_TARGET407_GARMIN_VERSION;
     cfg.r8_regs = f.r8_reg;
     cfg.port0_route = fake_route;
     cfg.slot = 0;
@@ -822,6 +824,8 @@ static void test_full_connection(void)
     assert(ops->touch_read);
     assert(ops->backup_path && ops->state_dir);
     assert(ops->width == 640 && ops->height == 480 && ops->fps == 30);
+    assert(ops->target.radio_release == JR_TARGET407_RADIO_RELEASE &&
+           ops->target.garmin_version == JR_TARGET407_GARMIN_VERSION);
 
     uint8_t data[4] = {1, 2, 3, 4};
     assert(ops->settings_write(ops->ctx, data, sizeof data) == 1);
@@ -919,6 +923,42 @@ static void expect_error(const struct jr_boardprofile407_config *bad,
         assert(0);
     }
     assert(jr_boardprofile407_ops(&local) == NULL);
+}
+
+static void test_target_gate(void)
+{
+    reset_env();
+    cfg.target.radio_release = 500101;
+    cfg.target.garmin_version = 511;
+    assert(jr_boardprofile407_init(&profile, &cfg) == JR_BOARDPROFILE407_OK);
+    struct jr_receiver407 receiver;
+    memset(&receiver, 0, sizeof receiver);
+    struct jr_front_client client;
+    struct jr_front_config front;
+    struct jr_boot407_status st;
+    memset(&client, 0, sizeof client);
+    memset(&front, 0, sizeof front);
+    memset(&st, 0, sizeof st);
+    struct jr_provider407_boot_input input;
+    memset(&input, 0, sizeof input);
+    input.reference_ticks = 1000;
+    input.reference_ms = 1000;
+    input.tick_getter = fake_tick_getter;
+    input.current_task = fake_current_task;
+    input.create_task = fake_create_task;
+    assert(jr_boardprofile407_start(&profile, &receiver, &input, &client,
+                                    &front, &st) == JR_ASSEMBLY407_ERR_TARGET);
+    assert(st.result == JR_ASSEMBLY407_ERR_TARGET && st.stage_name &&
+           !strcmp(st.stage_name, "target-version"));
+    assert(jr_receiver407_started(&receiver) == 0);
+    assert(jr_boardprofile407_started(&profile) == 0);
+    assert(jr_assembly407_target_result(&receiver.assembly) ==
+           JR_ASSEMBLY407_ERR_TARGET);
+    assert(strstr(jr_assembly407_target_status(&receiver.assembly),
+                  "50.01.01/5.11"));
+    assert(f.settings_read_calls == 0 && f.open_phone_calls == 0 &&
+           f.thermal_read_calls == 0 && f.screen_clear_calls == 0 &&
+           f.usb_ready_calls == 0);
 }
 
 static void test_incomplete_callbacks(void)
@@ -1040,6 +1080,7 @@ int main(void)
 {
     test_full_connection();
     test_receiver_start();
+    test_target_gate();
     test_incomplete_callbacks();
     puts("boardprofile407: PASS");
     return 0;

@@ -7,6 +7,7 @@
 #include "display_backend407.h"
 #include "receiver407.h"
 #include "r8_usb407.h"
+#include "target407.h"
 
 /* RHB board profile for the Garmin 4.07 receiver.
  *
@@ -69,6 +70,9 @@ struct jr_boardprofile407_config {
     /* Phone stream/bridge platform hooks. */
     const char *state_dir;
     int width, height, fps;
+    /* Target release/profile pair checked by receiver/assembly boot before
+     * hardware stages (50.00.07 with Garmin 4.07). */
+    struct jr_target407 target;
     int (*open_phone)(void *, unsigned address, int config,
                       struct rhb_phone *phone,
                       struct jr_device_stream *stream);

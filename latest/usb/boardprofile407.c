@@ -459,6 +459,7 @@ int jr_boardprofile407_init(struct jr_boardprofile407 *p,
     o->width = cfg->width;
     o->height = cfg->height;
     o->fps = cfg->fps;
+    o->target = cfg->target;
     o->open_phone = profile_open_phone;
     o->close_phone = profile_close_phone;
     o->preflight = cfg->preflight ? profile_preflight : NULL;

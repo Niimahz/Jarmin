@@ -1250,6 +1250,8 @@ static void reset_env(void)
     ops.width = 640;
     ops.height = 480;
     ops.fps = 30;
+    ops.target.radio_release = JR_TARGET407_RADIO_RELEASE;
+    ops.target.garmin_version = JR_TARGET407_GARMIN_VERSION;
     ops.open_phone = open_phone;
     ops.close_phone = close_phone;
     ops.preflight = preflight;
@@ -1338,6 +1340,66 @@ static void expect_error(const struct jr_assembly407_ops *bad, int code,
            st.stage_name && !strcmp(st.stage_name, name));
     assert(!jr_assembly407_booted(&a));
     assert(prepare_calls == 0 && start_calls == 0);
+}
+
+static void test_target_gate(void)
+{
+    struct jr_boot407_status st;
+    reset_env();
+    assert(jr_assembly407_target_check(NULL, &ops.target) ==
+           JR_ASSEMBLY407_ERR_INPUT);
+    assert(jr_assembly407_target_result(NULL) ==
+           JR_ASSEMBLY407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_target_status(NULL), "unchecked"));
+
+    /* A 50.01.01 profile/package is rejected before hardware stages. */
+    reset_env();
+    ops.target.radio_release = 500101;
+    ops.target.garmin_version = 407;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_TARGET);
+    assert(st.result == JR_ASSEMBLY407_ERR_TARGET &&
+           st.stage == JR_BOOT407_STAGE_NONE && st.stage_name &&
+           !strcmp(st.stage_name, "target-version"));
+    assert(!a.active && !a.booted);
+    assert(jr_assembly407_target_result(&a) == JR_ASSEMBLY407_ERR_TARGET);
+    assert(strstr(jr_assembly407_target_status(&a), "50.01.01"));
+    assert(f.open_phone_calls == 0 && f.settings_read_calls == 0 &&
+           f.thermal_read_calls == 0 && f.usb_ready_calls == 0 &&
+           f.display_allowed_calls == 0);
+
+    /* Garmin 5.11 with the right radio release is rejected too. */
+    reset_env();
+    ops.target.garmin_version = 511;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_TARGET);
+    assert(st.stage_name && !strcmp(st.stage_name, "target-version"));
+    assert(strstr(jr_assembly407_target_status(&a), "/5.11"));
+    assert(!a.active && !a.booted);
+
+    reset_env();
+    ops.target.radio_release = 500101;
+    ops.target.garmin_version = 511;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_TARGET);
+    assert(strstr(jr_assembly407_target_status(&a), "50.01.01/5.11"));
+
+    reset_env();
+    assert(jr_assembly407_target_check(&a, NULL) ==
+           JR_ASSEMBLY407_ERR_TARGET);
+    assert(strstr(jr_assembly407_target_status(&a), "input"));
+
+    /* The accepted 50.00.07 / Garmin 4.07 target boots normally. */
+    reset_env();
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(st.result == 0 && st.stage == JR_BOOT407_STAGE_READY);
+    assert(jr_assembly407_target_result(&a) == 0);
+    assert(!strcmp(jr_assembly407_target_status(&a), "50.00.07/4.07"));
+    assert(jr_assembly407_shutdown(&a) == 0);
 }
 
 static void test_prep_errors(void)
@@ -4624,6 +4686,8 @@ static void test_selftest_screen(void)
            f.selftest_rerun_seen && f.selftest_unknown_seen);
     assert(a.selftest.row_status[JR_SELFTEST407_ROW_BOOT] ==
            JR_SELFTEST407_PASS);
+    assert(strstr(a.selftest.row_reason[JR_SELFTEST407_ROW_BOOT],
+                  "50.00.07/4.07"));
     assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB] ==
            JR_SELFTEST407_PASS);
     assert(a.selftest.row_status[JR_SELFTEST407_ROW_AUTH] ==
@@ -6483,6 +6547,7 @@ static void test_idle_watchdog(void)
 
 int main(void)
 {
+    test_target_gate();
     test_prep_errors();
     test_boot_failure_and_retry();
     test_full_session();

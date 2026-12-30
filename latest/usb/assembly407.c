@@ -2302,8 +2302,23 @@ static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
 
     if (health) {
         if (health->startup_result == 0 && health->heap_ok) {
-            selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
-                             JR_SELFTEST407_PASS, "boot ok");
+            if (a->target_checked && a->target_result != 0) {
+                selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                                 JR_SELFTEST407_FAIL, a->target_reason);
+            } else if (a->target_checked) {
+                char *reason = a->selftest_boot_reason;
+                size_t used = 0;
+                reason[0] = 0;
+                selftest_reason_append(reason, JR_SELFTEST407_REASON_MAX,
+                                       &used, "boot ok ");
+                selftest_reason_append(reason, JR_SELFTEST407_REASON_MAX,
+                                       &used, a->target_reason);
+                selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                                 JR_SELFTEST407_PASS, reason);
+            } else {
+                selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                                 JR_SELFTEST407_PASS, "boot ok");
+            }
         } else if (health->startup_result != 0) {
             selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
                              JR_SELFTEST407_FAIL,
@@ -2313,9 +2328,24 @@ static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
             selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
                              JR_SELFTEST407_FAIL, "heap invalid");
         }
-    } else if (a->booted && a->active) {
+    } else if (a->target_checked && a->target_result != 0) {
         selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
-                         JR_SELFTEST407_PASS, "booted");
+                         JR_SELFTEST407_FAIL, a->target_reason);
+    } else if (a->booted && a->active) {
+        if (a->target_checked) {
+            char *reason = a->selftest_boot_reason;
+            size_t used = 0;
+            reason[0] = 0;
+            selftest_reason_append(reason, JR_SELFTEST407_REASON_MAX,
+                                   &used, "booted ");
+            selftest_reason_append(reason, JR_SELFTEST407_REASON_MAX,
+                                   &used, a->target_reason);
+            selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                             JR_SELFTEST407_PASS, reason);
+        } else {
+            selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                             JR_SELFTEST407_PASS, "booted");
+        }
     } else if (a->active) {
         selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
                          JR_SELFTEST407_FAIL, "not booted");
@@ -2949,6 +2979,50 @@ static int prepare_bridge(struct jr_assembly407 *a,
     return jr_bridge407_init(&a->bridge, o) == 0;
 }
 
+int jr_assembly407_target_check(struct jr_assembly407 *a,
+                                const struct jr_target407 *target)
+{
+    if (!a) return JR_ASSEMBLY407_ERR_INPUT;
+    a->target_checked = 1;
+    a->target_result = JR_ASSEMBLY407_ERR_TARGET;
+    a->target_reason[0] = 0;
+    clear_bytes(&a->target, sizeof a->target);
+    char described[32];
+    described[0] = 0;
+    size_t used = 0;
+    if (!target) {
+        selftest_reason_append(a->target_reason, sizeof a->target_reason,
+                               &used, "target-version input");
+        return JR_ASSEMBLY407_ERR_TARGET;
+    }
+    a->target = *target;
+    jr_target407_describe(target, described, sizeof described);
+    if (jr_target407_check(target) != JR_TARGET407_OK) {
+        selftest_reason_append(a->target_reason, sizeof a->target_reason,
+                               &used, "target-version ");
+        selftest_reason_append(a->target_reason, sizeof a->target_reason,
+                               &used, described);
+        return JR_ASSEMBLY407_ERR_TARGET;
+    }
+    a->target_result = 0;
+    selftest_reason_append(a->target_reason, sizeof a->target_reason,
+                           &used, described);
+    return 0;
+}
+
+int jr_assembly407_target_result(const struct jr_assembly407 *a)
+{
+    if (!a) return JR_ASSEMBLY407_ERR_INPUT;
+    if (!a->target_checked) return JR_ASSEMBLY407_ERR_TARGET;
+    return a->target_result;
+}
+
+const char *jr_assembly407_target_status(const struct jr_assembly407 *a)
+{
+    if (!a || !a->target_checked) return "unchecked";
+    return a->target_reason;
+}
+
 int jr_assembly407_cold_start(struct jr_assembly407 *a,
                               const struct jr_assembly407_ops *ops,
                               struct jr_front_client *client,
@@ -2959,6 +3033,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_INPUT, "assembly-input");
     clear_bytes(a, sizeof *a);
     a->ops = ops;
+    int target_error = jr_assembly407_target_check(a, &ops->target);
+    if (target_error != 0)
+        return fail(status, target_error, jr_target407_stage_name());
     if (!prepare_identity(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_IDENTITY,
                     "assembly-identity");

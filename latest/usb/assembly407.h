@@ -26,6 +26,7 @@
 #include "eventlogscreen407.h"
 #include "statusscreen407.h"
 #include "statusreport407.h"
+#include "target407.h"
 
 struct jr_chain_health;
 
@@ -57,7 +58,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_BACKUP_SCREEN = -28,
     JR_ASSEMBLY407_ERR_EVENTLOG_USB = -29,
     JR_ASSEMBLY407_ERR_EVENTLOG_SCREEN = -30,
-    JR_ASSEMBLY407_ERR_STATUS_SCREEN = -31
+    JR_ASSEMBLY407_ERR_STATUS_SCREEN = -31,
+    JR_ASSEMBLY407_ERR_TARGET = -32
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -73,6 +75,9 @@ struct jr_assembly407_ops {
     void *ctx;
     const char *state_dir;
     int width, height, fps;
+    /* Target release/profile pair checked before any hardware stage. Only
+     * 50.00.07 with Garmin 4.07 is accepted. */
+    struct jr_target407 target;
     /* Physical phone stream. */
     int (*open_phone)(void *, unsigned, int, struct rhb_phone *,
                       struct jr_device_stream *);
@@ -261,7 +266,11 @@ struct jr_assembly407 {
     int backup_last_have_time;
     uint32_t backup_last_ms;
     char selftest_backup_reason[JR_SELFTEST407_REASON_MAX];
+    char selftest_boot_reason[JR_SELFTEST407_REASON_MAX];
     int boot_restore_state, boot_restore_result;
+    struct jr_target407 target;
+    int target_checked, target_result;
+    char target_reason[JR_SELFTEST407_REASON_MAX];
     int selftest_enabled;
     int eventlog_enabled;
     int eventlogusb_enabled;
@@ -328,6 +337,12 @@ struct jr_assembly407 {
     struct jr_boot407_interface boot_interface;
 };
 
+/* Validate the target release/profile before hardware stages. Stores the
+ * result for boot/self-test status; returns 0 or JR_ASSEMBLY407_ERR_TARGET. */
+int jr_assembly407_target_check(struct jr_assembly407 *,
+                                const struct jr_target407 *);
+int jr_assembly407_target_result(const struct jr_assembly407 *);
+const char *jr_assembly407_target_status(const struct jr_assembly407 *);
 /* Prepare every production module, publish the bridge table into the boot
  * runtime and run jr_boot407_cold_start. Returns 0 when ready, one of
  * jr_assembly407_error for a module preparation failure (status stage_name
