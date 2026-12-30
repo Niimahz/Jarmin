@@ -1888,6 +1888,7 @@ int jr_assembly407_mic_read(struct jr_assembly407 *a, int16_t *samples,
 int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
 {
     if (!a || !a->active) return -1;
+    (void)jr_assembly407_eventlog_sync(a);
     if (!a->button_enabled) return 0;
     int rc = jr_button407_update(&a->button, now_ms);
     selftest_combo_update(a, now_ms);
@@ -2054,6 +2055,7 @@ const char *jr_assembly407_backup_message(const struct jr_assembly407 *a)
 int jr_assembly407_thermal_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return JR_THERMAL407_ERR_INPUT;
+    (void)jr_assembly407_eventlog_sync(a);
     if (!a->thermal_enabled) return 0;
     return jr_thermal407_update(&a->thermal);
 }
@@ -2074,6 +2076,7 @@ int jr_assembly407_thermal_fault(const struct jr_assembly407 *a)
 int jr_assembly407_usb_guard_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
+    (void)jr_assembly407_eventlog_sync(a);
     if (!a->usbguard_enabled) return 0;
     return jr_usbguard407_update(&a->usbguard);
 }
@@ -2094,12 +2097,14 @@ int jr_assembly407_usb_guard_state(const struct jr_assembly407 *a)
 int jr_assembly407_oem_audio_retry_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
+    (void)jr_assembly407_eventlog_sync(a);
     return jr_oem407_audio_retry_update(&a->oem);
 }
 
 int jr_assembly407_display_idle_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
+    (void)jr_assembly407_eventlog_sync(a);
     if (!a->display.idle_enabled) return 0;
     return jr_display407_idle_update(&a->display);
 }
@@ -2113,12 +2118,14 @@ int jr_assembly407_display_idle_state(const struct jr_assembly407 *a)
 int jr_assembly407_video_stall_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
+    (void)jr_assembly407_eventlog_sync(a);
     return jr_display407_video_stall_update(&a->display);
 }
 
 int jr_assembly407_audio_stall_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
+    (void)jr_assembly407_eventlog_sync(a);
     return jr_media407_audio_stall_update(&a->media);
 }
 
@@ -2133,6 +2140,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
                                       uint32_t now_ms)
 {
     if (!a || !a->active) return -1;
+    (void)jr_assembly407_eventlog_sync(a);
     if (!a->volkeys_enabled) return 0;
     int rc = jr_volkey407_update(&a->volkeys, now_ms);
     selftest_combo_update(a, now_ms);
