@@ -248,6 +248,8 @@ struct jr_assembly407 {
     int backupscreen_enabled;
     int backup_combo_active, backup_combo_suppress;
     uint32_t backup_combo_since_ms;
+    int eventlog_combo_active, eventlog_combo_suppress;
+    uint32_t eventlog_combo_since_ms;
     int backup_last_attempted, backup_last_result;
     int backup_last_have_time;
     uint32_t backup_last_ms;

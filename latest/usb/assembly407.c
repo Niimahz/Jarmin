@@ -1107,11 +1107,51 @@ static void backup_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
     }
 }
 
+static uint32_t eventlog_combo_hold_ms(const struct jr_assembly407 *a)
+{
+    if (!a || !a->ops) return 0;
+    uint32_t hold = a->ops->button_debounce_ms ?
+        a->ops->button_debounce_ms * 2u : 60u;
+    if (a->ops->button_long_ms && hold >= a->ops->button_long_ms)
+        hold = a->ops->button_long_ms / 2u;
+    return hold ? hold : 1u;
+}
+
+static void eventlog_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
+{
+    if (!a || !a->eventlogscreen_enabled || !a->ops ||
+        !a->button_enabled || !a->volkeys_enabled) return;
+    uint32_t hold = eventlog_combo_hold_ms(a);
+    if (!hold) return;
+    int oem = a->button_raw_cache == 1;
+    int mute = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & JR_VOLKEY407_MUTE);
+    if (oem && mute) {
+        if (!a->eventlog_combo_active) {
+            a->eventlog_combo_active = 1;
+            a->eventlog_combo_since_ms = now_ms;
+        } else if (!a->eventlog_combo_suppress &&
+                   !eventlog_screen_running_internal(a) &&
+                   !backup_screen_running_internal(a) &&
+                   !(a->selftest_enabled &&
+                     jr_selftest407_running(&a->selftest)) &&
+                   (uint32_t)(now_ms - a->eventlog_combo_since_ms) >= hold) {
+            if (jr_assembly407_eventlog_screen_open(a))
+                a->eventlog_combo_suppress = 1;
+        }
+    } else {
+        a->eventlog_combo_active = 0;
+        if (a->eventlog_combo_suppress && a->button_raw_cache != 1)
+            a->eventlog_combo_suppress = 0;
+    }
+}
+
 static void button_short_press(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
-    if (a->combo_suppress || a->backup_combo_suppress) return;
+    if (a->combo_suppress || a->backup_combo_suppress ||
+        a->eventlog_combo_suppress) return;
     if (eventlog_screen_running_internal(a)) {
         close_eventlog_screen(a);
         return;
@@ -1133,7 +1173,8 @@ static void button_long_press(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
-    if (a->combo_suppress || a->backup_combo_suppress) return;
+    if (a->combo_suppress || a->backup_combo_suppress ||
+        a->eventlog_combo_suppress) return;
     close_selftest_screen(a);
     end_carplay_session(a);
 }
@@ -1260,6 +1301,11 @@ static int platform_volume_keys_read(void *ctx)
     if (!a || !a->ops || !a->ops->volume_keys_read) return -1;
     int mask = a->ops->volume_keys_read(a->ops->ctx);
     a->volume_raw_cache = mask;
+    /* Holding OEM + mute opens the Event Log screen; hide the mute bit from
+     * the volume key handler so the combo does not toggle mute. */
+    if (mask > 0 && a->button_raw_cache == 1 &&
+        (mask & JR_VOLKEY407_MUTE))
+        return mask & ~JR_VOLKEY407_MUTE;
     return mask;
 }
 
@@ -2673,6 +2719,7 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
     int rc = jr_button407_update(&a->button, now_ms);
     selftest_combo_update(a, now_ms);
     backup_combo_update(a, now_ms);
+    eventlog_combo_update(a, now_ms);
     return rc;
 }
 
@@ -3002,11 +3049,18 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
-    if (eventlog_screen_running_internal(a)) return 1;
+    if (eventlog_screen_running_internal(a)) {
+        int sample = platform_volume_keys_read(a);
+        selftest_combo_update(a, now_ms);
+        backup_combo_update(a, now_ms);
+        eventlog_combo_update(a, now_ms);
+        return sample < 0 ? -1 : 1;
+    }
     if (!a->volkeys_enabled) return 0;
     int rc = jr_volkey407_update(&a->volkeys, now_ms);
     selftest_combo_update(a, now_ms);
     backup_combo_update(a, now_ms);
+    eventlog_combo_update(a, now_ms);
     return rc;
 }
 

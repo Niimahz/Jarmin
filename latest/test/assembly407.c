@@ -5558,6 +5558,123 @@ static void test_factory_reset(void)
     f.settings_write_fail = 0;
 }
 
+static void test_eventlog_screen_shortcut(void)
+{
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.eventlogscreen_enabled && a.backupscreen_enabled &&
+           a.selftest_enabled && a.button_enabled && a.volkeys_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 0);
+    int writes = f.settings_write_calls;
+
+    /* OEM + mute opens Event Log without toggling mute or long-pressing. */
+    f.button_raw = 1;
+    f.volume_mask = JR_VOLKEY407_MUTE;
+    assert(jr_assembly407_button_update(&a, 5000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5000) == 1);
+    assert(jr_assembly407_button_update(&a, 5029) == 1);
+    assert(jr_assembly407_button_update(&a, 5030) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5029) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5030) == 1);
+    assert(!jr_assembly407_eventlog_screen_running(&a));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 0 &&
+           f.settings_write_calls == writes);
+    assert(jr_assembly407_button_update(&a, 5100) == 1);
+    assert(jr_assembly407_eventlog_screen_running(&a));
+    assert(a.eventlog_combo_suppress);
+    assert(jr_assembly407_button_update(&a, 5500) == 1);
+    assert(jr_assembly407_button_update(&a, 5530) == 1);
+    assert(jr_assembly407_eventlog_screen_running(&a));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 0 &&
+           f.settings_write_calls == writes);
+
+    /* Release leaves the screen open; the next OEM short press closes it. */
+    f.button_raw = 0;
+    f.volume_mask = 0;
+    assert(jr_assembly407_button_update(&a, 5600) == 1);
+    assert(jr_assembly407_button_update(&a, 5629) == 1);
+    assert(jr_assembly407_button_update(&a, 5630) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5600) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5629) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5630) == 1);
+    assert(jr_assembly407_eventlog_screen_running(&a));
+    assert(!a.eventlog_combo_suppress);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 0 &&
+           f.settings_write_calls == writes);
+
+    int rear_before = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int stage = jr_oem407_stage(&a.oem);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 6000) == 1);
+    assert(jr_assembly407_button_update(&a, 6029) == 1);
+    assert(jr_assembly407_button_update(&a, 6030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 6100) == 1);
+    assert(jr_assembly407_button_update(&a, 6129) == 1);
+    assert(jr_assembly407_button_update(&a, 6130) == 1);
+    assert(!jr_assembly407_eventlog_screen_running(&a));
+    assert(!a.display.idle_inhibited);
+    assert(f.rear == rear_before && f.rear_set_calls == rear_sets);
+    assert(jr_oem407_stage(&a.oem) == stage);
+
+    /* Mute alone still toggles normally when OEM is not held. */
+    f.volume_mask = JR_VOLKEY407_MUTE;
+    assert(jr_assembly407_volume_keys_update(&a, 7000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 7029) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 7030) == 1);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 1 &&
+           f.settings_write_calls == writes + 1);
+    f.volume_mask = 0;
+    assert(jr_assembly407_volume_keys_update(&a, 7100) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 7129) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 7130) == 1);
+
+    /* The combo also leaves an already muted state unchanged. */
+    f.button_raw = 1;
+    f.volume_mask = JR_VOLKEY407_MUTE;
+    assert(jr_assembly407_button_update(&a, 8000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 8000) == 1);
+    assert(jr_assembly407_button_update(&a, 8029) == 1);
+    assert(jr_assembly407_button_update(&a, 8030) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 8029) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 8030) == 1);
+    assert(jr_assembly407_button_update(&a, 8100) == 1);
+    assert(jr_assembly407_eventlog_screen_running(&a));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 1 &&
+           f.settings_write_calls == writes + 1);
+    f.button_raw = 0;
+    f.volume_mask = 0;
+    assert(jr_assembly407_button_update(&a, 8600) == 1);
+    assert(jr_assembly407_button_update(&a, 8629) == 1);
+    assert(jr_assembly407_button_update(&a, 8630) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 8600) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 8629) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 8630) == 1);
+    assert(jr_assembly407_eventlog_screen_running(&a));
+    assert(!a.eventlog_combo_suppress);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_muted == 1 &&
+           f.settings_write_calls == writes + 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!jr_assembly407_eventlog_screen_running(&a) &&
+           !jr_assembly407_backup_screen_running(&a));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_eventlog_integration(void)
 {
     reset_env();
@@ -5918,6 +6035,7 @@ int main(void)
     test_backup_screen();
     test_factory_reset();
     test_eventlog_screen();
+    test_eventlog_screen_shortcut();
     test_eventlog_integration();
     test_eventlog_backup_restore();
     test_eventlog_usb_export_restore();
