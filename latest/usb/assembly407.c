@@ -470,6 +470,42 @@ static void autobackup_update(struct jr_assembly407 *a)
         (void)jr_autobackup407_update(&a->autobackup);
 }
 
+/* When device settings are empty or corrupt and a USB backup path is
+ * configured, restore the versioned backup before the receiver starts.
+ * apply_settings_data saves through settings407 and rolls back settings,
+ * display and media if any step fails; boot continues with defaults when no
+ * valid backup exists. */
+static void boot_restore_settings(struct jr_assembly407 *a)
+{
+    if (!a || !a->settings_enabled || a->settings.loaded_valid) {
+        if (a) {
+            a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_NOT_NEEDED;
+            a->boot_restore_result = JR_BACKUP407_OK;
+        }
+        return;
+    }
+    if (!a->backup_enabled || !a->ops || !a->ops->backup_path ||
+        !a->ops->backup_path[0]) {
+        a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_DISABLED;
+        a->boot_restore_result = JR_BACKUP407_OK;
+        return;
+    }
+    int result = jr_backup407_restore(&a->backup, a->ops->backup_path);
+    a->boot_restore_result = jr_backup407_result(&a->backup);
+    if (result == JR_BACKUP407_OK) {
+        a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_APPLIED;
+        a->settings.loaded_valid = 1;
+        autobackup_mark(a);
+    } else if (result == JR_BACKUP407_ERR_FILE) {
+        a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_NOT_FOUND;
+    } else if (result == JR_BACKUP407_ERR_SAVE ||
+               result == JR_BACKUP407_ERR_INPUT) {
+        a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_FAILED;
+    } else {
+        a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_INVALID;
+    }
+}
+
 static void copy_settings_data(struct jr_settings407_data *dst,
                                const struct jr_settings407_data *src)
 {
@@ -2010,6 +2046,7 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_SELFTEST,
                     "assembly-selftest");
     a->active = 1;
+    boot_restore_settings(a);
     copy_boot_interface(&a->boot_interface, &ops->boot);
     a->boot_interface.bridge = jr_bridge407_bridge(&a->bridge);
     int result = jr_boot407_cold_start(&a->boot_device, &a->boot_interface,
@@ -2258,6 +2295,32 @@ int jr_assembly407_backup_result(const struct jr_assembly407 *a)
 const char *jr_assembly407_backup_message(const struct jr_assembly407 *a)
 {
     return jr_backup407_result_name(jr_assembly407_backup_result(a));
+}
+
+int jr_assembly407_boot_restore_state(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active)
+        return JR_ASSEMBLY407_BOOT_RESTORE_NOT_NEEDED;
+    return a->boot_restore_state;
+}
+
+const char *jr_assembly407_boot_restore_message(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "not-needed";
+    switch (a->boot_restore_state) {
+    case JR_ASSEMBLY407_BOOT_RESTORE_NOT_NEEDED:
+        return "not-needed";
+    case JR_ASSEMBLY407_BOOT_RESTORE_DISABLED:
+        return "backup-unconfigured";
+    case JR_ASSEMBLY407_BOOT_RESTORE_NOT_FOUND:
+        return "no-backup";
+    case JR_ASSEMBLY407_BOOT_RESTORE_APPLIED:
+    case JR_ASSEMBLY407_BOOT_RESTORE_INVALID:
+    case JR_ASSEMBLY407_BOOT_RESTORE_FAILED:
+        return jr_backup407_result_name(a->boot_restore_result);
+    default:
+        return "unknown";
+    }
 }
 
 int jr_assembly407_thermal_update(struct jr_assembly407 *a)

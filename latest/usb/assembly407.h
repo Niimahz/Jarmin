@@ -51,6 +51,15 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_IDLE = -27
 };
 
+enum jr_assembly407_boot_restore_state {
+    JR_ASSEMBLY407_BOOT_RESTORE_NOT_NEEDED = 0,
+    JR_ASSEMBLY407_BOOT_RESTORE_DISABLED = 1,
+    JR_ASSEMBLY407_BOOT_RESTORE_APPLIED = 2,
+    JR_ASSEMBLY407_BOOT_RESTORE_NOT_FOUND = 3,
+    JR_ASSEMBLY407_BOOT_RESTORE_INVALID = 4,
+    JR_ASSEMBLY407_BOOT_RESTORE_FAILED = 5
+};
+
 struct jr_assembly407_ops {
     void *ctx;
     const char *state_dir;
@@ -221,6 +230,7 @@ struct jr_assembly407 {
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
     int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
     int autobackup_enabled;
+    int boot_restore_state, boot_restore_result;
     int selftest_enabled;
     int eventlog_enabled;
     int idle_enabled;
@@ -321,6 +331,8 @@ int jr_assembly407_backup_settings(struct jr_assembly407 *, const char *path);
 int jr_assembly407_restore_settings(struct jr_assembly407 *, const char *path);
 int jr_assembly407_backup_result(const struct jr_assembly407 *);
 const char *jr_assembly407_backup_message(const struct jr_assembly407 *);
+int jr_assembly407_boot_restore_state(const struct jr_assembly407 *);
+const char *jr_assembly407_boot_restore_message(const struct jr_assembly407 *);
 int jr_assembly407_thermal_update(struct jr_assembly407 *);
 int jr_assembly407_thermal_state(const struct jr_assembly407 *);
 int jr_assembly407_thermal_fault(const struct jr_assembly407 *);

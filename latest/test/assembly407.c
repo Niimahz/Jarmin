@@ -2285,6 +2285,182 @@ static void test_backup_previous_fallback(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void setup_boot_restore_ops(void)
+{
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "settings.bak";
+}
+
+static void test_boot_restore_settings(void)
+{
+    reset_env();
+    setup_boot_restore_ops();
+    struct jr_boot407_status st;
+    uint8_t valid_blob[JR_SETTINGS407_BLOB_SIZE];
+
+    /* Empty device storage and no backup file: boot continues with defaults
+     * and reports that no backup was found. */
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_booted(&a));
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_NOT_FOUND);
+    assert(!strcmp(jr_assembly407_boot_restore_message(&a), "no-backup"));
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           d->touch_y_max == JR_SETTINGS407_DEFAULT_Y_MAX &&
+           d->pcm_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           d->output_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN &&
+           !d->output_muted);
+    assert(!f.settings_present && f.settings_write_calls == 0);
+    assert(a.display.touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           a.media.default_rate == JR_SETTINGS407_DEFAULT_RATE);
+
+    /* Create a valid versioned USB backup from non-default settings. */
+    assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
+                                             0, 1, 0) == 1);
+    assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    assert(jr_assembly407_set_audio_output(&a, 420, 1) == 1);
+    assert(jr_assembly407_set_display_settings(&a, 800, 150, 1200, 3000,
+                                               150, 750) == 1);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.backup_present && f.backup_length == JR_SETTINGS407_BLOB_SIZE);
+    memcpy(valid_blob, f.backup_data, sizeof valid_blob);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Corrupt device storage is replaced transactionally from the backup and
+     * persisted back to device settings storage. */
+    f.settings_present = 1;
+    f.settings_length = JR_SETTINGS407_BLOB_SIZE;
+    memset(f.settings_data, 0xaa, sizeof f.settings_data);
+    f.settings_write_calls = 0;
+    int backup_writes = f.backup_open_write_calls;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_APPLIED);
+    assert(!strcmp(jr_assembly407_boot_restore_message(&a), "ok"));
+    assert(a.settings.loaded_valid);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 100 && d->touch_x_max == 1000 &&
+           d->touch_y_min == 200 && d->touch_y_max == 2000 &&
+           d->swap_xy == 0 && d->invert_x == 1 && d->invert_y == 0 &&
+           d->pcm_big_endian == 1 && d->pcm_rate == 44100 &&
+           d->pcm_channels == 1 && d->output_gain == 420 &&
+           d->output_muted == 1 && d->backlight_normal == 800 &&
+           d->backlight_dim == 150 && d->idle_dim_ms == 1200 &&
+           d->idle_off_ms == 3000 && d->ambient_min == 150 &&
+           d->ambient_max == 750);
+    assert(a.display.touch_x_min == 100 && a.display.touch_x_max == 1000 &&
+           a.display.invert_x == 1 && a.display.backlight_normal == 800 &&
+           a.display.idle_dim_ms == 1200 && a.display.ambient_max == 750);
+    assert(a.media.pcm_big_endian == 1 && a.media.default_rate == 44100 &&
+           a.media.default_channels == 1 && a.media.initial_gain == 420 &&
+           a.media.output_configured_muted);
+    assert(f.settings_present && f.settings_write_calls == 1 &&
+           f.settings_length == JR_SETTINGS407_BLOB_SIZE &&
+           !memcmp(f.settings_data, valid_blob, sizeof valid_blob));
+    assert(f.backup_open_write_calls == backup_writes);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Empty device storage is also restored from the same backup. */
+    f.settings_present = 0;
+    f.settings_length = 0;
+    memset(f.settings_data, 0, sizeof f.settings_data);
+    f.settings_write_calls = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_APPLIED);
+    assert(!strcmp(jr_assembly407_boot_restore_message(&a), "ok"));
+    assert(a.settings.loaded_valid);
+    assert(f.settings_present && f.settings_write_calls == 1 &&
+           f.settings_length == JR_SETTINGS407_BLOB_SIZE &&
+           !memcmp(f.settings_data, valid_blob, sizeof valid_blob));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 1000 && d->pcm_rate == 44100 &&
+           d->output_gain == 420);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Valid device storage skips the USB backup read entirely. */
+    int reads = f.backup_open_read_calls;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_NOT_NEEDED);
+    assert(!strcmp(jr_assembly407_boot_restore_message(&a), "not-needed"));
+    assert(f.backup_open_read_calls == reads);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 1000 && d->pcm_rate == 44100 &&
+           d->output_gain == 420);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Corrupt backup: boot continues with safe defaults and reports the
+     * specific validation message without saving defaults over storage. */
+    reset_env();
+    setup_boot_restore_ops();
+    memcpy(f.backup_data, valid_blob, sizeof valid_blob);
+    f.backup_length = JR_SETTINGS407_BLOB_SIZE;
+    f.backup_present = 1;
+    f.backup_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_INVALID);
+    assert(!strcmp(jr_assembly407_boot_restore_message(&a),
+                   "backup-checksum-mismatch"));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           d->pcm_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           d->output_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN);
+    assert(!f.settings_present && f.settings_write_calls == 0);
+    assert(a.display.touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           a.media.default_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           a.media.initial_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Backup path not configured: no backup read and defaults remain. */
+    reset_env();
+    setup_boot_restore_ops();
+    ops.backup_path = NULL;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_DISABLED);
+    assert(!strcmp(jr_assembly407_boot_restore_message(&a),
+                   "backup-unconfigured"));
+    assert(f.backup_open_read_calls == 0 && !f.settings_present);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Failed settings save during restore rolls back and keeps the defaults
+     * while reporting the failure. */
+    reset_env();
+    setup_boot_restore_ops();
+    memcpy(f.backup_data, valid_blob, sizeof valid_blob);
+    f.backup_length = JR_SETTINGS407_BLOB_SIZE;
+    f.backup_present = 1;
+    f.settings_write_fail = 1;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_boot_restore_state(&a) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_FAILED);
+    assert(!strcmp(jr_assembly407_boot_restore_message(&a),
+                   "apply-failed"));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           d->pcm_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           d->output_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN);
+    assert(!f.settings_present && f.settings_write_calls == 1);
+    assert(a.display.touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           a.media.default_rate == JR_SETTINGS407_DEFAULT_RATE);
+    f.settings_write_fail = 0;
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_boot_restore_state(NULL) ==
+           JR_ASSEMBLY407_BOOT_RESTORE_NOT_NEEDED);
+    assert(!strcmp(jr_assembly407_boot_restore_message(NULL), "not-needed"));
+}
+
 static void test_thermal_safe_shutdown(void)
 {
     reset_env();
@@ -4739,6 +4915,7 @@ int main(void)
     test_touch_calibration_screen();
     test_usb_settings_backup_restore();
     test_backup_previous_fallback();
+    test_boot_restore_settings();
     test_thermal_safe_shutdown();
     test_thermal_auto_backup();
     test_auto_settings_backup();
