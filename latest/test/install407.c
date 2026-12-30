@@ -4,7 +4,7 @@
 #include <string.h>
 
 struct fake {
-    uint8_t flash[4096];
+    uint8_t flash[16384];
     uint8_t package[2048];
     size_t package_len;
     int package_read_fail;
@@ -342,7 +342,7 @@ static void test_install_confirm_trial(void)
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
 
-    /* Install failure on Jarmin write leaves stock selected and record intact. */
+    /* Install failure on Jarmin write leaves the existing record intact. */
     reset_fake();
     init_407();
     assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);

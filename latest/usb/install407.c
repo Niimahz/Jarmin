@@ -70,32 +70,6 @@ static int overlap(uint32_t a_off, uint32_t a_size, uint32_t b_off,
     return a_off < b_off + b_size && b_off < a_off + a_size;
 }
 
-static void serialize_header(const struct jr_install407_header *h,
-                             uint8_t out[JR_INSTALL407_HEADER_SIZE])
-{
-    clear_bytes(out, JR_INSTALL407_HEADER_SIZE);
-    put_le32(out, JR_INSTALL407_MAGIC);
-    put_le16(out + 4, 1);
-    put_le16(out + 6, JR_INSTALL407_HEADER_SIZE);
-    put_le32(out + 8, h->hwid);
-    put_le32(out + 12, h->garmin_version);
-    put_le32(out + 16, h->radio_release);
-    put_le32(out + 20, h->flags);
-    put_le32(out + 24, h->jarmin_load_address);
-    put_le32(out + 28, h->jarmin_entry);
-    put_le32(out + 32, h->jarmin_size);
-    put_le32(out + 36, h->jarmin_crc32);
-    put_le32(out + 40, h->jarmin_offset);
-    put_le32(out + 44, h->stock_cpu0_size);
-    put_le32(out + 48, h->stock_cpu0_crc32);
-    put_le32(out + 52, h->stock_cpu0_offset);
-    put_le32(out + 56, h->stock_gcd_size);
-    put_le32(out + 60, h->stock_gcd_crc32);
-    put_le32(out + 64, h->stock_gcd_offset);
-    put_le32(out + 68, h->package_size);
-    put_le32(out + 72, h->header_crc32);
-}
-
 static int parse_header(const uint8_t in[JR_INSTALL407_HEADER_SIZE],
                         struct jr_install407_header *h)
 {
