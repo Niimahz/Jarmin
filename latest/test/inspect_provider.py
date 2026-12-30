@@ -44,6 +44,9 @@ GROUPS = {
     'newlib': ('_exit', '__cxa_pure_virtual', '_kill', '_getpid', 'getuid',
                'geteuid', 'getgid', 'getegid', '_link', '_unlink', 'truncate',
                '_fini', '__getreent'),
+    'clock': ('j407_clock_enabled', 'j407_clock_sample', 'j407_time_update',
+              'j407_timed', 'j407_self', 'j407_calibrate_ticks'),
+    'bootvalid': ('rhb_boot_inputs_valid',),
 }
 
 REFS = {

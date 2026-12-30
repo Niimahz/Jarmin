@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [newlib, j407syms]
+        group: [clock, bootvalid]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -61,10 +61,10 @@ jobs:
           JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
         run: python3 -B test/private_inputs.py
       - name: Inspect integrated provider newlib/runtime contract
-        if: matrix.group == 'newlib' || matrix.group == 'j407syms'
+        if: matrix.group == 'newlib' || matrix.group == 'j407syms' || matrix.group == 'clock' || matrix.group == 'bootvalid'
         working-directory: latest
         run: python3 -B test/inspect_provider.py integrated-provider.LAB.o ${{ matrix.group }}
       - name: Inspect 4.07 firmware provider evidence
-        if: matrix.group != 'newlib' && matrix.group != 'j407syms'
+        if: matrix.group != 'newlib' && matrix.group != 'j407syms' && matrix.group != 'clock' && matrix.group != 'bootvalid'
         working-directory: latest
         run: python3 -B test/inspect_firmware.py stock.iso ${{ matrix.group }}
