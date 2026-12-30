@@ -9,6 +9,7 @@
 #include "oem407.h"
 #include "net407.h"
 #include "identity407.h"
+#include "apple_auth407.h"
 #include "button407.h"
 #include "settings407.h"
 #include "calibration407.h"
@@ -104,6 +105,13 @@ struct jr_assembly407_ops {
     size_t certificate_length;
     jr_identity407_signer signer;
     void *signer_ctx;
+    /* Optional manual-file Apple identity provider. When identity_files is
+     * set, the provider's certificate and signing-key files replace the raw
+     * certificate/signer fields above. Paths are passed to the file callback
+     * as configured; default provider paths apply when either path is NULL. */
+    const struct jr_apple_auth407_ops *identity_files;
+    const char *identity_certificate_path;
+    const char *identity_key_path;
     /* Factory Bluetooth and rear-camera platform callbacks. */
     int (*bluetooth_get)(void *, struct jr_oem407_bluetooth *);
     int (*bluetooth_set)(void *, const struct jr_oem407_bluetooth *);
@@ -176,6 +184,8 @@ struct jr_assembly407 {
     struct jr_oem407 oem;
     struct jr_net407 net;
     struct jr_identity407 identity;
+    struct jr_apple_auth407 apple_auth;
+    int apple_auth_enabled;
     struct jr_button407 button;
     struct jr_settings407 settings;
     struct jr_calibration407 calibration;

@@ -3609,6 +3609,78 @@ static void test_volume_keys_persistence(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+struct auth_file_fixture {
+    int missing_key;
+    unsigned calls;
+};
+
+static const uint8_t auth_test_cert[36] = {
+    0x30, 0x22, 0x30, 0x0e, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01,
+    0x30, 0x06, 0x06, 0x04, 0x2a, 0x86, 0x48, 0xce, 0x30, 0x0a,
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02,
+    0x03, 0x04, 0x00, 0xaa, 0xbb, 0xcc
+};
+static const char auth_test_key_hex[] =
+    "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721\n";
+
+static int auth_file_read(void *ctx, const char *path, uint8_t *buffer,
+                          size_t cap, size_t *length)
+{
+    struct auth_file_fixture *f = ctx;
+    f->calls++;
+    if (strcmp(path, "project/identity/cert.der") == 0) {
+        if (cap < sizeof auth_test_cert) return -2;
+        for (size_t i = 0; i < sizeof auth_test_cert; i++)
+            buffer[i] = auth_test_cert[i];
+        *length = sizeof auth_test_cert;
+        return 1;
+    }
+    if (strcmp(path, "/usb/identity/apple-key.hex") == 0) {
+        if (f->missing_key) return 0;
+        size_t n = strlen(auth_test_key_hex);
+        if (cap < n) return -2;
+        for (size_t i = 0; i < n; i++) buffer[i] =
+            (uint8_t)auth_test_key_hex[i];
+        *length = n;
+        return 1;
+    }
+    return 0;
+}
+
+static void test_identity_files(void)
+{
+    reset_env();
+    struct auth_file_fixture files = {0, 0};
+    struct jr_apple_auth407_ops file_ops = {&files, auth_file_read};
+    ops.identity_files = &file_ops;
+    ops.identity_certificate_path = "project/identity/cert.der";
+    ops.identity_key_path = "/usb/identity/apple-key.hex";
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base && base->identity.certificate && base->identity.sign_digest);
+    uint8_t cert[36];
+    assert(base->identity.certificate(base->identity.ctx, cert, sizeof cert)
+           == sizeof cert && memcmp(cert, auth_test_cert, sizeof cert) == 0);
+    uint8_t digest[32], signature[64];
+    for (unsigned i = 0; i < 32; i++) digest[i] = (uint8_t)(i + 1);
+    assert(base->identity.sign_digest(base->identity.ctx, digest, signature)
+           == 1 && f.signer_calls == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    files.missing_key = 1;
+    ops.identity_files = &file_ops;
+    ops.identity_certificate_path = "project/identity/cert.der";
+    ops.identity_key_path = "/usb/identity/apple-key.hex";
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_IDENTITY);
+    assert(st.stage_name && !strcmp(st.stage_name, "assembly-identity"));
+    assert(!jr_assembly407_booted(&a));
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -3637,6 +3709,7 @@ int main(void)
     test_ambient_backlight();
     test_display_settings_persistence();
     test_volume_keys_persistence();
+    test_identity_files();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

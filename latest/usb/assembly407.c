@@ -1160,6 +1160,34 @@ static int prepare_usbguard(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_identity(struct jr_assembly407 *a,
+                            const struct jr_assembly407_ops *ops)
+{
+    if (ops->identity_files) {
+        struct jr_apple_auth407_config cfg;
+        cfg.ops = ops->identity_files;
+        cfg.certificate_path = ops->identity_certificate_path;
+        cfg.key_path = ops->identity_key_path;
+        if (jr_apple_auth407_init(&a->apple_auth, &cfg) !=
+            JR_APPLE_AUTH407_OK)
+            return 0;
+        a->apple_auth_enabled = 1;
+        return 1;
+    }
+    return jr_identity407_init(&a->identity, ops->certificate,
+                               ops->certificate_length, ops->signer,
+                               ops->signer_ctx) == 0;
+}
+
+static const struct rhb_identity *active_identity(
+    const struct jr_assembly407 *a)
+{
+    if (!a) return NULL;
+    if (a->apple_auth_enabled)
+        return jr_apple_auth407_identity(&a->apple_auth);
+    return jr_identity407_identity(&a->identity);
+}
+
 static int prepare_bridge(struct jr_assembly407 *a,
                           const struct jr_assembly407_ops *ops)
 {
@@ -1167,7 +1195,7 @@ static int prepare_bridge(struct jr_assembly407 *a,
         ops->height <= 0 || ops->fps <= 0 || !ops->open_phone ||
         !ops->close_phone) return 0;
     const struct rhb_net *net = jr_net407_net(&a->net);
-    const struct rhb_identity *id = jr_identity407_identity(&a->identity);
+    const struct rhb_identity *id = active_identity(a);
     if (!net || !id) return 0;
     struct jr_bridge407_ops *o = &a->bridge_ops;
     o->ctx = a;
@@ -1214,9 +1242,7 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_INPUT, "assembly-input");
     clear_bytes(a, sizeof *a);
     a->ops = ops;
-    if (jr_identity407_init(&a->identity, ops->certificate,
-                            ops->certificate_length, ops->signer,
-                            ops->signer_ctx) != 0)
+    if (!prepare_identity(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_IDENTITY,
                     "assembly-identity");
     if (jr_net407_init(&a->net, &ops->net) != 0)
