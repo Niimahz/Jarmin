@@ -17,6 +17,9 @@ struct fake {
     int boot_seen, usb_seen, auth_seen, pnd_seen;
     int display_seen, audio_seen, network_seen, errors_seen, backup_seen;
     int dash_seen, time5000_seen, time20000_seen, reason_ok_seen;
+    int save_button_seen, report_saved_seen, save_failed_seen;
+    int unconfigured_seen;
+    int save_result, save_calls;
     int green_circles, red_circles, yellow_circles;
     uint32_t clear_color;
     int touch_available, touch_pressed, touch_error;
@@ -88,6 +91,10 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "T=5000ms")) f.time5000_seen = 1;
     if (!strcmp(text, "T=20000ms")) f.time20000_seen = 1;
     if (!strcmp(text, "ok")) f.reason_ok_seen = 1;
+    if (!strcmp(text, "SAVE REPORT")) f.save_button_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
+    if (!strcmp(text, "SAVE FAILED")) f.save_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.unconfigured_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -124,6 +131,13 @@ static int collect_cb(void *ctx, struct jr_selftest407_snapshot *out)
     return 1;
 }
 
+static int save_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.save_calls++;
+    return f.save_result;
+}
+
 static void reset_fake(void)
 {
     memset(&f, 0, sizeof f);
@@ -132,6 +146,7 @@ static void reset_fake(void)
     f.width = 640;
     f.height = 480;
     f.collect_result = 1;
+    f.save_result = 1;
     ops.ctx = &f;
     ops.width = f.width;
     ops.height = f.height;
@@ -144,6 +159,7 @@ static void reset_fake(void)
     ops.touch_read = touch_cb;
     ops.time_ms = time_cb;
     ops.collect = collect_cb;
+    ops.save_report = save_cb;
     for (unsigned i = 0; i < JR_SELFTEST407_ROWS; i++) {
         f.snapshot.rows[i].status = JR_SELFTEST407_PASS;
         f.snapshot.rows[i].reason = "ok";
@@ -178,10 +194,13 @@ static void test_init_validation(void)
     assert(!strcmp(jr_selftest407_row_reason(&s, 0), "waiting"));
     assert(jr_selftest407_row_checked_ms(&s, 0) == 0);
     assert(jr_selftest407_error_count(&s) == 0);
+    assert(jr_selftest407_feedback(&s) == JR_SELFTEST407_FEEDBACK_READY);
     assert(jr_selftest407_update(&s) == 0);
     assert(jr_selftest407_close(&s) == 0);
     assert(jr_selftest407_running(NULL) == 0);
     assert(jr_selftest407_status(NULL) == JR_SELFTEST407_UNKNOWN);
+    assert(jr_selftest407_feedback(NULL) ==
+           JR_SELFTEST407_FEEDBACK_READY);
     assert(jr_selftest407_row_status(NULL, 0) == JR_SELFTEST407_UNKNOWN);
     assert(!strcmp(jr_selftest407_row_reason(NULL, 0), ""));
     assert(jr_selftest407_row_checked_ms(NULL, 0) == 0);
@@ -202,6 +221,7 @@ static void test_open_pass_render(void)
            f.present_calls == 1);
     assert(f.clear_color == JR_SELFTEST407_BG);
     assert(f.header_seen && f.exit_seen && f.rerun_seen && f.pass_seen);
+    assert(f.save_button_seen);
     assert(f.errors0_seen && f.boot_seen && f.usb_seen && f.dash_seen &&
            f.auth_seen &&
            f.pnd_seen && f.display_seen && f.audio_seen && f.network_seen &&
@@ -342,6 +362,86 @@ static void test_touch_rerun(void)
     assert(jr_selftest407_close(&s) == 1);
 }
 
+static void tap_at(int x, int y)
+{
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 1;
+    assert(jr_selftest407_update(&s) == 1);
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 0;
+    assert(jr_selftest407_update(&s) == 1);
+    assert(s.touch_down == 0);
+}
+
+static void test_touch_save_report(void)
+{
+    reset_fake();
+    f.time_now = 1000;
+    assert(jr_selftest407_init(&s, &ops) == 0);
+    assert(jr_selftest407_open(&s) == 1);
+    assert(jr_selftest407_feedback(&s) == JR_SELFTEST407_FEEDBACK_READY);
+    assert(s.save_x > 0 && s.save_y > 0 && s.save_w > 0 && s.save_h > 0);
+    assert(s.save_x + s.save_w <= s.rerun_x);
+    int x = s.save_x + s.save_w / 2;
+    int y = s.save_y + s.save_h / 2;
+    unsigned renders = s.renders;
+    unsigned refreshes = s.refreshes;
+
+    tap_at(x, y);
+    assert(f.save_calls == 1);
+    assert(s.save_attempts == 1 && s.save_ok == 1);
+    assert(s.save_errors == 0 && s.save_unavailable == 0);
+    assert(jr_selftest407_feedback(&s) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_OK);
+    assert(f.report_saved_seen);
+    assert(s.renders == renders + 1 && s.refreshes == refreshes);
+    assert(s.reruns == 0 && jr_selftest407_running(&s));
+
+    f.save_result = 0;
+    tap_at(x, y);
+    assert(f.save_calls == 2);
+    assert(s.save_attempts == 2 && s.save_errors == 1);
+    assert(jr_selftest407_feedback(&s) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_FAILED);
+    assert(f.save_failed_seen);
+    assert(jr_selftest407_running(&s));
+    f.time_now = 3000;
+    assert(jr_selftest407_refresh(&s) == 1);
+    assert(jr_selftest407_row_checked_ms(&s, 0) == 3000);
+
+    f.save_result = -1;
+    tap_at(x, y);
+    assert(s.save_attempts == 3 && s.save_unavailable == 1);
+    assert(jr_selftest407_feedback(&s) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE);
+    assert(f.unconfigured_seen);
+    assert(jr_selftest407_running(&s));
+    assert(jr_selftest407_close(&s) == 1);
+
+    /* Reopening clears the old feedback; a missing callback reports
+     * unavailable and RERUN is unaffected. */
+    ops.save_report = NULL;
+    assert(jr_selftest407_open(&s) == 1);
+    assert(jr_selftest407_feedback(&s) == JR_SELFTEST407_FEEDBACK_READY);
+    x = s.save_x + s.save_w / 2;
+    y = s.save_y + s.save_h / 2;
+    tap_at(x, y);
+    assert(s.save_attempts == 4 && s.save_unavailable == 2);
+    assert(jr_selftest407_feedback(&s) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE);
+    assert(jr_selftest407_running(&s));
+    int rx = s.rerun_x + s.rerun_w / 2;
+    int ry = s.rerun_y + s.rerun_h / 2;
+    unsigned before_reruns = s.reruns;
+    tap_at(rx, ry);
+    assert(s.reruns == before_reruns + 1 && s.save_attempts == 4);
+    assert(jr_selftest407_close(&s) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
@@ -349,7 +449,8 @@ int main(void)
     test_mixed_status_and_refresh();
     test_collect_failure();
     test_touch_rerun();
+    test_touch_save_report();
     puts("PASS selftest407: self-test screen rows, summary, timestamps, "
-         "touch re-run and close");
+         "touch report save, re-run and close");
     return 0;
 }

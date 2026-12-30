@@ -18,6 +18,7 @@
 #include "usbguard407.h"
 #include "volkey407.h"
 #include "selftest407.h"
+#include "selftestreport407.h"
 #include "eventlog407.h"
 #include "idle407.h"
 #include "autobackup407.h"
@@ -277,6 +278,7 @@ struct jr_assembly407 {
     int eventlogscreen_enabled;
     int statusscreen_enabled;
     int statusreport_enabled;
+    int selftestreport_enabled;
     int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
@@ -310,6 +312,7 @@ struct jr_assembly407 {
     struct jr_eventlogscreen407 eventlogscreen;
     struct jr_statusscreen407 statusscreen;
     struct jr_statusreport407 statusreport;
+    struct jr_selftestreport407 selftestreport;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
     struct jr_backupscreen407 backupscreen;
@@ -331,6 +334,7 @@ struct jr_assembly407 {
     struct jr_eventlogscreen407_ops eventlogscreen_ops;
     struct jr_statusscreen407_ops statusscreen_ops;
     struct jr_statusreport407_ops statusreport_ops;
+    struct jr_selftestreport407_ops selftestreport_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
     struct jr_backupscreen407_ops backupscreen_ops;

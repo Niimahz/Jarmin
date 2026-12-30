@@ -8,9 +8,10 @@
  * count), ten status rows (boot, USB front, USB dashboard, Apple auth, PND
  * session, display/touch, audio/mic, network, settings backup, last errors)
  * with pass/fail/unknown icon, short reason and last-checked timestamp, plus
- * a bottom hint for the OEM exit key and a touch "RE-RUN" button. The
- * collector callback supplies the status snapshot; screen, touch and time
- * callbacks are platform supplied. */
+ * a bottom hint for the OEM exit key, touch "SAVE REPORT" and "RE-RUN"
+ * buttons and a report-save feedback line. The collector callback supplies
+ * the status snapshot; screen, touch and time callbacks are platform
+ * supplied. */
 enum {
     JR_SELFTEST407_BG = 0x0841,
     JR_SELFTEST407_CARD = 0x18E3,
@@ -28,6 +29,13 @@ enum jr_selftest407_status {
     JR_SELFTEST407_UNKNOWN = 0,
     JR_SELFTEST407_PASS = 1,
     JR_SELFTEST407_FAIL = 2
+};
+
+enum jr_selftest407_feedback {
+    JR_SELFTEST407_FEEDBACK_READY = 0,
+    JR_SELFTEST407_FEEDBACK_SAVE_OK = 1,
+    JR_SELFTEST407_FEEDBACK_SAVE_FAILED = 2,
+    JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE = 3
 };
 
 enum jr_selftest407_row_id {
@@ -71,6 +79,9 @@ struct jr_selftest407_ops {
     uint32_t (*time_ms)(void *);
     /* Fill all rows and summary error count; 1 on success, 0 unavailable. */
     int (*collect)(void *, struct jr_selftest407_snapshot *out);
+    /* Optional self-test report save: 1 on success, 0 on USB file error, -1
+     * when the USB path or file callbacks are unavailable. */
+    int (*save_report)(void *);
 };
 
 struct jr_selftest407 {
@@ -82,10 +93,12 @@ struct jr_selftest407 {
     char row_reason[JR_SELFTEST407_ROWS][JR_SELFTEST407_REASON_MAX];
     uint32_t row_checked_ms[JR_SELFTEST407_ROWS];
     unsigned error_count;
-    int overall_status;
+    int overall_status, feedback;
+    int save_x, save_y, save_w, save_h;
     int rerun_x, rerun_y, rerun_w, rerun_h;
     unsigned refreshes, renders, present_errors;
     unsigned touch_events, touch_errors, reruns, collect_errors;
+    unsigned save_attempts, save_ok, save_errors, save_unavailable;
 };
 
 int jr_selftest407_init(struct jr_selftest407 *,
@@ -95,11 +108,13 @@ int jr_selftest407_close(struct jr_selftest407 *);
 /* Re-read the collector snapshot and redraw if open. Returns 1 when the
  * snapshot was collected, 0 when unavailable. */
 int jr_selftest407_refresh(struct jr_selftest407 *);
-/* Poll touch for the RE-RUN button while open. Returns 1 while open and
- * processed, 0 when closed/not open, -1 on input or touch-read error. */
+/* Poll touch for the SAVE REPORT and RE-RUN buttons while open. Returns 1
+ * while open and processed, 0 when closed/not open, -1 on input or touch-read
+ * error. */
 int jr_selftest407_update(struct jr_selftest407 *);
 int jr_selftest407_running(const struct jr_selftest407 *);
 int jr_selftest407_status(const struct jr_selftest407 *);
+int jr_selftest407_feedback(const struct jr_selftest407 *);
 int jr_selftest407_row_status(const struct jr_selftest407 *, unsigned row);
 const char *jr_selftest407_row_reason(const struct jr_selftest407 *,
                                       unsigned row);

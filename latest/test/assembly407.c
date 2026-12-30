@@ -73,6 +73,8 @@ struct fake {
     int selftest_header_seen, selftest_exit_seen, selftest_rerun_seen;
     int selftest_pass_seen, selftest_fail_seen, selftest_unknown_seen;
     int selftest_backup_seen;
+    int selftest_save_seen, selftest_report_saved_seen;
+    int selftest_save_failed_seen, selftest_unconfigured_seen;
     int bs_header_seen, bs_last_seen, bs_no_backup_seen;
     int bs_unconfigured_seen, bs_unavailable_seen;
     int bs_backup_button_seen, bs_restore_button_seen, bs_exit_seen;
@@ -141,6 +143,13 @@ struct fake {
     int backup_status_close_write_calls;
     int backup_status_open_write_fail, backup_status_write_fail;
     int backup_writing_status;
+    uint8_t backup_selftest_data[JR_SELFTESTREPORT407_PACKAGE_SIZE];
+    size_t backup_selftest_length;
+    int backup_selftest_present;
+    int backup_selftest_open_write_calls, backup_selftest_write_calls;
+    int backup_selftest_close_write_calls;
+    int backup_selftest_open_write_fail, backup_selftest_write_fail;
+    int backup_writing_selftest;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -722,9 +731,17 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "ready")) f.ss_ready_seen = 1;
     if (!strcmp(text, "no phone")) f.ss_no_phone_seen = 1;
     if (!strcmp(text, "EXPORT REPORT")) f.ss_export_seen = 1;
-    if (!strcmp(text, "REPORT SAVED")) f.ss_report_saved_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) {
+        f.ss_report_saved_seen = 1;
+        f.selftest_report_saved_seen = 1;
+    }
     if (!strcmp(text, "EXPORT FAILED")) f.ss_export_failed_seen = 1;
-    if (!strcmp(text, "USB NOT CONFIGURED")) f.ss_unconfigured_seen = 1;
+    if (!strcmp(text, "SAVE REPORT")) f.selftest_save_seen = 1;
+    if (!strcmp(text, "SAVE FAILED")) f.selftest_save_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) {
+        f.ss_unconfigured_seen = 1;
+        f.selftest_unconfigured_seen = 1;
+    }
 }
 
 static int screen_present(void *ctx)
@@ -739,10 +756,12 @@ static int backup_path_kind(const char *path)
     assert(path && (!strcmp(path, "settings.bak") ||
                     !strcmp(path, "settings.bak.prev") ||
                     !strcmp(path, "settings.bak.log") ||
-                    !strcmp(path, "settings.bak.status")));
+                    !strcmp(path, "settings.bak.status") ||
+                    !strcmp(path, "settings.bak.selftest")));
     if (!strcmp(path, "settings.bak.prev")) return 1;
     if (!strcmp(path, "settings.bak.log")) return 2;
     if (!strcmp(path, "settings.bak.status")) return 3;
+    if (!strcmp(path, "settings.bak.selftest")) return 4;
     return 0;
 }
 
@@ -753,6 +772,14 @@ static int backup_open_write(void *ctx, const char *path)
     f.backup_writing_prev = kind == 1;
     f.backup_writing_log = kind == 2;
     f.backup_writing_status = kind == 3;
+    f.backup_writing_selftest = kind == 4;
+    if (kind == 4) {
+        f.backup_selftest_open_write_calls++;
+        if (f.backup_selftest_open_write_fail) return 0;
+        f.backup_selftest_length = 0;
+        f.backup_selftest_present = 0;
+        return 1;
+    }
     if (kind == 3) {
         f.backup_status_open_write_calls++;
         if (f.backup_status_open_write_fail) return 0;
@@ -785,6 +812,15 @@ static int backup_open_write(void *ctx, const char *path)
 static int backup_write(void *ctx, const uint8_t *data, size_t length)
 {
     assert(ctx == &f && data);
+    if (f.backup_writing_selftest) {
+        f.backup_selftest_write_calls++;
+        if (f.backup_selftest_write_fail) return 0;
+        assert(length <= sizeof f.backup_selftest_data);
+        memcpy(f.backup_selftest_data, data, length);
+        f.backup_selftest_length = length;
+        f.backup_selftest_present = 1;
+        return 1;
+    }
     if (f.backup_writing_status) {
         f.backup_status_write_calls++;
         if (f.backup_status_write_fail) return 0;
@@ -823,7 +859,8 @@ static int backup_write(void *ctx, const uint8_t *data, size_t length)
 static void backup_close_write(void *ctx)
 {
     assert(ctx == &f);
-    if (f.backup_writing_status) f.backup_status_close_write_calls++;
+    if (f.backup_writing_selftest) f.backup_selftest_close_write_calls++;
+    else if (f.backup_writing_status) f.backup_status_close_write_calls++;
     else if (f.backup_writing_log) f.backup_log_close_write_calls++;
     else if (f.backup_writing_prev) f.backup_prev_close_write_calls++;
     else f.backup_close_write_calls++;
@@ -4960,6 +4997,234 @@ static void test_selftest_backup_status(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void selftest_screen_tap(int x, int y)
+{
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 1;
+    assert(jr_assembly407_selftest_update(&a) == 1);
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 0;
+    assert(jr_assembly407_selftest_update(&a) == 1);
+}
+
+static void test_selftest_report_export(void)
+{
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.selftest_enabled && a.selftestreport_enabled &&
+           a.selftestreport.active && a.backup_enabled &&
+           a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(f.selftest_save_seen && f.selftest_rerun_seen);
+    assert(jr_selftest407_feedback(&a.selftest) ==
+           JR_SELFTEST407_FEEDBACK_READY);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_PASS);
+    assert(!strcmp(
+        a.selftest.row_reason[JR_SELFTEST407_ROW_USB_DASHBOARD],
+        "slot0 route ok"));
+    int sx = a.selftest.save_x + a.selftest.save_w / 2;
+    int sy = a.selftest.save_y + a.selftest.save_h / 2;
+    int rx = a.selftest.rerun_x + a.selftest.rerun_w / 2;
+    int ry = a.selftest.rerun_y + a.selftest.rerun_h / 2;
+    assert(sx > 0 && sy > 0 && rx > sx && ry > 0);
+    unsigned events = jr_assembly407_eventlog_count(&a);
+    selftest_screen_tap(sx, sy);
+    assert(a.selftestreport.exports == 1 &&
+           a.selftestreport.errors == 0);
+    assert(f.backup_selftest_open_write_calls == 1 &&
+           f.backup_selftest_write_calls == 1 &&
+           f.backup_selftest_close_write_calls == 1 &&
+           f.backup_selftest_present);
+    assert(f.backup_selftest_length ==
+           JR_SELFTESTREPORT407_PACKAGE_SIZE);
+    const uint8_t *blob = f.backup_selftest_data;
+    assert(blob[0] == 'J' && blob[1] == 'S' && blob[2] == 'T' &&
+           blob[3] == '1');
+    assert(blob[4] == JR_SELFTESTREPORT407_VERSION);
+    assert(blob[5] == JR_SELFTEST407_ROWS);
+    assert(blob[6] == JR_SELFTEST407_REASON_MAX);
+    assert(blob[7] == 1);
+    assert(blob[8] == (1000 & 0xff) && blob[9] == ((1000 >> 8) & 0xff) &&
+           blob[10] == 0 && blob[11] == 0);
+    const uint8_t *body = blob + JR_SELFTESTREPORT407_HEADER_SIZE;
+    assert(body[0] == (uint8_t)a.selftest.overall_status);
+    assert(body[1] == (uint8_t)(a.selftest.error_count & 0xff) &&
+           body[2] == (uint8_t)((a.selftest.error_count >> 8) & 0xff) &&
+           body[3] == 0 && body[4] == 0);
+    assert(body[5] == (uint8_t)a.selftest.row_status[
+               JR_SELFTEST407_ROW_USB_DASHBOARD]);
+    assert(!strcmp((const char *)(body + 6),
+                   a.selftest.row_reason[
+                       JR_SELFTEST407_ROW_USB_DASHBOARD]));
+    const uint8_t *rows = body + JR_SELFTESTREPORT407_BODY_FIXED_SIZE;
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        const uint8_t *entry =
+            rows + row * JR_SELFTESTREPORT407_ROW_SIZE;
+        assert(entry[0] == (uint8_t)a.selftest.row_status[row]);
+        uint32_t time = (uint32_t)entry[1] |
+            ((uint32_t)entry[2] << 8) | ((uint32_t)entry[3] << 16) |
+            ((uint32_t)entry[4] << 24);
+        assert(time == a.selftest.row_checked_ms[row]);
+        assert(!strcmp((const char *)(entry + 5),
+                       a.selftest.row_reason[row]));
+    }
+    assert(jr_selftest407_feedback(&a.selftest) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_OK);
+    assert(f.selftest_report_saved_seen);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    struct jr_eventlog407_record rows_log[JR_EVENTLOG407_MAX_RECORDS];
+    int count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_OK &&
+           rows_log[count - 1].code == 0);
+
+    /* A USB open failure is shown on screen and logged; refresh and close
+     * still work. */
+    unsigned refreshes = a.selftest.refreshes;
+    f.backup_selftest_open_write_fail = 1;
+    selftest_screen_tap(sx, sy);
+    assert(a.selftestreport.exports == 1 &&
+           a.selftestreport.errors == 1);
+    assert(f.backup_selftest_open_write_calls == 2 &&
+           f.backup_selftest_write_calls == 1 &&
+           f.backup_selftest_close_write_calls == 1);
+    assert(jr_selftest407_feedback(&a.selftest) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_FAILED);
+    assert(f.selftest_save_failed_seen);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR &&
+           rows_log[count - 1].code ==
+               JR_SELFTESTREPORT407_ERR_FILE &&
+           rows_log[count - 1].repeat == 1);
+    selftest_screen_tap(rx, ry);
+    assert(a.selftest.refreshes == refreshes + 1);
+    assert(jr_assembly407_selftest_running(&a));
+
+    /* A USB write failure closes the file, reports failure and keeps the
+     * screen usable and OEM return intact. */
+    f.backup_selftest_open_write_fail = 0;
+    f.backup_selftest_write_fail = 1;
+    selftest_screen_tap(sx, sy);
+    assert(a.selftestreport.exports == 1 &&
+           a.selftestreport.errors == 2);
+    assert(f.backup_selftest_open_write_calls == 3 &&
+           f.backup_selftest_write_calls == 2 &&
+           f.backup_selftest_close_write_calls == 2);
+    assert(jr_selftest407_feedback(&a.selftest) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_FAILED);
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR &&
+           rows_log[count - 1].code ==
+               JR_SELFTESTREPORT407_ERR_FILE &&
+           rows_log[count - 1].repeat == 2);
+    int rear_before = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int stage = jr_oem407_stage(&a.oem);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_selftest_running(&a) &&
+           !a.display.idle_inhibited);
+    assert(f.rear == rear_before && f.rear_set_calls == rear_sets);
+    assert(jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup path gives a clear screen message and logs the failure. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_path = "";
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.selftest_enabled && !a.selftestreport_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    events = jr_assembly407_eventlog_count(&a);
+    sx = a.selftest.save_x + a.selftest.save_w / 2;
+    sy = a.selftest.save_y + a.selftest.save_h / 2;
+    selftest_screen_tap(sx, sy);
+    assert(a.selftest.save_attempts == 1 &&
+           a.selftest.save_unavailable == 1 &&
+           a.selftest.save_errors == 0);
+    assert(f.selftest_unconfigured_seen);
+    assert(jr_selftest407_feedback(&a.selftest) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE);
+    assert(f.backup_selftest_open_write_calls == 0);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR &&
+           rows_log[count - 1].code ==
+               JR_SELFTESTREPORT407_ERR_INPUT);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing USB file callbacks also show the clear unconfigured message. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    ops.backup_path = NULL;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.selftest_enabled && !a.backup_enabled &&
+           !a.selftestreport_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    sx = a.selftest.save_x + a.selftest.save_w / 2;
+    sy = a.selftest.save_y + a.selftest.save_h / 2;
+    selftest_screen_tap(sx, sy);
+    assert(a.selftest.save_attempts == 1 &&
+           a.selftest.save_unavailable == 1 &&
+           f.selftest_unconfigured_seen);
+    assert(jr_selftest407_feedback(&a.selftest) ==
+           JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void backup_screen_tap(int x, int y)
 {
     f.touch_available = 1;
@@ -6723,6 +6988,7 @@ int main(void)
     test_selftest_screen();
     test_selftest_dashboard_probe();
     test_selftest_backup_status();
+    test_selftest_report_export();
     test_backup_screen();
     test_factory_reset();
     test_eventlog_screen();

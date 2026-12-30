@@ -145,6 +145,16 @@ static void status_report_event(struct jr_assembly407 *a, int result)
         eventlog_note(a, JR_EVENTLOG407_EVENT_STATUS_REPORT_ERROR, result);
 }
 
+static void selftest_report_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_SELFTESTREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_SELFTEST_REPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR,
+                      result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -2561,6 +2571,61 @@ static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
     return 1;
 }
 
+static void selftest_report_fill(const struct jr_assembly407 *a,
+                                 struct jr_selftestreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    out->overall = a->selftest.overall_status;
+    out->error_count = a->selftest.error_count;
+    out->updated_ms = a->selftest.last_refresh_ms;
+    out->have_time = screen_clock_configured(a->ops) &&
+        a->selftest.ops && a->selftest.ops->time_ms ? 1 : 0;
+    unsigned dashboard = JR_SELFTEST407_ROW_USB_DASHBOARD;
+    out->dashboard_status = a->selftest.row_status[dashboard];
+    size_t n = 0;
+    while (a->selftest.row_reason[dashboard][n] &&
+           n + 1 < JR_SELFTEST407_REASON_MAX) {
+        out->dashboard_reason[n] =
+            a->selftest.row_reason[dashboard][n];
+        n++;
+    }
+    out->dashboard_reason[n] = 0;
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        out->row_status[row] = a->selftest.row_status[row];
+        out->row_checked_ms[row] = a->selftest.row_checked_ms[row];
+        n = 0;
+        while (a->selftest.row_reason[row][n] &&
+               n + 1 < JR_SELFTEST407_REASON_MAX) {
+            out->row_reason[row][n] = a->selftest.row_reason[row][n];
+            n++;
+        }
+        out->row_reason[row][n] = 0;
+    }
+}
+
+static int selftest_save_report(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->selftest_enabled) return -1;
+    if (!a->selftestreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        selftest_report_event(a, JR_SELFTESTREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_SELFTESTREPORT407_PATH_MAX];
+    if (!jr_selftestreport407_path(a->ops->backup_path, path, sizeof path)) {
+        selftest_report_event(a, JR_SELFTESTREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_selftestreport407_data data;
+    selftest_report_fill(a, &data);
+    int result = jr_selftestreport407_export(&a->selftestreport, &data,
+                                             path);
+    selftest_report_event(a, result);
+    if (result == JR_SELFTESTREPORT407_OK) return 1;
+    return result == JR_SELFTESTREPORT407_ERR_INPUT ? -1 : 0;
+}
+
 static int prepare_eventlog(struct jr_assembly407 *a,
                             const struct jr_assembly407_ops *ops)
 {
@@ -2647,6 +2712,7 @@ static int prepare_selftest(struct jr_assembly407 *a,
     o->touch_read = platform_selftest_touch_read;
     o->time_ms = platform_selftest_time_ms;
     o->collect = selftest_collect;
+    o->save_report = selftest_save_report;
     if (jr_selftest407_init(&a->selftest, o) != 0) return 0;
     a->selftest_enabled = 1;
     return 1;
@@ -2851,6 +2917,20 @@ static int prepare_statusreport(struct jr_assembly407 *a,
     o->close_write = platform_backup_close_write;
     if (jr_statusreport407_init(&a->statusreport, o) == 0)
         a->statusreport_enabled = 1;
+    return 1;
+}
+
+static int prepare_selftestreport(struct jr_assembly407 *a,
+                                  const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_selftestreport407_ops *o = &a->selftestreport_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_selftestreport407_init(&a->selftestreport, o) == 0)
+        a->selftestreport_enabled = 1;
     return 1;
 }
 
@@ -3093,6 +3173,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_statusreport(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
                     "assembly-status-report");
+    if (!prepare_selftestreport(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-selftest-report");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))

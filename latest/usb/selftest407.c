@@ -92,6 +92,28 @@ static uint32_t status_color(int status)
     return JR_SELFTEST407_YELLOW;
 }
 
+static const char *feedback_text(int feedback)
+{
+    switch (feedback) {
+    case JR_SELFTEST407_FEEDBACK_SAVE_OK: return "REPORT SAVED";
+    case JR_SELFTEST407_FEEDBACK_SAVE_FAILED: return "SAVE FAILED";
+    case JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE:
+        return "USB NOT CONFIGURED";
+    default: return "";
+    }
+}
+
+static uint32_t feedback_color(int feedback)
+{
+    if (feedback == JR_SELFTEST407_FEEDBACK_SAVE_OK)
+        return JR_SELFTEST407_GREEN;
+    if (feedback == JR_SELFTEST407_FEEDBACK_SAVE_FAILED)
+        return JR_SELFTEST407_RED;
+    if (feedback == JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE)
+        return JR_SELFTEST407_YELLOW;
+    return JR_SELFTEST407_GRAY;
+}
+
 static const char *default_reason(int status)
 {
     if (status == JR_SELFTEST407_PASS) return "ok";
@@ -144,8 +166,13 @@ static void render(struct jr_selftest407 *s)
     if (footer_h < 12) footer_h = 12;
     if (footer_h > 32) footer_h = 32;
     int footer_y = height - margin - footer_h;
+    int feedback_h = 10;
+    if (feedback_h > footer_h) feedback_h = footer_h;
+    int feedback_y = footer_y - feedback_h - 2;
+    if (feedback_y < summary_y + summary_h)
+        feedback_y = summary_y + summary_h;
     int rows_start = summary_y + summary_h + 2;
-    int rows_area = footer_y - rows_start - 2;
+    int rows_area = feedback_y - rows_start - 2;
     if (rows_area < (int)JR_SELFTEST407_ROWS * 8)
         rows_area = (int)JR_SELFTEST407_ROWS * 8;
     int row_h = rows_area / (int)JR_SELFTEST407_ROWS;
@@ -176,6 +203,13 @@ static void render(struct jr_selftest407 *s)
                   status_color(s->overall_status), summary_scale);
     draw_centered(s, errors, summary_line + 8 * summary_scale + 2,
                   JR_SELFTEST407_WHITE, 1);
+    if (s->feedback != JR_SELFTEST407_FEEDBACK_READY) {
+        int text_y = feedback_y;
+        if (text_y + 8 > footer_y)
+            text_y = footer_y > 8 ? footer_y - 8 : 0;
+        draw_centered(s, feedback_text(s->feedback), text_y,
+                      feedback_color(s->feedback), 1);
+    }
 
     for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
         int y = rows_start + (int)row * row_h;
@@ -252,6 +286,25 @@ static void render(struct jr_selftest407 *s)
     s->rerun_y = footer_y;
     s->rerun_w = button_w;
     s->rerun_h = footer_h;
+    const char *save_label = "SAVE REPORT";
+    int save_label_w = text_length(save_label) * 6;
+    int save_pad = width < 360 ? 2 : 16;
+    int save_gap = width < 360 ? 2 : 6;
+    int save_w = save_label_w + save_pad * 2;
+    if (save_w > width / 2) save_w = width / 2;
+    if (save_w < save_label_w + 4) save_w = save_label_w + 4;
+    int save_x = button_x - save_gap - save_w;
+    if (save_x < margin + 4) save_x = margin + 4;
+    s->save_x = save_x;
+    s->save_y = footer_y;
+    s->save_w = save_w;
+    s->save_h = footer_h;
+    o->fill_rect(o->ctx, save_x, footer_y, save_w, footer_h,
+                 JR_SELFTEST407_BUTTON);
+    int save_text_x = save_x + (save_w - save_label_w) / 2;
+    if (save_text_x < 0) save_text_x = 0;
+    o->draw_text(o->ctx, save_text_x, hint_y, save_label,
+                 JR_SELFTEST407_WHITE, 1);
     o->fill_rect(o->ctx, button_x, footer_y, button_w, footer_h,
                  JR_SELFTEST407_BUTTON);
     int button_text_x = button_x + (button_w - label_w) / 2;
@@ -292,6 +345,12 @@ int jr_selftest407_running(const struct jr_selftest407 *s)
 int jr_selftest407_status(const struct jr_selftest407 *s)
 {
     return s && s->active ? s->overall_status : JR_SELFTEST407_UNKNOWN;
+}
+
+int jr_selftest407_feedback(const struct jr_selftest407 *s)
+{
+    return s && s->active ? s->feedback :
+        JR_SELFTEST407_FEEDBACK_READY;
 }
 
 int jr_selftest407_row_status(const struct jr_selftest407 *s, unsigned row)
@@ -372,6 +431,7 @@ int jr_selftest407_open(struct jr_selftest407 *s)
     if (!s || !s->active || !s->ops) return 0;
     s->open = 1;
     s->touch_down = 0;
+    s->feedback = JR_SELFTEST407_FEEDBACK_READY;
     (void)jr_selftest407_refresh(s);
     s->opened_ms = s->last_refresh_ms;
     if (s->renders == 0) render(s);
@@ -409,6 +469,26 @@ int jr_selftest407_update(struct jr_selftest407 *s)
                     (int)y < s->rerun_y + s->rerun_h) {
                     s->reruns++;
                     (void)jr_selftest407_refresh(s);
+                } else if ((int)x >= s->save_x && (int)y >= s->save_y &&
+                           (int)x < s->save_x + s->save_w &&
+                           (int)y < s->save_y + s->save_h) {
+                    s->save_attempts++;
+                    int result = s->ops->save_report ?
+                        s->ops->save_report(s->ops->ctx) : -1;
+                    if (result == 1) {
+                        s->save_ok++;
+                        s->feedback =
+                            JR_SELFTEST407_FEEDBACK_SAVE_OK;
+                    } else if (result < 0) {
+                        s->save_unavailable++;
+                        s->feedback =
+                            JR_SELFTEST407_FEEDBACK_SAVE_UNAVAILABLE;
+                    } else {
+                        s->save_errors++;
+                        s->feedback =
+                            JR_SELFTEST407_FEEDBACK_SAVE_FAILED;
+                    }
+                    render(s);
                 }
             }
         } else {
