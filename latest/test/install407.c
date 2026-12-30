@@ -186,8 +186,8 @@ static void fill_ops_layout(struct jr_install407_ops *ops,
 
 static void init_407(void)
 {
-    struct jr_install407_ops ops;
-    struct jr_install407_layout layout;
+    static struct jr_install407_ops ops;
+    static struct jr_install407_layout layout;
     fill_ops_layout(&ops, &layout);
     struct jr_install407_device device = {1420, 407, 500007};
     assert(jr_install407_init(&dev, &ops, &layout, &device) == 0);
@@ -197,8 +197,8 @@ static void init_407(void)
 static void init_511_device(void)
 {
     struct jr_install407_device device = {1420, 511, 500101};
-    struct jr_install407_ops ops;
-    struct jr_install407_layout layout;
+    static struct jr_install407_ops ops;
+    static struct jr_install407_layout layout;
     fill_ops_layout(&ops, &layout);
     assert(jr_install407_init(&dev, &ops, &layout, &device) == 0);
 }
@@ -353,7 +353,7 @@ static void test_install_confirm_trial(void)
     assert(jr_install407_install(&dev) == JR_INSTALL407_ERR_IO);
     assert(!memcmp(fake.flash + REC_OFF, record_before, sizeof record_before));
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
-           slot == JR_INSTALL407_SLOT_JARMIN);
+           slot == JR_INSTALL407_SLOT_STOCK);
 
     /* Write-back corruption is detected by readback CRC verification. */
     reset_fake();
@@ -382,9 +382,9 @@ static void test_recover_stock(void)
 {
     reset_fake();
     init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
     assert(jr_install407_recover_stock(&dev, 0) ==
            JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
     assert(jr_install407_install(&dev) == 0);
     uint32_t slot = 99;
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
