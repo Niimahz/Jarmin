@@ -833,13 +833,11 @@ static void build_interface(struct jr_provider407 *p)
     i->io_slots[8] = (uintptr_t)io_time;
 }
 
-int jr_provider407_boot(struct jr_provider407 *p,
-                        const struct jr_provider407_boot_input *input,
-                        struct jr_front_client *client,
-                        const struct jr_front_config *front,
-                        struct jr_boot407_status *status)
+int jr_provider407_prepare(struct jr_provider407 *p,
+                           const struct jr_provider407_boot_input *input,
+                           struct jr_boot407_status *status)
 {
-    if (!p || !input || !client || !front)
+    if (!p || !input)
         return provider_fail(status, JR_PROVIDER407_ERR_INPUT,
                              "provider-input");
     clear_bytes(p, sizeof *p);
@@ -882,6 +880,26 @@ int jr_provider407_boot(struct jr_provider407 *p,
     }
     build_interface(p);
     p->ready = 1;
+    return 0;
+}
+
+const struct jr_boot407_interface *jr_provider407_interface(
+    const struct jr_provider407 *p)
+{
+    return p && p->active && p->ready ? &p->interface : NULL;
+}
+
+int jr_provider407_boot(struct jr_provider407 *p,
+                        const struct jr_provider407_boot_input *input,
+                        struct jr_front_client *client,
+                        const struct jr_front_config *front,
+                        struct jr_boot407_status *status)
+{
+    if (!p || !input || !client || !front)
+        return provider_fail(status, JR_PROVIDER407_ERR_INPUT,
+                             "provider-input");
+    int prepared = jr_provider407_prepare(p, input, status);
+    if (prepared) return prepared;
     int result = jr_boot407_cold_start(&p->device, &p->interface,
                                        client, front, status);
     if (result != 0) {

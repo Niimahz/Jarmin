@@ -41,7 +41,7 @@ int jr_interrupt_read(struct jr_proxy *p,uint8_t *buf,size_t cap,int timeout,siz
 {
     if (!used) return -1;
     *used=0;
-    if (!p || p->slot!=1 || !buf || !cap || timeout<=0) return -1;
+    if (!p || p->slot>1 || !buf || !cap || timeout<=0) return -1;
     return exchange(p,JR_INTERRUPT_IN,0,0,buf,cap,timeout,used);
 }
 static int claim(void *p,uint8_t iface,uint8_t alt)

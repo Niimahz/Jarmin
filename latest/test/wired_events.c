@@ -50,7 +50,7 @@ int main(void)
     struct jr_descriptor_set descriptors={0};
     struct jr_r8 board={.host=&host,.descriptors=&descriptors,.arm_ep0=arm};
     struct jr_run_result result;
-    uint32_t keys[2]={10,20};
+    uint32_t keys[2]={0,20};
     assert(jr_worker_poll(&worker,0,10,&board,&result)==JR_IDLE);
     assert(jr_radio_publish(&sender,keys,deliver,&worker)<0);
     assert(jr_worker_poll(&worker,0,10,&board,&result)==JR_WAITING);

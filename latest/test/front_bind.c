@@ -113,5 +113,24 @@ int main(void){
     puts("PASS mock IRQ read, timeout, errors, short capacity, oversized count, truncated reply, stale generation");
     assert(!jr_retire_front(&lease));
     puts("PASS 05ac:12a8 manual, generation, interface, endpoints, mock OUT/IN, release, detach");
+
+    /* Dashboard socket (0) uses the same binding path and retains slot 0. */
+    memset(&m, 0, sizeof m);
+    memset(&lease, 0, sizeof lease);
+    m.dashboard = 1;
+    jr_usb_button_pressed(&m);
+    assert(jr_manual_front_changed(&m, 77, probe, readdev, event, NULL) ==
+           JR_FRONT_NEGOTIATE);
+    assert(peer.generation[0]);
+    port.generation = peer.generation[0];
+    assert(jr_bind_front(&m, 77, &port, &lease) < 0);
+    assert(!jr_bind_front_slot(&m, 77, 0, &port, &lease));
+    assert(lease.slot == 0 && lease.observed_interrupt_in == 0x83);
+    assert(!jr_retire_front(&lease) && lease.slot == 0 &&
+           !lease.port.generation);
+    assert(jr_manual_front_changed(&m, 0, probe, readdev, event, NULL) ==
+           JR_FRONT_STOCK);
+    assert(!peer.generation[0] && !peer.generation[1]);
+    puts("PASS dashboard socket binding and detach");
 }
 

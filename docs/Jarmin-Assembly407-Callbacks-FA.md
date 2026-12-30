@@ -165,11 +165,11 @@
 
 ## ۸. شکاف‌های «ناقص» که provider باید مراقب آن‌ها باشد
 
-1. **اعتبارسنجی callbackهای wrapper:** در `prepare_usbguard` و `prepare_thermal`، تابع‌های
-   واسط (`platform_usb_*` و `platform_thermal_*`) همیشه غیرNULL هستند؛ بنابراین اگر فقط
-   بخشی از فیلدهای usbguard/thermal تنظیم شود و callback اصلی NULL باشد، init می‌تواند
-   موفق شود و در زمان اجرا مقدار صفر/شکست بدهد. provider باید همهٔ callbackهای لازم را
-   واقعاً مقداردهی کند و در تست‌ها این حالت‌ها را پوشش دهد.
+1. **اعتبارسنجی callbackهای wrapper:** در `prepare_usbguard` و `prepare_thermal`،
+   در صورت نبود callbackهای اصلی (`thermal_read/time_ms/shutdown` و
+   `usb_time_ms/count/ready`) و همچنین `audio_config/frame/reset` در
+   `prepare_bridge`، آماده‌سازی اکنون با خطای همان بخش متوقف می‌شود؛ provider
+   باید همهٔ callbackهای لازم را واقعاً مقداردهی کند.
 2. **`usb_board`:** `assembly407` شیء `jr_r8_board_device` را نمی‌سازد و `jr_r8_board_init`
    را صدا نمی‌زند؛ provider باید پیش از `jr_assembly407_cold_start` آن را با
    `jr_r8_board_init`، `struct jr_r8_board_hw` واقعی، descriptorها و bridge مقداردهی کند.

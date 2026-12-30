@@ -454,6 +454,36 @@ static void test_tasks(void)
     assert(t->current(t->ctx) == (void *)current_task_value);
 }
 
+static void test_prepare_interface(void)
+{
+    struct jr_provider407_boot_input input;
+    struct jr_boot407_status status;
+    memset(&status, 0, sizeof status);
+    reset_stubs();
+    fill_input(&input);
+    assert(jr_provider407_prepare(NULL, &input, &status) ==
+           JR_PROVIDER407_ERR_INPUT);
+    assert(jr_provider407_prepare(&second, NULL, &status) ==
+           JR_PROVIDER407_ERR_INPUT);
+    assert(jr_provider407_interface(&second) == NULL);
+    assert(jr_provider407_prepare(&second, &input, &status) == 0);
+    assert(jr_provider407_ready(&second) == 1);
+    assert(prepare_calls == 1 && start_calls == 0 && attach_calls == 1);
+    const struct jr_boot407_interface *itf =
+        jr_provider407_interface(&second);
+    assert(itf == &second.interface);
+    assert(itf->tasks.create && itf->allocator.alloc &&
+           itf->gate.admit && itf->entropy && itf->tick_hz == 2000);
+    for (unsigned i = 0; i < JR_BOOT407_RUNTIME_SLOTS; i++)
+        assert(itf->runtime_slots[i]);
+    for (unsigned i = 0; i < JR_BOOT407_PLATFORM_SLOTS; i++)
+        assert(itf->platform_slots[i]);
+    for (unsigned i = 0; i < JR_BOOT407_IO_SLOTS; i++)
+        assert(itf->io_slots[i]);
+    jr_provider407_shutdown(&second);
+    assert(jr_provider407_interface(&second) == NULL);
+}
+
 static void test_errors(void)
 {
     struct jr_front_client client;
@@ -529,6 +559,7 @@ int main(void)
     test_tasks();
     jr_provider407_shutdown(&provider);
     assert(jr_provider407_ready(&provider) == 0);
+    test_prepare_interface();
     test_errors();
     puts("PASS provider407: calibrated tick via 4.07 calibrator, real "
          "boot/RTOS/memory/entropy wiring, aligned tables, gate, allocator, "

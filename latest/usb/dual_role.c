@@ -19,9 +19,17 @@ int jr_dual_tick(struct jr_dual_role *s,const uint8_t *packet,size_t length,
     for (;;) {
         if (s->stage==JR_RESTORING && restore(s,ops,ctx)) return JR_RESTORE_PENDING;
         if (s->stage==JR_FREE) {
-            const unsigned slot=1; /* faceplate in the provider socket map */
-            if (!s->event.generation[slot] || s->tried[slot]==s->event.generation[slot])
-                return JR_IDLE;
+            unsigned slot=2;
+            /* Prefer the dashboard socket (0); keep the faceplate (1) as the
+             * fallback so both physical ports remain supported. */
+            for (unsigned candidate=0; candidate<2; ++candidate) {
+                if (s->event.generation[candidate] &&
+                    s->tried[candidate]!=s->event.generation[candidate]) {
+                    slot=candidate;
+                    break;
+                }
+            }
+            if (slot>1) return JR_IDLE;
             s->slot=slot;
             s->generation=s->event.generation[slot];
             s->tried[slot]=s->generation;

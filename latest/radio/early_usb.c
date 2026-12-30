@@ -10,9 +10,11 @@ int jr_radio_enumerated(struct jr_event_sender *sender,
                         jr_probe_exchange probe, jr_event_send send, void *ctx)
 {
     if (!sockets || !sender || !probe || !send) return JR_FRONT_WAIT;
-    const struct jr_enumerated_usb *front=&sockets[1];
+    /* Prefer dashboard data socket (0); faceplate (1) remains supported. */
+    unsigned slot = sockets[0].attachment ? 0u : 1u;
+    const struct jr_enumerated_usb *front=&sockets[slot];
     uint32_t keys[2]={0,0};
-    if (sender->source.keys[1]!=front->attachment || !front->attachment) {
+    if (sender->source.keys[slot]!=front->attachment || !front->attachment) {
         if (jr_radio_publish(sender,keys,send,ctx)) return JR_FRONT_WAIT;
     }
     if (!front->attachment) return JR_FRONT_STOCK;
@@ -25,21 +27,23 @@ int jr_radio_enumerated(struct jr_event_sender *sender,
     if (probe(ctx,request,sizeof(request),reply,sizeof(reply),&used) ||
         used!=sizeof(reply) || jr_get(reply)!=jr_get(request) ||
         jr_get(reply+4)!=front->attachment || reply[8]>1) return JR_FRONT_WAIT;
-    if (reply[8]==JR_FRONT_NEGOTIATE) keys[1]=front->attachment;
+    if (reply[8]==JR_FRONT_NEGOTIATE) keys[slot]=front->attachment;
     if (jr_radio_publish(sender,keys,send,ctx)) return JR_FRONT_WAIT;
     return reply[8];
 }
 
-int jr_radio_front_changed(struct jr_event_sender *sender,uint32_t key,
-                           jr_probe_exchange exchange,jr_front_ep0_read read_ep0,
-                           jr_event_send send,void *ctx)
+int jr_radio_socket_changed(struct jr_event_sender *sender,unsigned slot,
+                            uint32_t key,jr_probe_exchange exchange,
+                            jr_front_ep0_read read_ep0,jr_event_send send,
+                            void *ctx)
 {
-    if (!sender || !exchange || !send) return JR_FRONT_WAIT;
+    if (!sender || !exchange || !send || slot>1) return JR_FRONT_WAIT;
     struct jr_enumerated_usb sockets[2];
-    sockets[1].attachment=key;
+    memset(sockets,0,sizeof sockets);
+    sockets[slot].attachment=key;
     if (!key) return jr_radio_enumerated(sender,sockets,exchange,send,ctx);
     if (!read_ep0) return JR_FRONT_WAIT;
-    if (sender->source.keys[1] && sender->source.keys[1]!=key) {
+    if (sender->source.keys[slot] && sender->source.keys[slot]!=key) {
         uint32_t absent[2]={0,0};
         if (jr_radio_publish(sender,absent,send,ctx)) return JR_FRONT_WAIT;
     }
@@ -57,9 +61,16 @@ int jr_radio_front_changed(struct jr_event_sender *sender,uint32_t key,
     used=0;
     if (read_ep0(ctx,key,reply+8,descriptor,sizeof(descriptor),&used) ||
         used!=sizeof(descriptor)) return JR_FRONT_WAIT;
-    sockets[1].device_descriptor=descriptor;
-    sockets[1].length=used;
+    sockets[slot].device_descriptor=descriptor;
+    sockets[slot].length=used;
     return jr_radio_enumerated(sender,sockets,exchange,send,ctx);
+}
+
+int jr_radio_front_changed(struct jr_event_sender *sender,uint32_t key,
+                           jr_probe_exchange exchange,jr_front_ep0_read read_ep0,
+                           jr_event_send send,void *ctx)
+{
+    return jr_radio_socket_changed(sender,1,key,exchange,read_ep0,send,ctx);
 }
 
 void jr_usb_button_pressed(struct jr_manual_usb *mode)
@@ -79,6 +90,11 @@ void jr_front_reset(struct jr_manual_usb *mode)
     mode->route=JR_FRONT_STOCK;
 }
 
+static unsigned mode_slot(const struct jr_manual_usb *mode)
+{
+    return mode && mode->dashboard ? 0u : 1u;
+}
+
 int jr_manual_front_changed(struct jr_manual_usb *mode,uint32_t key,
                             jr_probe_exchange probe,jr_front_ep0_read read_ep0,
                             jr_event_send send,void *ctx)
@@ -87,7 +103,7 @@ int jr_manual_front_changed(struct jr_manual_usb *mode,uint32_t key,
     if (mode->returning && mode->attachment==key) return JR_FRONT_WAIT;
     if (mode->attachment && mode->attachment!=key) {
         if (mode->armed && !mode->returning &&
-            jr_radio_front_changed(&mode->sender,0,probe,read_ep0,send,ctx)==JR_FRONT_WAIT)
+            jr_radio_socket_changed(&mode->sender,mode_slot(mode),0,probe,read_ep0,send,ctx)==JR_FRONT_WAIT)
             return JR_FRONT_WAIT;
         mode->armed=0;
         mode->attachment=0;
@@ -101,7 +117,7 @@ int jr_manual_front_changed(struct jr_manual_usb *mode,uint32_t key,
         mode->route=mode->armed ? JR_FRONT_WAIT : JR_FRONT_STOCK;
     }
     if (mode->route==JR_FRONT_WAIT)
-        mode->route=jr_radio_front_changed(&mode->sender,key,probe,read_ep0,send,ctx);
+        mode->route=jr_radio_socket_changed(&mode->sender,mode_slot(mode),key,probe,read_ep0,send,ctx);
     return mode->route;
 }
 
@@ -121,7 +137,7 @@ int jr_manual_return_stock(struct jr_manual_usb *mode, uint32_t key,
     }
     /* Retire the old attachment locally after the peer has been fenced.
      * Keep the serial monotonic for the next attachment. */
-    if (mode->sender.source.keys[1]) {
+    if (mode->sender.source.keys[mode_slot(mode)]) {
         uint32_t empty[2]={0,0};
         uint8_t event[JARMIN_RADIO_EVENT_SIZE];
         if (jarmin_radio_snapshot(&mode->sender.source,empty,event))
@@ -136,8 +152,9 @@ int jr_manual_return_stock(struct jr_manual_usb *mode, uint32_t key,
 
 static int ready_front(const struct jr_manual_usb *mode, uint32_t key)
 {
-    return mode->armed && mode->sender.source.keys[1]==key &&
-        mode->sender.source.state.generation[1] &&
+    unsigned slot = mode_slot(mode);
+    return mode->armed && mode->sender.source.keys[slot]==key &&
+        mode->sender.source.state.generation[slot] &&
         mode->sender.acknowledged==mode->sender.source.state.serial;
 }
 

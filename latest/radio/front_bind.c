@@ -1,12 +1,13 @@
 #include "front_bind.h"
 #include <string.h>
-int jr_bind_front(const struct jr_manual_usb *m,uint32_t key,
-                  const struct jarmin_phone_port *p,struct jr_lease *out)
+int jr_bind_front_slot(const struct jr_manual_usb *m,uint32_t key,unsigned slot,
+                       const struct jarmin_phone_port *p,struct jr_lease *out)
 {
-    if (!m || !p || !out || out->slot || out->port.generation || out->claimed ||
+    if (!m || !p || !out || slot>1 || out->port.generation || out->claimed ||
+        out->interrupt_read || out->role || out->stream || out->irq_ctx ||
         !key || !m->armed || m->attachment!=key || m->returning ||
-        m->route!=JR_FRONT_NEGOTIATE || m->sender.source.keys[1]!=key ||
-        !p->generation || p->generation!=m->sender.source.state.generation[1] ||
+        m->route!=JR_FRONT_NEGOTIATE || m->sender.source.keys[slot]!=key ||
+        !p->generation || p->generation!=m->sender.source.state.generation[slot] ||
         m->sender.acknowledged!=m->sender.source.state.serial ||
         !p->ops || !p->ops->session.claim || !p->ops->session.release ||
         !p->ops->session.bulk || !p->ops->bulk_read) return -1;
@@ -27,7 +28,7 @@ int jr_bind_front(const struct jr_manual_usb *m,uint32_t key,
             out->observed_interrupt_in=channels.irq;
             out->interrupt_packet=channels.irq_packet;
         }
-        out->slot=1; out->ep_in=a[i].bulk_in; out->ep_out=a[i].bulk_out;
+        out->slot=(uint8_t)slot; out->ep_in=a[i].bulk_in; out->ep_out=a[i].bulk_out;
         out->port.generation=p->generation; out->port.ops=p->ops;
         out->port.ctx=p->ctx; out->port.configuration=d; out->port.length=p->length;
         out->port.handle=p->handle; out->port.iface=p->iface; out->port.alternate=p->alternate;
@@ -36,9 +37,15 @@ int jr_bind_front(const struct jr_manual_usb *m,uint32_t key,
     return -1;
 }
 
+int jr_bind_front(const struct jr_manual_usb *m,uint32_t key,
+                  const struct jarmin_phone_port *p,struct jr_lease *out)
+{
+    return jr_bind_front_slot(m,key,1,p,out);
+}
+
 int jr_retire_front(struct jr_lease *l)
 {
-    if (!l || l->slot!=1 || (l->role && l->role->owned)) return -1;
+    if (!l || l->slot>1 || (l->role && l->role->owned)) return -1;
     l->port.generation=0;
     l->route_generation=0;
     l->route=JR_UNKNOWN;
@@ -67,7 +74,7 @@ int jr_front_recover(struct jr_manual_usb *mode, struct jr_lease *lease)
 {
     if (!mode && !lease) return -1;
     if (lease) {
-        if (lease->slot==1) (void)jr_retire_front(lease);
+        if (lease->slot<=1) (void)jr_retire_front(lease);
         memset(lease,0,sizeof *lease);
     }
     if (mode) jr_front_reset(mode);

@@ -7,7 +7,7 @@ int jr_bind_channels(struct jr_lease *l,struct jr_oem_irq *irq,const struct jr_p
     struct jarmin_usb_candidate a;
     if(!l || !irq || !set || !set->generation || set->generation!=l->port.generation ||
        set->generation!=irq->generation || set->device!=irq->device ||
-       l->slot!=1 || l->claimed || l->port.iface || l->port.alternate ||
+       l->slot>1 || l->claimed || l->port.iface || l->port.alternate ||
        l->interrupt_read || l->irq_ctx || irq->endpoint || irq->packet) return -1;
     const uint8_t *d=l->port.configuration;
     size_t n=l->port.length;

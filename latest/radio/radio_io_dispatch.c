@@ -17,7 +17,7 @@ int jr_dispatch(struct jr_lease *l, uint8_t *q, size_t len,
     int rc = -1;
     size_t actual = 0;
     int pending=l->irq_pending && l->irq_pending(l->irq_ctx);
-    if (!pending && q[5]==1 && l->slot==1 && l->port.generation && jr_get(q+8)==l->port.generation) {
+    if (!pending && q[5]==1 && l->slot<=1 && l->port.generation && jr_get(q+8)==l->port.generation) {
         void *ctx = l->port.ctx;
         if (op >= JR_ROLE_BEGIN && op <= JR_ROLE_RESTORE) {
             if (l->role && !l->claimed && !addr && !alt && !count && !timeout) {

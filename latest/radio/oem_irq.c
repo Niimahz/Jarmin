@@ -42,7 +42,7 @@ static int drain(void *ctx)
 }
 int jr_attach_irq(struct jr_lease *l,struct jr_oem_irq *p)
 {
-    if (!l || !valid(p) || l->slot!=1 || l->interrupt_read ||
+    if (!l || !valid(p) || l->slot>1 || l->interrupt_read ||
         l->port.generation!=p->generation || l->interrupt_packet!=p->packet ||
         l->observed_interrupt_in!=p->endpoint) return -1;
     l->irq_ctx=p;

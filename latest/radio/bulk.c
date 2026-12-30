@@ -1,7 +1,7 @@
 #include "bulk.h"
 static int current(struct jr_bulk *b,uint8_t ep,int in){
     struct jr_lease *l=b->lease;
-    return l && l->port.ctx==b && l->slot==1 && l->claimed && b->generation &&
+    return l && l->port.ctx==b && l->slot<=1 && l->claimed && b->generation &&
         l->port.generation==b->generation && l->interrupt_read &&
         (!l->irq_pending || !l->irq_pending(l->irq_ctx)) &&
         (ep&15) && !(ep&112) && (ep>>7)==in && ep==(in?l->ep_in:l->ep_out);

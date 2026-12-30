@@ -1452,6 +1452,18 @@ static void test_prep_errors(void)
     bad = ops;
     bad.close_phone = NULL;
     expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    reset_env();
+    bad = ops;
+    bad.audio_config = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    reset_env();
+    bad = ops;
+    bad.audio_frame = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
+    reset_env();
+    bad = ops;
+    bad.audio_reset = NULL;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
 
     reset_env();
     bad = ops;
@@ -1494,6 +1506,15 @@ static void test_prep_errors(void)
     bad = ops;
     bad.thermal_read = thermal_read;
     bad.thermal_time_ms = thermal_time_ms;
+    bad.thermal_warning_mc = 40000;
+    bad.thermal_critical_mc = 70000;
+    bad.thermal_hysteresis_mc = 5000;
+    bad.thermal_confirm_samples = 2;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_THERMAL, "assembly-thermal");
+    reset_env();
+    bad = ops;
+    bad.thermal_read = thermal_read;
+    bad.thermal_time_ms = thermal_time_ms;
     bad.thermal_shutdown = thermal_shutdown;
     bad.thermal_warning_mc = 40000;
     bad.thermal_critical_mc = 70000;
@@ -1504,6 +1525,19 @@ static void test_prep_errors(void)
     reset_env();
     bad = ops;
     bad.usb_time_ms = usb_time_ms;
+    expect_error(&bad, JR_ASSEMBLY407_ERR_USBGUARD,
+                 "assembly-usbguard");
+    reset_env();
+    bad = ops;
+    bad.usb_time_ms = usb_time_ms;
+    bad.usb_ready = usb_ready;
+    bad.usb_board = &f.usb_board_dev;
+    bad.usb_slot = 1;
+    bad.usb_generation = 11;
+    bad.usb_stall_ms = 100;
+    bad.usb_retry_ms = 50;
+    bad.usb_error_limit = 2;
+    bad.usb_max_resets = 2;
     expect_error(&bad, JR_ASSEMBLY407_ERR_USBGUARD,
                  "assembly-usbguard");
 

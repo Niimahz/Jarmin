@@ -313,6 +313,9 @@ static void test_init_and_healthy_link(void)
     bad.slot = 2;
     assert(jr_usbguard407_init(&f.guard, &bad) < 0);
     bad = f.ops;
+    bad.slot = 0;
+    assert(jr_usbguard407_init(&f.guard, &bad) == 0);
+    bad = f.ops;
     bad.generation = 0;
     assert(jr_usbguard407_init(&f.guard, &bad) < 0);
     bad = f.ops;

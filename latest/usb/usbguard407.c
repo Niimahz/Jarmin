@@ -16,7 +16,7 @@ static int valid_ops(const struct jr_usbguard407_ops *ops)
         return 0;
     if (!ops->board->board.finish || !ops->board->board.acquire ||
         !ops->board->board.arm) return 0;
-    if (ops->slot != 1 || !ops->generation) return 0;
+    if (ops->slot > 1 || !ops->generation) return 0;
     if (!ops->stall_ms || !ops->retry_ms || !ops->error_limit ||
         ops->error_limit > 32 || !ops->max_resets || ops->max_resets > 32)
         return 0;

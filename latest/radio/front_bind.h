@@ -4,9 +4,12 @@
 #include "radio_io.h"
 /* Serialized after a NEGOTIATE decision. Provider pins the active configuration,
  * selects the verified phone interface and keeps it alive until retirement.
- * Output must be a fresh zeroed lease. No role change or bus I/O here. */
+ * Output must be a fresh zeroed lease. No role change or bus I/O here.
+ * Socket 0 is dashboard; socket 1 is front/faceplate. */
 int jr_bind_front(const struct jr_manual_usb *,uint32_t,
                   const struct jarmin_phone_port *,struct jr_lease *);
+int jr_bind_front_slot(const struct jr_manual_usb *,uint32_t,unsigned,
+                       const struct jarmin_phone_port *,struct jr_lease *);
 /* Stop scheduling new requests, then retire on the same serialized worker.
  * Generation is cleared before release, even on failure. Retry release with
  * the pinned provider before reusing storage. Restore a held role first. */

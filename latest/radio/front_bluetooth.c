@@ -28,10 +28,11 @@ int jr_front_bluetooth_sync(struct jr_front_bluetooth *bt,
                             const struct jr_manual_usb *mode, uint32_t key)
 {
     if (!bt || !mode) return -1;
+    unsigned slot=mode->dashboard ? 0u : 1u;
     int active=key && mode->attachment==key &&
         mode->route==JR_FRONT_CARPLAY && !mode->returning &&
-        mode->armed && mode->sender.source.keys[1]==key &&
-        mode->sender.source.state.generation[1] &&
+        mode->armed && mode->sender.source.keys[slot]==key &&
+        mode->sender.source.state.generation[slot] &&
         mode->sender.acknowledged==mode->sender.source.state.serial;
     if (active) {
         if (bt->stage!=JR_BLUETOOTH_CARPLAY) {

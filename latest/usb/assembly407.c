@@ -2823,6 +2823,8 @@ static int prepare_thermal(struct jr_assembly407 *a,
                            const struct jr_assembly407_ops *ops)
 {
     if (!thermal_configured(ops)) return 1;
+    if (!ops->thermal_read || !ops->thermal_time_ms ||
+        !ops->thermal_shutdown) return 0;
     struct jr_thermal407_ops *o = &a->thermal_ops;
     o->ctx = a;
     o->read_temperature = platform_thermal_read;
@@ -2851,6 +2853,8 @@ static int prepare_usbguard(struct jr_assembly407 *a,
                             const struct jr_assembly407_ops *ops)
 {
     if (!usbguard_configured(ops)) return 1;
+    if (!ops->usb_time_ms || !ops->usb_count || !ops->usb_ready)
+        return 0;
     struct jr_usbguard407_ops *o = &a->usbguard_ops;
     o->ctx = a;
     o->time_ms = platform_usb_time_ms;
@@ -2905,7 +2909,8 @@ static int prepare_bridge(struct jr_assembly407 *a,
 {
     if (!text_present(ops->state_dir) || ops->width <= 0 ||
         ops->height <= 0 || ops->fps <= 0 || !ops->open_phone ||
-        !ops->close_phone) return 0;
+        !ops->close_phone || !ops->audio_config || !ops->audio_frame ||
+        !ops->audio_reset) return 0;
     const struct rhb_net *net = jr_net407_net(&a->net);
     const struct rhb_identity *id = active_identity(a);
     if (!net || !id) return 0;

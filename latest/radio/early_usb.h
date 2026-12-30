@@ -21,6 +21,9 @@ int jr_radio_enumerated(struct jr_event_sender *,
 typedef int (*jr_front_ep0_read)(void *,uint32_t,const uint8_t [8],uint8_t *,size_t,size_t *);
 int jr_radio_front_changed(struct jr_event_sender *,uint32_t,jr_probe_exchange,
                            jr_front_ep0_read,jr_event_send,void *);
+int jr_radio_socket_changed(struct jr_event_sender *,unsigned,uint32_t,
+                            jr_probe_exchange,jr_front_ep0_read,jr_event_send,
+                            void *);
 /* Last terminal timeout cause for status reporting. */
 enum jr_front_reason { JR_FRONT_REASON_NONE=0, JR_FRONT_REASON_AUTH_TIMEOUT };
 /* Zero-init. Deliver button and current front-connector state on one worker.
@@ -28,6 +31,8 @@ enum jr_front_reason { JR_FRONT_REASON_NONE=0, JR_FRONT_REASON_AUTH_TIMEOUT };
  * On physical release the board drains its data paths before reusing the port. */
 struct jr_manual_usb {
     struct jr_event_sender sender;
+    /* Nonzero targets the dashboard socket (0); zero keeps legacy faceplate (1). */
+    unsigned dashboard;
     uint32_t attachment;
     int armed, route;
     enum { JR_NORMAL, JR_DRAINING, JR_RESUMING } returning;

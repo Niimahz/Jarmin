@@ -46,7 +46,7 @@ int main(void)
 {
     uint8_t d[18]={18,1,0,2,0,0,0,64,0xac,5,0xa8,0x12,0,1,0,0,0,1};
     struct jr_event_sender sender={0};
-    struct jr_enumerated_usb slots[2]={{9,d,18},{0,NULL,0}};
+    struct jr_enumerated_usb slots[2]={{0,NULL,0},{0,NULL,0}};
     assert(jr_radio_enumerated(&sender,slots,probe,send,NULL)==JR_FRONT_STOCK && !probes);
     slots[1]=(struct jr_enumerated_usb){1,d,8};
     assert(jr_radio_enumerated(&sender,slots,probe,send,NULL)==JR_FRONT_WAIT && !probes);
@@ -70,6 +70,19 @@ int main(void)
     expected_probes=probes+1;
     assert(jr_radio_front_changed(&sender,4,probe,control_read,send,NULL)==JR_FRONT_STOCK);
     assert(reads==2 && !remote.generation[1]);
+    struct jr_event_sender dash_sender={0};
+    remote=(struct jarmin_radio_state){0};
+    stale=0;
+    vendor_low=0xac;
+    struct jr_enumerated_usb dash[2]={{9,d,18},{0,NULL,0}};
+    expected_probes=probes+1;
+    assert(jr_radio_enumerated(&dash_sender,dash,probe,send,NULL)==JR_FRONT_NEGOTIATE);
+    assert(probes==expected_probes && remote.generation[0] &&
+           !remote.generation[1]);
+    dash[0].attachment=0;
+    assert(jr_radio_enumerated(&dash_sender,dash,probe,send,NULL)==JR_FRONT_STOCK &&
+           probes==expected_probes);
+    assert(!remote.generation[0] && !remote.generation[1]);
     struct jr_manual_usb mode={0};
     remote=(struct jarmin_radio_state){0};
     unsigned before=probes;

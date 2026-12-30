@@ -66,13 +66,19 @@ int main(void)
         assert(tick(&f,4)==JR_ENGINE_RETURNED && f.attempts[p]==2);
     }
     struct fixture dash={.keys={20,0},.ready={1,0}};
-    assert(tick(&dash,0)==JR_IDLE && !dash.attempts[0]);
-    struct fixture both={.keys={20,30}};
-    assert(tick(&both,UINT32_MAX-3)==JR_WAITING);
+    assert(tick(&dash,0)==JR_ENGINE_RETURNED && dash.result.slot==0 &&
+           dash.attempts[0]==1 && dash.released[0]==1);
+    struct fixture both={.keys={20,30},.ready={0,1}};
+    assert(tick(&both,UINT32_MAX-3)==JR_WAITING && both.attempts[0]==1 &&
+           !both.attempts[1]);
     both.busy=1;
     assert(tick(&both,6)==JR_RESTORE_PENDING);
     both.busy=0;
-    assert(tick(&both,7)==JR_IDLE && !both.attempts[0] && both.released[1]==1);
-    puts("PASS: faceplate only, reconnect, duplicate event, timeout, cleanup and no dashboard fallback");
+    assert(tick(&both,7)==JR_ENGINE_RETURNED && both.result.slot==1 &&
+           both.attempts[1]==1 && both.released[0]==1 &&
+           both.released[1]==1);
+    assert(tick(&both,8)==JR_IDLE);
+    puts("PASS: dashboard priority, faceplate fallback, reconnect, duplicate "
+         "event, timeout and cleanup");
 }
 

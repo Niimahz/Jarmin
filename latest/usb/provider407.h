@@ -122,6 +122,16 @@ struct jr_provider407 {
     int (*mutex_take_fn)(j407_abi_mutex *);
 };
 
+/* Bind the 4.07 services, allocator and boot interface without running the
+ * receiver cold start. This lets assembly407 consume the same boot interface
+ * instead of duplicating the provider setup. Returns 0 when ready or
+ * JR_PROVIDER407_ERR_*. */
+int jr_provider407_prepare(struct jr_provider407 *,
+                           const struct jr_provider407_boot_input *,
+                           struct jr_boot407_status *);
+/* Boot interface built by jr_provider407_prepare; valid until shutdown. */
+const struct jr_boot407_interface *jr_provider407_interface(
+    const struct jr_provider407 *);
 /* Firmware cold-start call site. The Garmin 4.07 boot hook calls this with the
  * real front carrier client/config and its measured reference interval. The
  * function zeroes the provider state, binds RNG and task services, calibrates
