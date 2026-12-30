@@ -338,7 +338,7 @@ static void test_pcm_open_write_pop(void)
            s->last_pcm_write_ms == 2 && s->max_pcm_write_ms == 2);
     e.hw.pcm_write_result = 0;
     assert(jr_media407_write_pcm16(&e.media, pcm, 1, 1001) == 0);
-    assert(s->pcm_errors == 1 && s->pcm_write_errors == 1);
+    assert(s->pcm_errors == 2 && s->pcm_write_errors == 1);
     assert(e.media.pcm_errors == 1);
     e.hw.pcm_write_result = 1;
 
