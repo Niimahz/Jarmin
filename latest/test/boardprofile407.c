@@ -853,6 +853,18 @@ static void test_full_connection(void)
     assert(profile.board.board.acquire(&profile.board, 1, 1) == -1);
     assert(profile.board.board.finish(&profile.board) == 0);
     assert(profile.board.owned == 0);
+
+    /* The provider may supply the 16-bit window through either a register
+     * pointer or the read16/write16 callback pair. */
+    struct jr_boardprofile407_config callback_window = cfg;
+    callback_window.r8_regs = NULL;
+    callback_window.r8_read16 = fake_r8_read16;
+    callback_window.r8_write16 = fake_r8_write16;
+    struct jr_boardprofile407 local;
+    assert(jr_boardprofile407_init(&local, &callback_window) ==
+           JR_BOARDPROFILE407_OK);
+    assert(local.r8.cfg.read16 == fake_r8_read16);
+    assert(local.r8.cfg.write16 == fake_r8_write16);
 }
 
 static void test_receiver_start(void)
