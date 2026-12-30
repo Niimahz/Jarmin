@@ -465,7 +465,7 @@ static void provider_task_destroy(void *ctx, void *task)
         find_task(p, (uintptr_t)task);
     if (!p || !slot) return;
     if (p->sem_close_fn) p->sem_close_fn(slot->semaphore);
-    clear_bytes(slot, sizeof *slot);
+    clear_bytes(slot, offsetof(struct jr_provider407_task, stack));
 }
 
 static void *provider_task_current(void *ctx)

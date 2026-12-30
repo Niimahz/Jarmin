@@ -31,6 +31,7 @@ GROUPS = {
     'rngbytes': (),
     'taskdesc': (0x801af728,),
     'taskpath': (),
+    'taskhelper': (0x80289f2c,),
 }
 
 ARM_ADDRESSES = {0x801b0938, 0x801af728}

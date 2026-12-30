@@ -48,6 +48,7 @@ GROUPS = {
               'j407_timed', 'j407_self', 'j407_calibrate_ticks'),
     'clock2': ('j407_clock_enabled', 'j407_clock_sample'),
     'timeupdate': ('j407_time_update',),
+    'scopestart': ('j407_scope_start',),
     'bootvalid': ('rhb_boot_inputs_valid',),
 }
 

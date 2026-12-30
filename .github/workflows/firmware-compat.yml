@@ -30,3 +30,8 @@ jobs:
       - name: Verify fixed addresses and firmware compatibility
         working-directory: latest
         run: python3 -B test/verify_firmware_compat.py stock.iso firmware.zip integrated-provider.LAB.o
+      - name: Inspect task helper and scope start calls
+        working-directory: latest
+        run: |
+          python3 -B test/inspect_firmware.py stock.iso taskhelper
+          python3 -B test/inspect_provider.py integrated-provider.LAB.o scopestart
