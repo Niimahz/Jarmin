@@ -39,6 +39,66 @@ static int eventlog_note(struct jr_assembly407 *a, unsigned type, int code)
     return jr_eventlog407_record(&a->eventlog, type, code);
 }
 
+static int restore_invalid_result(int result)
+{
+    return result == JR_BACKUP407_ERR_INCOMPLETE ||
+        result == JR_BACKUP407_ERR_SIZE ||
+        result == JR_BACKUP407_ERR_MAGIC ||
+        result == JR_BACKUP407_ERR_VERSION ||
+        result == JR_BACKUP407_ERR_CHECKSUM ||
+        result == JR_BACKUP407_ERR_RANGE;
+}
+
+/* Settings backup/restore events are logged only when the rotating event log
+ * is configured. Repeated identical error outcomes are suppressed until the
+ * outcome state changes, while success events use the event log's own
+ * coalescing. */
+static void settings_event_note(struct jr_assembly407 *a, unsigned type,
+                                int code, int is_error)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (is_error && a->settings_event_valid &&
+        a->settings_event_type == type && a->settings_event_code == code)
+        return;
+    a->settings_event_valid = 1;
+    a->settings_event_type = type;
+    a->settings_event_code = code;
+    (void)eventlog_note(a, type, code);
+}
+
+static void settings_backup_event(struct jr_assembly407 *a, int result)
+{
+    if (result == JR_BACKUP407_OK)
+        settings_event_note(a, JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK, 0, 0);
+    else
+        settings_event_note(a, JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_ERROR,
+                            result, 1);
+}
+
+static void settings_restore_event(struct jr_assembly407 *a, int result)
+{
+    if (result == JR_BACKUP407_OK) {
+        int code = jr_backup407_result(&a->backup) ==
+            JR_BACKUP407_RESTORED_PREVIOUS ?
+            JR_BACKUP407_RESTORED_PREVIOUS : 0;
+        settings_event_note(a, JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK,
+                            code, 0);
+    } else if (restore_invalid_result(result)) {
+        settings_event_note(a, JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_INVALID,
+                            result, 1);
+    } else {
+        settings_event_note(a, JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR,
+                            result, 1);
+    }
+}
+
+static int backup_write_logged(struct jr_assembly407 *a, const char *path)
+{
+    int result = jr_backup407_write(&a->backup, &a->settings, path);
+    settings_backup_event(a, result);
+    return result;
+}
+
 static void idle_start(struct jr_assembly407 *a)
 {
     if (a && a->active && a->idle_enabled)
@@ -448,8 +508,8 @@ static int autobackup_write(void *ctx, const uint8_t *blob, size_t length)
     if (!a || !a->active || !a->backup_enabled || !a->settings_enabled ||
         !a->ops || !a->ops->backup_path || !a->ops->backup_path[0])
         return 0;
-    return jr_backup407_write(&a->backup, &a->settings,
-                              a->ops->backup_path) == JR_BACKUP407_OK ? 1 : 0;
+    return backup_write_logged(a, a->ops->backup_path) ==
+        JR_BACKUP407_OK ? 1 : 0;
 }
 
 static void autobackup_notify(struct jr_assembly407 *a)
@@ -492,6 +552,7 @@ static void boot_restore_settings(struct jr_assembly407 *a)
     }
     int result = jr_backup407_restore(&a->backup, a->ops->backup_path);
     a->boot_restore_result = jr_backup407_result(&a->backup);
+    settings_restore_event(a, result);
     if (result == JR_BACKUP407_OK) {
         a->boot_restore_state = JR_ASSEMBLY407_BOOT_RESTORE_APPLIED;
         a->settings.loaded_valid = 1;
@@ -868,8 +929,8 @@ static int thermal_critical(void *ctx)
         a->settings_enabled && a->ops->backup_path &&
         a->ops->backup_path[0]) {
         a->shutdown_backup_done = 1;
-        if (jr_backup407_write(&a->backup, &a->settings,
-                               a->ops->backup_path) == JR_BACKUP407_OK)
+        if (backup_write_logged(a, a->ops->backup_path) ==
+            JR_BACKUP407_OK)
             autobackup_mark(a);
     }
     return 1;
@@ -2263,7 +2324,7 @@ int jr_assembly407_backup_settings(struct jr_assembly407 *a, const char *path)
 {
     if (!a || !a->active || !a->backup_enabled)
         return JR_BACKUP407_ERR_INPUT;
-    int result = jr_backup407_write(&a->backup, &a->settings, path);
+    int result = backup_write_logged(a, path);
     if (result == JR_BACKUP407_OK && a->autobackup_enabled && a->ops &&
         text_same(path, a->ops->backup_path))
         autobackup_mark(a);
@@ -2276,6 +2337,7 @@ int jr_assembly407_restore_settings(struct jr_assembly407 *a,
     if (!a || !a->active || !a->backup_enabled)
         return JR_BACKUP407_ERR_INPUT;
     int result = jr_backup407_restore(&a->backup, path);
+    settings_restore_event(a, result);
     if (result == JR_BACKUP407_OK && a->autobackup_enabled) {
         if (a->ops && text_same(path, a->ops->backup_path))
             autobackup_mark(a);

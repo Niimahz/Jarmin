@@ -4579,6 +4579,124 @@ static void test_selftest_screen(void)
            jr_assembly407_selftest_close(NULL) == 0);
 }
 
+static void setup_eventlog_backup_ops(void)
+{
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+}
+
+static void test_eventlog_backup_restore(void)
+{
+    reset_env();
+    setup_eventlog_backup_ops();
+    struct jr_boot407_status st;
+    struct jr_eventlog407_record rows[16];
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.eventlog_enabled && jr_assembly407_eventlog_count(&a) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
+                                             0, 1, 0) == 1);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_eventlog_count(&a) == 1);
+    int count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 1 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
+           rows[0].code == 0 && rows[0].timestamp == 0 &&
+           rows[0].flags == 0);
+
+    /* Identical write errors are coalesced until the outcome changes. */
+    f.backup_write_fail = 1;
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_FILE);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    int errors = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(errors == 2 &&
+           rows[1].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_ERROR &&
+           rows[1].code == JR_BACKUP407_ERR_FILE);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_FILE);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    f.backup_write_fail = 0;
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_eventlog_count(&a) == 3);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 3 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
+           rows[2].code == 0);
+
+    /* Successful restore is logged; corrupt packages log invalid and do not
+     * flood on repeated attempts. */
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_eventlog_count(&a) == 4);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 4 &&
+           rows[3].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK &&
+           rows[3].code == 0);
+    f.backup_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    f.backup_prev_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_CHECKSUM);
+    assert(jr_assembly407_eventlog_count(&a) == 5);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 5 &&
+           rows[4].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_INVALID &&
+           rows[4].code == JR_BACKUP407_ERR_CHECKSUM);
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_CHECKSUM);
+    assert(jr_assembly407_eventlog_count(&a) == 5);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* With a platform clock, boot restore failures and automatic backup
+     * successes are logged with timestamps, and successful boot restore logs
+     * its own restore event. */
+    reset_env();
+    setup_eventlog_backup_ops();
+    ops.display_time_ms = display_time_ms;
+    ops.backup_path = "settings.bak";
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_eventlog_count(&a) == 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 1 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR &&
+           rows[0].code == JR_BACKUP407_ERR_FILE &&
+           rows[0].timestamp == 1000 &&
+           rows[0].flags == JR_EVENTLOG407_FLAG_TIME);
+    assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
+                                             0, 1, 0) == 1);
+    f.display_now = 2000;
+    assert(jr_assembly407_backup_update(&a) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 2 &&
+           rows[1].type == JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK &&
+           rows[1].code == 0 && rows[1].timestamp == 2000);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    f.settings_present = 0;
+    f.settings_length = 0;
+    memset(f.settings_data, 0, sizeof f.settings_data);
+    f.settings_write_calls = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings.loaded_valid);
+    assert(jr_assembly407_eventlog_count(&a) == 3);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 3 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK &&
+           rows[2].code == 0 && rows[2].timestamp == 2000 &&
+           rows[2].flags == JR_EVENTLOG407_FLAG_TIME);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 static void test_eventlog_integration(void)
 {
     reset_env();
@@ -4936,6 +5054,7 @@ int main(void)
     test_identity_files();
     test_selftest_screen();
     test_eventlog_integration();
+    test_eventlog_backup_restore();
     test_idle_watchdog();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");

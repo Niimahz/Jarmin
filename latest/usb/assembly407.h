@@ -238,6 +238,8 @@ struct jr_assembly407 {
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
     int eventlog_pnd_errors, eventlog_pnd_last_code;
     int eventlog_startup_result;
+    int settings_event_valid, settings_event_code;
+    unsigned settings_event_type;
     int shutdown_backup_done;
     int button_raw_cache, volume_raw_cache;
     int combo_active, combo_suppress;
