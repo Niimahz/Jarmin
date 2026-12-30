@@ -223,7 +223,7 @@ static void test_init_and_package_validation(void)
     assert(jr_install407_init(&dev, &ops, &bad, &device) ==
            JR_INSTALL407_ERR_LAYOUT);
     bad = layout;
-    bad.stock_gcd_offset = 0xfffff000u;
+    bad.stock_gcd_offset = 0xffffff00u;
     assert(jr_install407_init(&dev, &ops, &bad, &device) ==
            JR_INSTALL407_ERR_LAYOUT);
     struct jr_install407_device wrong = {1420, 407, 500101};
