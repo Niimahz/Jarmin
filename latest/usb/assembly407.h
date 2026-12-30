@@ -105,6 +105,19 @@ enum jr_assembly407_dashboard_state {
         JR_EVENTLOG407_DASHBOARD_UNAVAILABLE
 };
 
+/* Per-port periodic monitor state and counters (port 0 dashboard, port 1
+ * front). Each port keeps its own last state/result and transition counters
+ * so repeated identical probes add no duplicate event records. */
+struct jr_assembly407_port_monitor {
+    int state;
+    int last_result;
+    unsigned probes, transitions;
+    unsigned healthy, pending, route_errors;
+    unsigned generation_mismatches, not_ready;
+    unsigned io_errors, unavailable;
+    char reason[JR_SELFTEST407_REASON_MAX];
+};
+
 struct jr_assembly407_ops {
     void *ctx;
     const char *state_dir;
@@ -326,15 +339,10 @@ struct jr_assembly407 {
     int selftest_last_valid;
     struct jr_assembly407_selftest_snapshot selftest_last;
     int dashboard_monitor_enabled;
-    int dashboard_state;
-    int dashboard_last_result;
     int dashboard_have_sample;
     uint32_t dashboard_last_ms;
-    unsigned dashboard_probes, dashboard_transitions;
-    unsigned dashboard_healthy, dashboard_pending, dashboard_route_errors;
-    unsigned dashboard_generation_mismatches, dashboard_not_ready;
-    unsigned dashboard_io_errors, dashboard_unavailable;
-    char dashboard_reason[JR_SELFTEST407_REASON_MAX];
+    struct jr_assembly407_port_monitor
+        port_monitor[JR_USBDIAGSCREEN407_PORTS];
     int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
@@ -466,15 +474,24 @@ int jr_assembly407_thermal_fault(const struct jr_assembly407 *);
 int jr_assembly407_usb_guard_update(struct jr_assembly407 *);
 int jr_assembly407_usb_guard_count(struct jr_assembly407 *, unsigned *count);
 int jr_assembly407_usb_guard_state(const struct jr_assembly407 *);
-/* Periodic read-only dashboard port (slot 0) monitor. Uses the platform
- * clock and probes only when the configured interval has elapsed. Returns 1
- * when a probe was performed, 0 while disabled/not due, -1 on invalid input
- * or inactive assembly. Transitions are counted and logged once per state
- * change without repeated identical records. */
+/* Periodic read-only USB port monitor (slot 0 dashboard and slot 1 front).
+ * Uses the platform clock and probes both ports only when the configured
+ * interval has elapsed. Returns 1 when probes were performed, 0 while
+ * disabled/not due, -1 on invalid input or inactive assembly. Each port keeps
+ * separate counters and logs transitions once per state change without
+ * repeated identical records. The dashboard API addresses port 0. */
 int jr_assembly407_dashboard_update(struct jr_assembly407 *);
 int jr_assembly407_dashboard_state(const struct jr_assembly407 *);
 int jr_assembly407_dashboard_last_result(const struct jr_assembly407 *);
 const char *jr_assembly407_dashboard_message(const struct jr_assembly407 *);
+/* Per-port status: port 0 dashboard, port 1 front. Invalid input, inactive
+ * assembly or an unknown port reports DISABLED/-1/"disabled". */
+int jr_assembly407_port_monitor_state(const struct jr_assembly407 *,
+                                      unsigned port);
+int jr_assembly407_port_monitor_last_result(const struct jr_assembly407 *,
+                                            unsigned port);
+const char *jr_assembly407_port_monitor_message(
+    const struct jr_assembly407 *, unsigned port);
 int jr_assembly407_display_idle_update(struct jr_assembly407 *);
 int jr_assembly407_display_idle_state(const struct jr_assembly407 *);
 int jr_assembly407_video_stall_update(struct jr_assembly407 *);

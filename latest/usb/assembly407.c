@@ -3540,11 +3540,14 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     a->ops = ops;
     a->dashboard_monitor_enabled = ops->dashboard_monitor_ms &&
         dashboard_clock_configured(ops);
-    a->dashboard_state = JR_ASSEMBLY407_DASHBOARD_DISABLED;
-    a->dashboard_last_result = -1;
-    usbdiag_copy_text(a->dashboard_reason, sizeof a->dashboard_reason,
-                      a->dashboard_monitor_enabled ? "waiting" :
-                                                     "disabled");
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
+        m->state = JR_ASSEMBLY407_DASHBOARD_DISABLED;
+        m->last_result = -1;
+        usbdiag_copy_text(m->reason, sizeof m->reason,
+                          a->dashboard_monitor_enabled ? "waiting" :
+                                                         "disabled");
+    }
     int target_error = jr_assembly407_target_check(a, &ops->target);
     if (target_error != 0)
         return fail(status, target_error, jr_target407_stage_name());
@@ -3962,6 +3965,50 @@ static int dashboard_state_for_probe(int probe_state)
     }
 }
 
+static int port_monitor_event_type(unsigned port)
+{
+    return port == 0 ? JR_EVENTLOG407_EVENT_DASHBOARD_PORT :
+        JR_EVENTLOG407_EVENT_FRONT_PORT;
+}
+
+static void port_monitor_apply(struct jr_assembly407 *a, unsigned port,
+                               int last_result, int state,
+                               const char *reason)
+{
+    struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
+    m->last_result = last_result;
+    usbdiag_copy_text(m->reason, sizeof m->reason, reason);
+    if (state == m->state) return;
+    m->state = state;
+    m->transitions++;
+    switch (state) {
+    case JR_ASSEMBLY407_DASHBOARD_HEALTHY:
+        m->healthy++;
+        break;
+    case JR_ASSEMBLY407_DASHBOARD_PENDING:
+        m->pending++;
+        break;
+    case JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR:
+        m->route_errors++;
+        break;
+    case JR_ASSEMBLY407_DASHBOARD_MISMATCH:
+        m->generation_mismatches++;
+        break;
+    case JR_ASSEMBLY407_DASHBOARD_NOT_READY:
+        m->not_ready++;
+        break;
+    case JR_ASSEMBLY407_DASHBOARD_IO_ERROR:
+        m->io_errors++;
+        break;
+    case JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE:
+        m->unavailable++;
+        break;
+    default:
+        break;
+    }
+    eventlog_note(a, port_monitor_event_type(port), state);
+}
+
 int jr_assembly407_dashboard_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
@@ -3974,80 +4021,78 @@ int jr_assembly407_dashboard_update(struct jr_assembly407 *a)
         return 0;
     a->dashboard_have_sample = 1;
     a->dashboard_last_ms = now;
-    a->dashboard_probes++;
-    int state;
-    int last_result;
-    const char *reason;
-    if (!a->ops->usb_board) {
-        last_result = JR_R8_BOARD_PROBE_UNAVAILABLE;
-        state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
-        reason = "dashboard unavailable";
-    } else {
-        struct jr_r8_board_probe probe;
-        if (jr_r8_board_probe_readonly(a->ops->usb_board, 0,
-                                       a->ops->usb_generation, &probe) < 0) {
-            last_result = -1;
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        a->port_monitor[port].probes++;
+        int state;
+        int last_result;
+        const char *reason;
+        if (!a->ops->usb_board) {
+            last_result = JR_R8_BOARD_PROBE_UNAVAILABLE;
             state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
-            reason = "probe error";
+            reason = port == 0 ? "dashboard unavailable" :
+                "front unavailable";
         } else {
-            last_result = probe.state;
-            state = dashboard_state_for_probe(probe.state);
-            reason = probe.reason && probe.reason[0] ? probe.reason :
-                "unavailable";
+            struct jr_r8_board_probe probe;
+            if (jr_r8_board_probe_readonly(a->ops->usb_board, port,
+                                           a->ops->usb_generation,
+                                           &probe) < 0) {
+                last_result = -1;
+                state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
+                reason = "probe error";
+            } else {
+                last_result = probe.state;
+                state = dashboard_state_for_probe(probe.state);
+                reason = probe.reason && probe.reason[0] ? probe.reason :
+                    "unavailable";
+            }
         }
-    }
-    a->dashboard_last_result = last_result;
-    usbdiag_copy_text(a->dashboard_reason, sizeof a->dashboard_reason,
-                      reason);
-    if (state != a->dashboard_state) {
-        a->dashboard_state = state;
-        a->dashboard_transitions++;
-        switch (state) {
-        case JR_ASSEMBLY407_DASHBOARD_HEALTHY:
-            a->dashboard_healthy++;
-            break;
-        case JR_ASSEMBLY407_DASHBOARD_PENDING:
-            a->dashboard_pending++;
-            break;
-        case JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR:
-            a->dashboard_route_errors++;
-            break;
-        case JR_ASSEMBLY407_DASHBOARD_MISMATCH:
-            a->dashboard_generation_mismatches++;
-            break;
-        case JR_ASSEMBLY407_DASHBOARD_NOT_READY:
-            a->dashboard_not_ready++;
-            break;
-        case JR_ASSEMBLY407_DASHBOARD_IO_ERROR:
-            a->dashboard_io_errors++;
-            break;
-        case JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE:
-            a->dashboard_unavailable++;
-            break;
-        default:
-            break;
-        }
-        eventlog_note(a, JR_EVENTLOG407_EVENT_DASHBOARD_PORT, state);
+        port_monitor_apply(a, port, last_result, state, reason);
     }
     return 1;
 }
 
+static const struct jr_assembly407_port_monitor *port_monitor_get(
+    const struct jr_assembly407 *a, unsigned port)
+{
+    if (!a || !a->active || port >= JR_USBDIAGSCREEN407_PORTS)
+        return NULL;
+    return &a->port_monitor[port];
+}
+
 int jr_assembly407_dashboard_state(const struct jr_assembly407 *a)
 {
-    if (!a || !a->active) return JR_ASSEMBLY407_DASHBOARD_DISABLED;
-    return a->dashboard_state;
+    return jr_assembly407_port_monitor_state(a, 0);
 }
 
 int jr_assembly407_dashboard_last_result(const struct jr_assembly407 *a)
 {
-    if (!a || !a->active) return -1;
-    return a->dashboard_last_result;
+    return jr_assembly407_port_monitor_last_result(a, 0);
 }
 
 const char *jr_assembly407_dashboard_message(const struct jr_assembly407 *a)
 {
-    if (!a || !a->active) return "disabled";
-    return a->dashboard_reason[0] ? a->dashboard_reason : "disabled";
+    return jr_assembly407_port_monitor_message(a, 0);
+}
+
+int jr_assembly407_port_monitor_state(const struct jr_assembly407 *a,
+                                      unsigned port)
+{
+    const struct jr_assembly407_port_monitor *m = port_monitor_get(a, port);
+    return m ? m->state : JR_ASSEMBLY407_DASHBOARD_DISABLED;
+}
+
+int jr_assembly407_port_monitor_last_result(const struct jr_assembly407 *a,
+                                            unsigned port)
+{
+    const struct jr_assembly407_port_monitor *m = port_monitor_get(a, port);
+    return m ? m->last_result : -1;
+}
+
+const char *jr_assembly407_port_monitor_message(
+    const struct jr_assembly407 *a, unsigned port)
+{
+    const struct jr_assembly407_port_monitor *m = port_monitor_get(a, port);
+    return m && m->reason[0] ? m->reason : "disabled";
 }
 
 int jr_assembly407_usb_guard_update(struct jr_assembly407 *a)

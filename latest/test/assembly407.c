@@ -191,6 +191,7 @@ struct fake {
     uint16_t usb_cfg, usb_status;
     int usb_pulled, usb_pulls, usb_drains, usb_restores;
     int usb_route_calls, usb_route_fail, usb_route_pending;
+    int usb_route_fail_slot[2], usb_route_pending_slot[2];
     int usb_cfg_writes;
     struct rhb_bridge_v1 usb_bridge;
     struct jr_r8_board_hw usb_hw;
@@ -1210,6 +1211,15 @@ static int usb_hw_route(void *ctx, uint32_t generation)
     f.usb_route_calls++;
     if (f.usb_route_fail) return -1;
     if (f.usb_route_pending) return 0;
+    return generation == 11 ? 1 : 0;
+}
+
+static int usb_hw_route_slot(void *ctx, unsigned slot, uint32_t generation)
+{
+    assert(ctx == &f && slot < 2);
+    f.usb_route_calls++;
+    if (f.usb_route_fail || f.usb_route_fail_slot[slot]) return -1;
+    if (f.usb_route_pending || f.usb_route_pending_slot[slot]) return 0;
     return generation == 11 ? 1 : 0;
 }
 
@@ -7903,8 +7913,9 @@ static void test_dashboard_monitor(void)
     struct jr_boot407_status st;
     memset(&st, 0, sizeof st);
 
-    /* Periodic read-only probe: healthy, route error, recovery, pending and
-     * generation mismatch transitions are counted and logged once each. */
+    /* Periodic read-only probe of both ports: separate per-port counters and
+     * event types, healthy/route error/pending/recovery transitions logged
+     * once per state change, repeated identical probes add no duplicates. */
     reset_env();
     setup_backup_screen_ops();
     setup_usb_board_ops(11);
@@ -7913,32 +7924,63 @@ static void test_dashboard_monitor(void)
     ops.dashboard_monitor_ms = 1000;
     f.display_now = 1000;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
     assert(a.dashboard_monitor_enabled);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        assert(jr_assembly407_port_monitor_state(&a, port) ==
+               JR_ASSEMBLY407_DASHBOARD_DISABLED);
+        assert(jr_assembly407_port_monitor_last_result(&a, port) == -1);
+        assert(!strcmp(jr_assembly407_port_monitor_message(&a, port),
+                       "waiting"));
+        assert(a.port_monitor[port].probes == 0 &&
+               a.port_monitor[port].transitions == 0 &&
+               a.port_monitor[port].healthy == 0 &&
+               a.port_monitor[port].route_errors == 0 &&
+               a.port_monitor[port].pending == 0 &&
+               a.port_monitor[port].generation_mismatches == 0);
+    }
     assert(jr_assembly407_dashboard_state(&a) ==
            JR_ASSEMBLY407_DASHBOARD_DISABLED);
     assert(jr_assembly407_dashboard_last_result(&a) == -1);
     assert(!strcmp(jr_assembly407_dashboard_message(&a), "waiting"));
+    assert(jr_assembly407_port_monitor_state(&a, 2) ==
+           JR_ASSEMBLY407_DASHBOARD_DISABLED);
+    assert(jr_assembly407_port_monitor_last_result(&a, 2) == -1);
+    assert(!strcmp(jr_assembly407_port_monitor_message(&a, 2),
+                   "disabled"));
     unsigned events = jr_assembly407_eventlog_count(&a);
     assert(jr_assembly407_dashboard_update(&a) == 1);
-    assert(a.dashboard_probes == 1 && a.dashboard_transitions == 1 &&
-           a.dashboard_healthy == 1 && a.dashboard_route_errors == 0 &&
-           a.dashboard_pending == 0 &&
-           a.dashboard_generation_mismatches == 0);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        struct jr_assembly407_port_monitor *m = &a.port_monitor[port];
+        assert(m->probes == 1 && m->transitions == 1 && m->healthy == 1 &&
+               m->route_errors == 0 && m->pending == 0 &&
+               m->generation_mismatches == 0);
+        assert(m->state == JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+        assert(m->last_result == JR_R8_BOARD_PROBE_OK);
+    }
     assert(jr_assembly407_dashboard_state(&a) ==
            JR_ASSEMBLY407_DASHBOARD_HEALTHY);
     assert(jr_assembly407_dashboard_last_result(&a) ==
            JR_R8_BOARD_PROBE_OK);
+    assert(!strcmp(jr_assembly407_port_monitor_message(&a, 0),
+                   "slot0 route ok"));
+    assert(!strcmp(jr_assembly407_port_monitor_message(&a, 1),
+                   "slot route ok"));
     assert(!strcmp(jr_assembly407_dashboard_message(&a),
                    "slot0 route ok"));
-    assert(f.usb_route_calls == 1 && f.usb_cfg_writes == 0 &&
+    assert(f.usb_route_calls == 2 && f.usb_cfg_writes == 0 &&
            f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
     assert(!f.usb_board_dev.owned && f.usb_board_dev.generation == 0);
-    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
     struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
     int count = jr_assembly407_eventlog_snapshot(&a, rows,
                                                  JR_EVENTLOG407_MAX_RECORDS);
-    assert(count == (int)events + 1 &&
-           rows[count - 1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+    assert(count == (int)events + 2 &&
+           rows[count - 2].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 2].code == JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           rows[count - 2].repeat == 1 &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
            rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
            rows[count - 1].repeat == 1);
 
@@ -7947,118 +7989,236 @@ static void test_dashboard_monitor(void)
     int rear_sets = f.rear_set_calls;
     f.display_now = 1500;
     assert(jr_assembly407_dashboard_update(&a) == 0);
-    assert(a.dashboard_probes == 1 && f.usb_route_calls == 1);
+    assert(a.port_monitor[0].probes == 1 && a.port_monitor[1].probes == 1 &&
+           f.usb_route_calls == 2);
     f.display_now = 2000;
     assert(jr_assembly407_dashboard_update(&a) == 1);
-    assert(a.dashboard_probes == 2 && a.dashboard_healthy == 1 &&
-           a.dashboard_transitions == 1 &&
-           jr_assembly407_eventlog_count(&a) == events + 1);
-    assert(f.usb_route_calls == 2);
+    assert(a.port_monitor[0].probes == 2 && a.port_monitor[1].probes == 2 &&
+           a.port_monitor[0].healthy == 1 && a.port_monitor[1].healthy == 1 &&
+           a.port_monitor[0].transitions == 1 &&
+           a.port_monitor[1].transitions == 1 &&
+           jr_assembly407_eventlog_count(&a) == events + 2);
+    assert(f.usb_route_calls == 4);
 
-    f.usb_route_fail = 1;
+    /* Dashboard route error leaves the front port healthy and logs only the
+     * dashboard transition. */
+    f.usb_route_fail_slot[0] = 1;
     f.display_now = 3000;
     assert(jr_assembly407_dashboard_update(&a) == 1);
-    assert(a.dashboard_probes == 3 && a.dashboard_transitions == 2 &&
-           a.dashboard_route_errors == 1);
+    assert(a.port_monitor[0].probes == 3 &&
+           a.port_monitor[0].transitions == 2 &&
+           a.port_monitor[0].route_errors == 1);
+    assert(a.port_monitor[1].probes == 3 &&
+           a.port_monitor[1].transitions == 1 &&
+           a.port_monitor[1].healthy == 1 &&
+           a.port_monitor[1].route_errors == 0);
     assert(jr_assembly407_dashboard_state(&a) ==
+           JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(jr_assembly407_port_monitor_state(&a, 0) ==
            JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
     assert(jr_assembly407_dashboard_last_result(&a) ==
            JR_R8_BOARD_PROBE_ROUTE_ERROR);
     assert(!strcmp(jr_assembly407_dashboard_message(&a), "route error"));
-    assert(f.usb_route_calls == 3 && f.usb_cfg_writes == 0 &&
+    assert(jr_assembly407_port_monitor_state(&a, 1) ==
+           JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(jr_assembly407_port_monitor_last_result(&a, 1) ==
+           JR_R8_BOARD_PROBE_OK);
+    assert(f.usb_route_calls == 6 && f.usb_cfg_writes == 0 &&
            f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
     assert(!f.usb_board_dev.owned);
     assert(f.rear == rear && f.rear_set_calls == rear_sets &&
            jr_oem407_stage(&a.oem) == stage);
-    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    assert(jr_assembly407_eventlog_count(&a) == events + 3);
     count = jr_assembly407_eventlog_snapshot(&a, rows,
                                              JR_EVENTLOG407_MAX_RECORDS);
-    assert(count == (int)events + 2 &&
+    assert(count == (int)events + 3 &&
            rows[count - 1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
            rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
 
     /* Repeated identical state: probe count rises, no new event/counter. */
     f.display_now = 4000;
     assert(jr_assembly407_dashboard_update(&a) == 1);
-    assert(a.dashboard_probes == 4 && a.dashboard_route_errors == 1 &&
-           a.dashboard_transitions == 2);
-    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    assert(a.port_monitor[0].probes == 4 &&
+           a.port_monitor[0].route_errors == 1 &&
+           a.port_monitor[0].transitions == 2 &&
+           a.port_monitor[1].probes == 4 &&
+           a.port_monitor[1].healthy == 1 &&
+           a.port_monitor[1].transitions == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 3);
+    assert(f.usb_route_calls == 8);
 
-    f.usb_route_fail = 0;
-    f.usb_route_pending = 1;
+    f.usb_route_fail_slot[0] = 0;
     f.display_now = 5000;
     assert(jr_assembly407_dashboard_update(&a) == 1);
     assert(jr_assembly407_dashboard_state(&a) ==
-           JR_ASSEMBLY407_DASHBOARD_PENDING);
-    assert(a.dashboard_pending == 1 && a.dashboard_transitions == 3 &&
-           jr_assembly407_dashboard_last_result(&a) ==
-               JR_R8_BOARD_PROBE_ROUTE_PENDING);
-    assert(!strcmp(jr_assembly407_dashboard_message(&a),
-                   "route pending"));
-    assert(jr_assembly407_eventlog_count(&a) == events + 3);
-    count = jr_assembly407_eventlog_snapshot(&a, rows,
-                                             JR_EVENTLOG407_MAX_RECORDS);
-    assert(count == (int)events + 3 &&
-           rows[count - 1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
-           rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_PENDING);
-
-    f.usb_route_pending = 0;
-    f.display_now = 6000;
-    assert(jr_assembly407_dashboard_update(&a) == 1);
-    assert(jr_assembly407_dashboard_state(&a) ==
            JR_ASSEMBLY407_DASHBOARD_HEALTHY);
-    assert(a.dashboard_healthy == 2 && a.dashboard_transitions == 4 &&
+    assert(a.port_monitor[0].healthy == 2 &&
+           a.port_monitor[0].transitions == 3 &&
            jr_assembly407_dashboard_last_result(&a) ==
                JR_R8_BOARD_PROBE_OK);
+    assert(a.port_monitor[1].healthy == 1 &&
+           a.port_monitor[1].transitions == 1);
     assert(jr_assembly407_eventlog_count(&a) == events + 4);
     count = jr_assembly407_eventlog_snapshot(&a, rows,
                                              JR_EVENTLOG407_MAX_RECORDS);
     assert(count == (int)events + 4 &&
            rows[count - 1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
            rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(f.usb_route_calls == 10);
 
-    int route_calls = f.usb_route_calls;
-    f.usb_board_dev.owned = 1;
-    f.usb_board_dev.slot = 0;
-    f.usb_board_dev.generation = 12;
-    f.display_now = 7000;
+    f.usb_route_pending_slot[0] = 1;
+    f.display_now = 6000;
     assert(jr_assembly407_dashboard_update(&a) == 1);
     assert(jr_assembly407_dashboard_state(&a) ==
-           JR_ASSEMBLY407_DASHBOARD_MISMATCH);
-    assert(a.dashboard_generation_mismatches == 1 &&
-           a.dashboard_transitions == 5 &&
+           JR_ASSEMBLY407_DASHBOARD_PENDING);
+    assert(a.port_monitor[0].pending == 1 &&
+           a.port_monitor[0].transitions == 4 &&
            jr_assembly407_dashboard_last_result(&a) ==
-               JR_R8_BOARD_PROBE_STALE_GENERATION);
+               JR_R8_BOARD_PROBE_ROUTE_PENDING);
     assert(!strcmp(jr_assembly407_dashboard_message(&a),
-                   "generation mismatch"));
-    assert(f.usb_route_calls == route_calls && f.usb_cfg_writes == 0 &&
-           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
-    assert(f.usb_board_dev.owned && f.usb_board_dev.generation == 12);
+                   "route pending"));
+    assert(a.port_monitor[1].healthy == 1 &&
+           a.port_monitor[1].transitions == 1);
     assert(jr_assembly407_eventlog_count(&a) == events + 5);
     count = jr_assembly407_eventlog_snapshot(&a, rows,
                                              JR_EVENTLOG407_MAX_RECORDS);
     assert(count == (int)events + 5 &&
            rows[count - 1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_PENDING);
+    assert(f.usb_route_calls == 12);
+
+    f.usb_route_pending_slot[0] = 0;
+    f.display_now = 7000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(jr_assembly407_dashboard_state(&a) ==
+           JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(a.port_monitor[0].healthy == 3 &&
+           a.port_monitor[0].transitions == 5 &&
+           jr_assembly407_dashboard_last_result(&a) ==
+               JR_R8_BOARD_PROBE_OK);
+    assert(jr_assembly407_eventlog_count(&a) == events + 6);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 6 &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(f.usb_route_calls == 14);
+
+    /* Front port route error and recovery use their own counters and event
+     * type without touching the dashboard state. */
+    f.usb_route_fail_slot[1] = 1;
+    f.display_now = 8000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(jr_assembly407_port_monitor_state(&a, 1) ==
+           JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(jr_assembly407_port_monitor_last_result(&a, 1) ==
+           JR_R8_BOARD_PROBE_ROUTE_ERROR);
+    assert(!strcmp(jr_assembly407_port_monitor_message(&a, 1),
+                   "route error"));
+    assert(a.port_monitor[1].probes == 8 &&
+           a.port_monitor[1].route_errors == 1 &&
+           a.port_monitor[1].transitions == 2);
+    assert(a.port_monitor[0].healthy == 3 &&
+           a.port_monitor[0].transitions == 5);
+    assert(jr_assembly407_eventlog_count(&a) == events + 7);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 7 &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(f.usb_route_calls == 16);
+
+    f.display_now = 9000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].probes == 9 &&
+           a.port_monitor[1].route_errors == 1 &&
+           a.port_monitor[1].transitions == 2 &&
+           a.port_monitor[0].probes == 9);
+    assert(jr_assembly407_eventlog_count(&a) == events + 7);
+    assert(f.usb_route_calls == 18);
+
+    f.usb_route_fail_slot[1] = 0;
+    f.display_now = 10000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(jr_assembly407_port_monitor_state(&a, 1) ==
+           JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(jr_assembly407_port_monitor_last_result(&a, 1) ==
+           JR_R8_BOARD_PROBE_OK);
+    assert(a.port_monitor[1].healthy == 2 &&
+           a.port_monitor[1].transitions == 3);
+    assert(jr_assembly407_eventlog_count(&a) == events + 8);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 8 &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(f.usb_route_calls == 20);
+
+    /* Generation mismatch is detected for both ports without changing USB
+     * ownership or counters of a different kind. */
+    int route_calls = f.usb_route_calls;
+    f.usb_board_dev.owned = 1;
+    f.usb_board_dev.slot = 0;
+    f.usb_board_dev.generation = 12;
+    f.display_now = 11000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        assert(jr_assembly407_port_monitor_state(&a, port) ==
+               JR_ASSEMBLY407_DASHBOARD_MISMATCH);
+        assert(jr_assembly407_port_monitor_last_result(&a, port) ==
+               JR_R8_BOARD_PROBE_STALE_GENERATION);
+        assert(!strcmp(jr_assembly407_port_monitor_message(&a, port),
+                       "generation mismatch"));
+        assert(a.port_monitor[port].generation_mismatches == 1);
+    }
+    assert(a.port_monitor[0].transitions == 6 &&
+           a.port_monitor[1].transitions == 4);
+    assert(f.usb_route_calls == route_calls && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    assert(f.usb_board_dev.owned && f.usb_board_dev.generation == 12);
+    assert(jr_assembly407_eventlog_count(&a) == events + 10);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 10 &&
+           rows[count - 2].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 2].code == JR_ASSEMBLY407_DASHBOARD_MISMATCH &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
            rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_MISMATCH);
 
     f.usb_board_dev.owned = 0;
     f.usb_board_dev.generation = 0;
-    f.display_now = 8000;
+    f.display_now = 12000;
     assert(jr_assembly407_dashboard_update(&a) == 1);
-    assert(jr_assembly407_dashboard_state(&a) ==
-           JR_ASSEMBLY407_DASHBOARD_HEALTHY);
-    assert(a.dashboard_healthy == 3 && a.dashboard_transitions == 6 &&
-           jr_assembly407_eventlog_count(&a) == events + 6);
+    assert(a.port_monitor[0].healthy == 4 &&
+           a.port_monitor[0].transitions == 7 &&
+           a.port_monitor[1].healthy == 3 &&
+           a.port_monitor[1].transitions == 5);
+    assert(jr_assembly407_eventlog_count(&a) == events + 12);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 12 &&
+           rows[count - 2].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 2].code == JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[count - 1].code == JR_ASSEMBLY407_DASHBOARD_HEALTHY);
     assert(!f.usb_board_dev.owned && f.usb_board_dev.generation == 0);
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
     assert(jr_assembly407_dashboard_update(&a) == -1);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        assert(jr_assembly407_port_monitor_state(&a, port) ==
+               JR_ASSEMBLY407_DASHBOARD_DISABLED);
+        assert(jr_assembly407_port_monitor_last_result(&a, port) == -1);
+        assert(!strcmp(jr_assembly407_port_monitor_message(&a, port),
+                       "disabled"));
+    }
     assert(jr_assembly407_dashboard_state(&a) ==
            JR_ASSEMBLY407_DASHBOARD_DISABLED);
     assert(jr_assembly407_dashboard_last_result(&a) == -1);
     assert(!strcmp(jr_assembly407_dashboard_message(&a), "disabled"));
 
-    /* Interval zero: monitor stays disabled without probes or events. */
+    /* Interval zero: monitor stays disabled for both ports without probes or
+     * events. */
     reset_env();
     setup_backup_screen_ops();
     setup_usb_board_ops(11);
@@ -8068,6 +8228,13 @@ static void test_dashboard_monitor(void)
     f.display_now = 1000;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(!a.dashboard_monitor_enabled);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        assert(jr_assembly407_port_monitor_state(&a, port) ==
+               JR_ASSEMBLY407_DASHBOARD_DISABLED);
+        assert(jr_assembly407_port_monitor_last_result(&a, port) == -1);
+        assert(!strcmp(jr_assembly407_port_monitor_message(&a, port),
+                       "disabled"));
+    }
     assert(jr_assembly407_dashboard_state(&a) ==
            JR_ASSEMBLY407_DASHBOARD_DISABLED);
     assert(jr_assembly407_dashboard_last_result(&a) == -1);
@@ -8080,26 +8247,36 @@ static void test_dashboard_monitor(void)
     events = jr_assembly407_eventlog_count(&a);
     f.display_now = 9000;
     assert(jr_assembly407_dashboard_update(&a) == 0);
-    assert(a.dashboard_probes == 0 && a.dashboard_transitions == 0 &&
-           jr_assembly407_eventlog_count(&a) == events);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++)
+        assert(a.port_monitor[port].probes == 0 &&
+               a.port_monitor[port].transitions == 0);
+    assert(jr_assembly407_eventlog_count(&a) == events);
     assert(f.usb_route_calls == 0 && f.usb_cfg_writes == 0 &&
            f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 
-    /* Missing platform clock: monitor stays disabled and changes nothing. */
+    /* Missing platform clock: monitor stays disabled for both ports and
+     * changes nothing. */
     reset_env();
     ops.eventlog_read = eventlog_read;
     ops.eventlog_write = eventlog_write;
     ops.dashboard_monitor_ms = 1000;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(!a.dashboard_monitor_enabled);
-    assert(jr_assembly407_dashboard_state(&a) ==
-           JR_ASSEMBLY407_DASHBOARD_DISABLED);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        assert(jr_assembly407_port_monitor_state(&a, port) ==
+               JR_ASSEMBLY407_DASHBOARD_DISABLED);
+        assert(jr_assembly407_port_monitor_last_result(&a, port) == -1);
+        assert(!strcmp(jr_assembly407_port_monitor_message(&a, port),
+                       "disabled"));
+    }
     events = jr_assembly407_eventlog_count(&a);
     assert(jr_assembly407_dashboard_update(&a) == 0);
-    assert(a.dashboard_probes == 0 && a.dashboard_transitions == 0 &&
-           jr_assembly407_eventlog_count(&a) == events);
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++)
+        assert(a.port_monitor[port].probes == 0 &&
+               a.port_monitor[port].transitions == 0);
+    assert(jr_assembly407_eventlog_count(&a) == events);
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 
@@ -8108,6 +8285,13 @@ static void test_dashboard_monitor(void)
            JR_ASSEMBLY407_DASHBOARD_DISABLED);
     assert(jr_assembly407_dashboard_last_result(NULL) == -1);
     assert(!strcmp(jr_assembly407_dashboard_message(NULL), "disabled"));
+    assert(jr_assembly407_port_monitor_state(NULL, 0) ==
+           JR_ASSEMBLY407_DASHBOARD_DISABLED);
+    assert(jr_assembly407_port_monitor_state(NULL, 1) ==
+           JR_ASSEMBLY407_DASHBOARD_DISABLED);
+    assert(jr_assembly407_port_monitor_last_result(NULL, 1) == -1);
+    assert(!strcmp(jr_assembly407_port_monitor_message(NULL, 1),
+                   "disabled"));
 }
 
 int main(void)

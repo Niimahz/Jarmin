@@ -119,6 +119,8 @@ static const char *event_type_name(unsigned type)
         return "SELF-TEST REPORT ERROR";
     case JR_EVENTLOG407_EVENT_DASHBOARD_PORT:
         return "DASHBOARD PORT";
+    case JR_EVENTLOG407_EVENT_FRONT_PORT:
+        return "FRONT PORT";
     case JR_EVENTLOG407_EVENT_USBDIAG_REPORT_OK:
         return "USB DIAG REPORT OK";
     case JR_EVENTLOG407_EVENT_USBDIAG_REPORT_ERROR:
@@ -157,6 +159,7 @@ static int event_severity(unsigned type, int32_t code)
     case JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK:
         return code ? SEVERITY_WARN : SEVERITY_INFO;
     case JR_EVENTLOG407_EVENT_DASHBOARD_PORT:
+    case JR_EVENTLOG407_EVENT_FRONT_PORT:
         if (code == JR_EVENTLOG407_DASHBOARD_HEALTHY)
             return SEVERITY_INFO;
         if (code == JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR ||
