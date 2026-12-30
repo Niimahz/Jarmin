@@ -432,14 +432,14 @@ static void test_touch_backlight_ambient(void)
     assert(jr_display407_poll(&e.display, &ev, 1) == 0);
 
     e.hw.touch_status = 1;
-    e.hw.touch_x = 0x1abc;
+    e.hw.touch_x = 0x1400;
     e.hw.touch_y = 0x0def;
     assert(jr_display407_poll(&e.display, &ev, 1) == 1);
     assert(ev.kind == JR_DISPLAY407_TOUCH_KIND &&
            ev.phase == JR_DISPLAY407_PHASE_DOWN);
     assert(nearf(ev.x, 1024.0f / 4095.0f) &&
            nearf(ev.y, 3567.0f / 4095.0f));
-    assert(e.hw.touch_x == 0x1abc); /* backend returns masked raw values */
+    assert(e.hw.touch_x == 0x1400); /* backend returns masked raw values */
 
     e.hw.touch_x = 0x0800;
     assert(jr_display407_poll(&e.display, &ev, 1) == 1);
