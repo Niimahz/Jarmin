@@ -16,6 +16,17 @@ struct usb_file {
     size_t read_pos;
     int apply_calls, apply_fail;
     struct jr_settings407_data applied;
+    uint8_t previous_data[128];
+    size_t previous_length;
+    int previous_present;
+    int previous_open_write_calls, previous_write_calls;
+    int previous_close_write_calls;
+    int previous_open_read_calls, previous_read_calls;
+    int previous_close_read_calls;
+    int previous_open_write_fail, previous_write_fail;
+    int previous_open_read_fail, previous_read_fail;
+    size_t previous_read_pos;
+    int write_previous, read_previous;
 };
 
 struct dev_store {
@@ -90,10 +101,26 @@ static int dev_write(void *ctx, const uint8_t *buf, size_t length)
     return 1;
 }
 
+static int path_is_previous(const char *path)
+{
+    assert(path && (!strcmp(path, "settings.bak") ||
+                    !strcmp(path, "settings.bak.prev")));
+    return !strcmp(path, "settings.bak.prev");
+}
+
 static int usb_open_write(void *ctx, const char *path)
 {
     (void)ctx;
-    assert(ctx == &f.usb && path && !strcmp(path, "settings.bak"));
+    assert(ctx == &f.usb && path);
+    int previous = path_is_previous(path);
+    f.usb.write_previous = previous;
+    if (previous) {
+        f.usb.previous_open_write_calls++;
+        if (f.usb.previous_open_write_fail) return 0;
+        f.usb.previous_length = 0;
+        f.usb.previous_present = 0;
+        return 1;
+    }
     f.usb.open_write_calls++;
     if (f.usb.open_write_fail) return 0;
     f.usb.length = 0;
@@ -105,6 +132,14 @@ static int usb_write(void *ctx, const uint8_t *data, size_t length)
 {
     (void)ctx;
     assert(ctx == &f.usb && data && length <= sizeof f.usb.data);
+    if (f.usb.write_previous) {
+        f.usb.previous_write_calls++;
+        if (f.usb.previous_write_fail) return 0;
+        memcpy(f.usb.previous_data, data, length);
+        f.usb.previous_length = length;
+        f.usb.previous_present = 1;
+        return 1;
+    }
     f.usb.write_calls++;
     if (f.usb.write_fail) return 0;
     memcpy(f.usb.data, data, length);
@@ -117,13 +152,24 @@ static void usb_close_write(void *ctx)
 {
     (void)ctx;
     assert(ctx == &f.usb);
-    f.usb.close_write_calls++;
+    if (f.usb.write_previous) f.usb.previous_close_write_calls++;
+    else f.usb.close_write_calls++;
 }
 
 static int usb_open_read(void *ctx, const char *path, size_t *size)
 {
     (void)ctx;
-    assert(ctx == &f.usb && path && !strcmp(path, "settings.bak") && size);
+    assert(ctx == &f.usb && path && size);
+    int previous = path_is_previous(path);
+    f.usb.read_previous = previous;
+    if (previous) {
+        f.usb.previous_open_read_calls++;
+        if (f.usb.previous_open_read_fail || !f.usb.previous_present)
+            return 0;
+        f.usb.previous_read_pos = 0;
+        *size = f.usb.previous_length;
+        return 1;
+    }
     f.usb.open_read_calls++;
     if (f.usb.open_read_fail || !f.usb.present) return 0;
     f.usb.read_pos = 0;
@@ -135,17 +181,33 @@ static int usb_read(void *ctx, uint8_t *buf, size_t cap, size_t *length)
 {
     (void)ctx;
     assert(ctx == &f.usb && buf && length && cap > 0);
-    f.usb.read_calls++;
-    if (f.usb.read_fail) return 0;
-    if (f.usb.read_pos >= f.usb.length) {
+    size_t *pos;
+    size_t total;
+    const uint8_t *source;
+    int fail;
+    if (f.usb.read_previous) {
+        f.usb.previous_read_calls++;
+        pos = &f.usb.previous_read_pos;
+        total = f.usb.previous_length;
+        source = f.usb.previous_data;
+        fail = f.usb.previous_read_fail;
+    } else {
+        f.usb.read_calls++;
+        pos = &f.usb.read_pos;
+        total = f.usb.length;
+        source = f.usb.data;
+        fail = f.usb.read_fail;
+    }
+    if (fail) return 0;
+    if (*pos >= total) {
         *length = 0;
         return 1;
     }
-    size_t remaining = f.usb.length - f.usb.read_pos;
+    size_t remaining = total - *pos;
     size_t take = remaining < cap ? remaining : cap;
     if (f.usb.read_chunk && take > f.usb.read_chunk) take = f.usb.read_chunk;
-    memcpy(buf, f.usb.data + f.usb.read_pos, take);
-    f.usb.read_pos += take;
+    memcpy(buf, source + *pos, take);
+    *pos += take;
     *length = take;
     return 1;
 }
@@ -154,7 +216,8 @@ static void usb_close_read(void *ctx)
 {
     (void)ctx;
     assert(ctx == &f.usb);
-    f.usb.close_read_calls++;
+    if (f.usb.read_previous) f.usb.previous_close_read_calls++;
+    else f.usb.close_read_calls++;
 }
 
 static int usb_apply(void *ctx, const struct jr_settings407_data *data)
@@ -453,6 +516,104 @@ static void test_file_and_apply_failures(void)
     assert(f.backup.restores == 0);
 }
 
+static void test_previous_backup_and_fallback(void)
+{
+    reset_env();
+    set_settings(100, 1000, 200, 2000, 0, 0, 0, 0, 48000, 2);
+    assert(jr_settings407_set_display(&f.settings, 900, 150, 2000, 4000,
+                                      100, 800) == 1);
+    uint8_t blob_a[JR_SETTINGS407_BLOB_SIZE];
+    assert(jr_settings407_export(&f.settings, blob_a, sizeof blob_a) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(jr_backup407_write(&f.backup, &f.settings, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.usb.present && !f.usb.previous_present);
+
+    /* Healthy replacement preserves the last valid main backup. */
+    set_settings(0, 500, 0, 800, 1, 1, 0, 1, 44100, 1);
+    assert(jr_settings407_set_display(&f.settings, 800, 100, 1500, 3000,
+                                      50, 400) == 1);
+    uint8_t blob_b[JR_SETTINGS407_BLOB_SIZE];
+    assert(jr_settings407_export(&f.settings, blob_b, sizeof blob_b) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(jr_backup407_write(&f.backup, &f.settings, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.backup.backups == 2 && f.backup.previous_writes == 1 &&
+           f.backup.errors == 0);
+    assert(f.usb.previous_present &&
+           f.usb.previous_length == JR_SETTINGS407_BLOB_SIZE &&
+           !memcmp(f.usb.previous_data, blob_a, sizeof blob_a));
+    assert(f.usb.present && f.usb.length == JR_SETTINGS407_BLOB_SIZE &&
+           !memcmp(f.usb.data, blob_b, sizeof blob_b));
+    assert(f.usb.previous_open_write_calls == 1 &&
+           f.usb.previous_write_calls == 1 &&
+           f.usb.previous_close_write_calls == 1);
+    assert(backup_restore_expect(JR_BACKUP407_OK) == JR_BACKUP407_OK);
+    assert(f.usb.apply_calls == 1 && f.backup.result == JR_BACKUP407_OK);
+    assert_current_alternate();
+
+    /* Corrupt checksum in the new main backup restores the previous one. */
+    f.usb.data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    assert(jr_backup407_restore(&f.backup, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_backup407_result(&f.backup) ==
+           JR_BACKUP407_RESTORED_PREVIOUS);
+    assert(!strcmp(jr_backup407_result_name(f.backup.result),
+                   "restored-previous-backup"));
+    assert(f.backup.fallbacks == 1 && f.usb.apply_calls == 2);
+    assert_source_settings();
+
+    /* Wrong version in the new main backup also falls back. */
+    memcpy(f.usb.data, blob_b, sizeof blob_b);
+    f.usb.length = JR_SETTINGS407_BLOB_SIZE;
+    f.usb.present = 1;
+    f.usb.data[4] = (uint8_t)(JR_SETTINGS407_VERSION + 1);
+    int applies = f.usb.apply_calls;
+    assert(jr_backup407_restore(&f.backup, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_backup407_result(&f.backup) ==
+           JR_BACKUP407_RESTORED_PREVIOUS);
+    assert(f.backup.fallbacks == 2 && f.usb.apply_calls == applies + 1);
+    assert_source_settings();
+
+    /* Failed overwrite of the new main backup still leaves the last valid
+     * backup as the previous one and restores it. */
+    memcpy(f.usb.data, blob_b, sizeof blob_b);
+    f.usb.length = JR_SETTINGS407_BLOB_SIZE;
+    f.usb.present = 1;
+    f.usb.write_fail = 1;
+    assert(jr_backup407_write(&f.backup, &f.settings, "settings.bak") ==
+           JR_BACKUP407_ERR_FILE);
+    assert(f.usb.previous_present &&
+           f.usb.previous_length == JR_SETTINGS407_BLOB_SIZE &&
+           !memcmp(f.usb.previous_data, blob_b, sizeof blob_b));
+    assert(!f.usb.present);
+    f.usb.write_fail = 0;
+    applies = f.usb.apply_calls;
+    assert(jr_backup407_restore(&f.backup, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_backup407_result(&f.backup) ==
+           JR_BACKUP407_RESTORED_PREVIOUS);
+    assert(f.backup.fallbacks == 3 && f.usb.apply_calls == applies + 1);
+    assert_current_alternate();
+
+    /* Without a previous backup, the main error is reported unchanged. */
+    reset_env();
+    set_settings(100, 1000, 200, 2000, 0, 0, 0, 0, 48000, 2);
+    assert(jr_backup407_write(&f.backup, &f.settings, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(!f.usb.previous_present && f.backup.previous_writes == 0);
+    f.usb.data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    applies = f.usb.apply_calls;
+    assert(jr_backup407_restore(&f.backup, "settings.bak") ==
+           JR_BACKUP407_ERR_CHECKSUM);
+    assert(jr_backup407_result(&f.backup) ==
+           JR_BACKUP407_ERR_CHECKSUM);
+    assert(!strcmp(jr_backup407_result_name(f.backup.result),
+                   "backup-checksum-mismatch"));
+    assert(f.usb.apply_calls == applies && f.backup.fallbacks == 0);
+}
+
 int main(void)
 {
     test_init_and_write_errors();
@@ -461,7 +622,8 @@ int main(void)
     test_corrupt_and_version_magic();
     test_incomplete_size_and_range();
     test_file_and_apply_failures();
+    test_previous_backup_and_fallback();
     puts("PASS backup407: USB versioned backup/restore, checksum/version/range "
-         "errors and rollback on failure");
+         "errors, previous backup fallback and rollback on failure");
     return 0;
 }

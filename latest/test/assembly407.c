@@ -89,6 +89,17 @@ struct fake {
     int backup_open_write_fail, backup_write_fail;
     int backup_open_read_fail, backup_read_fail;
     size_t backup_read_pos;
+    uint8_t backup_prev_data[128];
+    size_t backup_prev_length;
+    int backup_prev_present;
+    int backup_prev_open_write_calls, backup_prev_write_calls;
+    int backup_prev_close_write_calls;
+    int backup_prev_open_read_calls, backup_prev_read_calls;
+    int backup_prev_close_read_calls;
+    int backup_prev_open_write_fail, backup_prev_write_fail;
+    int backup_prev_open_read_fail, backup_prev_read_fail;
+    size_t backup_prev_read_pos;
+    int backup_writing_prev, backup_reading_prev;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -617,9 +628,25 @@ static int screen_present(void *ctx)
     return 1;
 }
 
+static int backup_path_is_previous(const char *path)
+{
+    assert(path && (!strcmp(path, "settings.bak") ||
+                    !strcmp(path, "settings.bak.prev")));
+    return !strcmp(path, "settings.bak.prev");
+}
+
 static int backup_open_write(void *ctx, const char *path)
 {
-    assert(ctx == &f && path && !strcmp(path, "settings.bak"));
+    assert(ctx == &f && path);
+    int previous = backup_path_is_previous(path);
+    f.backup_writing_prev = previous;
+    if (previous) {
+        f.backup_prev_open_write_calls++;
+        if (f.backup_prev_open_write_fail) return 0;
+        f.backup_prev_length = 0;
+        f.backup_prev_present = 0;
+        return 1;
+    }
     f.backup_open_write_calls++;
     record(&f, 9);
     if (f.backup_open_write_fail) return 0;
@@ -631,6 +658,14 @@ static int backup_open_write(void *ctx, const char *path)
 static int backup_write(void *ctx, const uint8_t *data, size_t length)
 {
     assert(ctx == &f && data && length <= sizeof f.backup_data);
+    if (f.backup_writing_prev) {
+        f.backup_prev_write_calls++;
+        if (f.backup_prev_write_fail) return 0;
+        memcpy(f.backup_prev_data, data, length);
+        f.backup_prev_length = length;
+        f.backup_prev_present = 1;
+        return 1;
+    }
     f.backup_write_calls++;
     if (f.backup_write_fail) return 0;
     memcpy(f.backup_data, data, length);
@@ -642,12 +677,23 @@ static int backup_write(void *ctx, const uint8_t *data, size_t length)
 static void backup_close_write(void *ctx)
 {
     assert(ctx == &f);
-    f.backup_close_write_calls++;
+    if (f.backup_writing_prev) f.backup_prev_close_write_calls++;
+    else f.backup_close_write_calls++;
 }
 
 static int backup_open_read(void *ctx, const char *path, size_t *size)
 {
-    assert(ctx == &f && path && !strcmp(path, "settings.bak") && size);
+    assert(ctx == &f && path && size);
+    int previous = backup_path_is_previous(path);
+    f.backup_reading_prev = previous;
+    if (previous) {
+        f.backup_prev_open_read_calls++;
+        if (f.backup_prev_open_read_fail || !f.backup_prev_present)
+            return 0;
+        f.backup_prev_read_pos = 0;
+        *size = f.backup_prev_length;
+        return 1;
+    }
     f.backup_open_read_calls++;
     if (f.backup_open_read_fail || !f.backup_present) return 0;
     f.backup_read_pos = 0;
@@ -658,6 +704,20 @@ static int backup_open_read(void *ctx, const char *path, size_t *size)
 static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 {
     assert(ctx == &f && buffer && length && cap > 0);
+    if (f.backup_reading_prev) {
+        f.backup_prev_read_calls++;
+        if (f.backup_prev_read_fail) return 0;
+        if (f.backup_prev_read_pos >= f.backup_prev_length) {
+            *length = 0;
+            return 1;
+        }
+        size_t remaining = f.backup_prev_length - f.backup_prev_read_pos;
+        size_t take = remaining < cap ? remaining : cap;
+        memcpy(buffer, f.backup_prev_data + f.backup_prev_read_pos, take);
+        f.backup_prev_read_pos += take;
+        *length = take;
+        return 1;
+    }
     f.backup_read_calls++;
     if (f.backup_read_fail) return 0;
     if (f.backup_read_pos >= f.backup_length) {
@@ -675,7 +735,8 @@ static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 static void backup_close_read(void *ctx)
 {
     assert(ctx == &f);
-    f.backup_close_read_calls++;
+    if (f.backup_reading_prev) f.backup_prev_close_read_calls++;
+    else f.backup_close_read_calls++;
 }
 
 static int thermal_read(void *ctx, int32_t *millic)
@@ -2118,6 +2179,110 @@ static void test_usb_settings_backup_restore(void)
            JR_BACKUP407_ERR_INPUT);
     assert(jr_assembly407_backup_result(NULL) == JR_BACKUP407_ERR_INPUT);
     assert(!strcmp(jr_assembly407_backup_message(NULL), "invalid-input"));
+}
+
+static void test_backup_previous_fallback(void)
+{
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 100, 1000, 200, 2000,
+                                             0, 1, 0) == 1);
+    assert(jr_assembly407_set_audio_output(&a, 420, 1) == 1);
+    uint8_t blob_a[JR_SETTINGS407_BLOB_SIZE];
+    assert(jr_settings407_export(&a.settings, blob_a, sizeof blob_a) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.backup_present && !f.backup_prev_present &&
+           f.backup_open_write_calls == 1 &&
+           f.backup_prev_open_write_calls == 0);
+
+    /* Healthy replacement keeps the previous valid backup alongside the new
+     * main backup and restores the new main backup normally. */
+    assert(jr_assembly407_set_touch_settings(&a, 0, 500, 0, 800,
+                                             1, 1, 0) == 1);
+    assert(jr_assembly407_set_audio_output(&a, 600, 0) == 1);
+    uint8_t blob_b[JR_SETTINGS407_BLOB_SIZE];
+    assert(jr_settings407_export(&a.settings, blob_b, sizeof blob_b) ==
+           JR_SETTINGS407_BLOB_SIZE);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.backup_prev_present &&
+           f.backup_prev_length == JR_SETTINGS407_BLOB_SIZE &&
+           !memcmp(f.backup_prev_data, blob_a, sizeof blob_a));
+    assert(f.backup_present &&
+           f.backup_length == JR_SETTINGS407_BLOB_SIZE &&
+           !memcmp(f.backup_data, blob_b, sizeof blob_b));
+    assert(f.backup_prev_open_write_calls == 1 &&
+           f.backup_prev_write_calls == 1 &&
+           f.backup_prev_close_write_calls == 1);
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_OK &&
+           !strcmp(jr_assembly407_backup_message(&a), "ok"));
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 0 && d->touch_x_max == 500 &&
+           d->swap_xy == 1 && d->invert_x == 1 && d->output_gain == 600 &&
+           !d->output_muted);
+    assert(a.display.touch_x_min == 0 && a.display.touch_x_max == 500 &&
+           a.display.swap_xy == 1 && a.display.invert_x == 1 &&
+           a.media.initial_gain == 600 && !a.media.output_configured_muted);
+
+    /* A corrupt main backup falls back to the validated previous backup and
+     * reports the specific recovery message. */
+    f.backup_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(jr_assembly407_backup_result(&a) ==
+           JR_BACKUP407_RESTORED_PREVIOUS &&
+           !strcmp(jr_assembly407_backup_message(&a),
+                   "restored-previous-backup"));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 100 && d->touch_x_max == 1000 &&
+           d->touch_y_min == 200 && d->touch_y_max == 2000 &&
+           d->swap_xy == 0 && d->invert_x == 1 && d->invert_y == 0 &&
+           d->output_gain == 420 && d->output_muted == 1);
+    assert(a.display.touch_x_min == 100 && a.display.touch_x_max == 1000 &&
+           a.display.swap_xy == 0 && a.display.invert_x == 1 &&
+           a.media.initial_gain == 420 && a.media.output_configured_muted);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Without a previous backup the main checksum error is reported. */
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 700, 1700, 300, 2300,
+                                             0, 0, 1) == 1);
+    assert(jr_assembly407_backup_settings(&a, "settings.bak") ==
+           JR_BACKUP407_OK);
+    assert(f.backup_present && !f.backup_prev_present);
+    f.backup_data[JR_SETTINGS407_BLOB_SIZE - 1] ^= 0x80;
+    assert(jr_assembly407_restore_settings(&a, "settings.bak") ==
+           JR_BACKUP407_ERR_CHECKSUM);
+    assert(jr_assembly407_backup_result(&a) == JR_BACKUP407_ERR_CHECKSUM &&
+           !strcmp(jr_assembly407_backup_message(&a),
+                   "backup-checksum-mismatch"));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 700 && d->touch_x_max == 1700 &&
+           d->touch_y_min == 300 && d->touch_y_max == 2300 &&
+           d->invert_y == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
 }
 
 static void test_thermal_safe_shutdown(void)
@@ -4573,6 +4738,7 @@ int main(void)
     test_settings_persistence();
     test_touch_calibration_screen();
     test_usb_settings_backup_restore();
+    test_backup_previous_fallback();
     test_thermal_safe_shutdown();
     test_thermal_auto_backup();
     test_auto_settings_backup();

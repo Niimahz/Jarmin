@@ -5,12 +5,16 @@
 #include "settings407.h"
 
 /* Production USB settings backup/restore. Writes the versioned CRC32
- * settings blob through the USB file callbacks, validates a backup on read
- * (missing/short/oversized/magic/version/checksum/range) with a specific
- * result name, and applies it transactionally through the platform callback
- * so the current calibration/audio settings stay unchanged on any error. */
+ * settings blob through the USB file callbacks, preserves the last valid
+ * main backup as the previous backup before overwriting it, and restores
+ * that previous backup when the main file is missing, incomplete or fails
+ * validation (magic/version/checksum/range). The main backup is validated on
+ * read with a specific result name and applied transactionally through the
+ * platform callback so the current calibration/audio settings stay unchanged
+ * on any error. */
 enum jr_backup407_result {
     JR_BACKUP407_OK = 0,
+    JR_BACKUP407_RESTORED_PREVIOUS = 1,
     JR_BACKUP407_ERR_INPUT = -1,
     JR_BACKUP407_ERR_FILE = -2,
     JR_BACKUP407_ERR_INCOMPLETE = -3,
@@ -37,6 +41,7 @@ struct jr_backup407 {
     const struct jr_backup407_ops *ops;
     int active, result;
     unsigned backups, restores, errors;
+    unsigned previous_writes, previous_errors, fallbacks;
 };
 
 int jr_backup407_init(struct jr_backup407 *,
