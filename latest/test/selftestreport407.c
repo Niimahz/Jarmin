@@ -202,8 +202,8 @@ static void test_export_package(void)
         assert(body[i] == 'y');
     rows = body + JR_SELFTESTREPORT407_BODY_FIXED_SIZE;
     const uint8_t *entry = rows + 5;
-    assert(entry[5 + JR_SELFTEST407_REASON_MAX - 1] == 0);
-    for (unsigned i = 5; i < 5 + JR_SELFTEST407_REASON_MAX - 1; i++)
+    assert(entry[JR_SELFTEST407_REASON_MAX - 1] == 0);
+    for (unsigned i = 0; i < JR_SELFTEST407_REASON_MAX - 1; i++)
         assert(entry[i] == 'x');
     assert(report.exports == 2 && report.errors == 0);
 }
