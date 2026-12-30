@@ -1,4 +1,5 @@
 #include "../usb/assembly407.h"
+#include "../usb/front_probe.h"
 #include "../radio/chain_health.h"
 #include <assert.h>
 #include <stdio.h>
