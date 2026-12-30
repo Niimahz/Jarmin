@@ -28,9 +28,11 @@ GROUPS = {
         0x801b0141, 0x801b0231, 0x801afc9c, 0x801b039c,
     ),
     'rngsite': (),
+    'rngbytes': (),
+    'taskdesc': (0x801af728,),
 }
 
-ARM_ADDRESSES = {0x801b0938}
+ARM_ADDRESSES = {0x801b0938, 0x801af728}
 SITE = 0x808a48d6
 
 CONSTANTS = (0x480a0000, 0x480a0004, 0x81135f18, 0x81120800)
@@ -137,6 +139,21 @@ def main(argv):
         print('SITE 0x%x refs=%s' % (SITE, [(hex(a), t) for a, t in refs]))
         for addr, thumb in refs[:4]:
             show_function_around(image, addr, thumb, 50)
+        return 0
+    if group == 'rngbytes':
+        off = SITE - compat.GARMIN_BASE
+        for start in range(off - 0x80, off + 0x80, 16):
+            chunk = image[start:start + 16]
+            print('HEX %08x %s' % (compat.GARMIN_BASE + start,
+                                   ' '.join('%02x' % b for b in chunk)))
+        return 0
+    if group == 'taskdesc':
+        for addr in (0x807418d8, 0x807cdd08, 0x807cdd94):
+            off = addr - compat.GARMIN_BASE
+            chunk = image[off:off + 48]
+            print('DATA 0x%x %s' % (addr, ' '.join('%02x' % b for b in chunk)))
+        for addr in GROUPS[group]:
+            show_code(image, addr)
         return 0
     for addr in GROUPS[group]:
         show_code(image, addr)
