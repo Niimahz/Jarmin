@@ -522,6 +522,7 @@ int jr_boardprofile407_init(struct jr_boardprofile407 *p,
         o->usb_error_limit = cfg->usb_error_limit;
         o->usb_max_resets = cfg->usb_max_resets;
     }
+    o->dashboard_monitor_ms = cfg->dashboard_monitor_ms;
 
     if (screen_requested(cfg)) {
         o->screen_clear = profile_screen_clear;

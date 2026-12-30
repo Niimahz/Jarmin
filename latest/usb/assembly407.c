@@ -3230,6 +3230,19 @@ static uint32_t platform_backup_time_ms(void *ctx)
     return 0;
 }
 
+static int dashboard_clock_configured(const struct jr_assembly407_ops *ops)
+{
+    return ops && (ops->display_time_ms || ops->usb_time_ms ||
+                   ops->thermal_time_ms || ops->audio_time_ms ||
+                   ops->oem_time_ms || ops->backup_time_ms ||
+                   ops->eventlog_time_ms || ops->idle_time_ms);
+}
+
+static uint32_t platform_dashboard_time_ms(void *ctx)
+{
+    return platform_backup_time_ms(ctx);
+}
+
 static int prepare_statusreport(struct jr_assembly407 *a,
                                 const struct jr_assembly407_ops *ops)
 {
@@ -3468,6 +3481,13 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_INPUT, "assembly-input");
     clear_bytes(a, sizeof *a);
     a->ops = ops;
+    a->dashboard_monitor_enabled = ops->dashboard_monitor_ms &&
+        dashboard_clock_configured(ops);
+    a->dashboard_state = JR_ASSEMBLY407_DASHBOARD_DISABLED;
+    a->dashboard_last_result = -1;
+    usbdiag_copy_text(a->dashboard_reason, sizeof a->dashboard_reason,
+                      a->dashboard_monitor_enabled ? "waiting" :
+                                                     "disabled");
     int target_error = jr_assembly407_target_check(a, &ops->target);
     if (target_error != 0)
         return fail(status, target_error, jr_target407_stage_name());
@@ -3605,6 +3625,7 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     if (!a->button_enabled) return 0;
     int rc = jr_button407_update(&a->button, now_ms);
     selftest_combo_update(a, now_ms);
@@ -3843,6 +3864,7 @@ int jr_assembly407_thermal_update(struct jr_assembly407 *a)
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     if (!a->thermal_enabled) return 0;
     return jr_thermal407_update(&a->thermal);
 }
@@ -3860,12 +3882,121 @@ int jr_assembly407_thermal_fault(const struct jr_assembly407 *a)
     return jr_thermal407_fault(&a->thermal);
 }
 
+static int dashboard_state_for_probe(int probe_state)
+{
+    switch (probe_state) {
+    case JR_R8_BOARD_PROBE_OK:
+        return JR_ASSEMBLY407_DASHBOARD_HEALTHY;
+    case JR_R8_BOARD_PROBE_ROUTE_PENDING:
+        return JR_ASSEMBLY407_DASHBOARD_PENDING;
+    case JR_R8_BOARD_PROBE_ROUTE_ERROR:
+        return JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR;
+    case JR_R8_BOARD_PROBE_STALE_GENERATION:
+        return JR_ASSEMBLY407_DASHBOARD_MISMATCH;
+    case JR_R8_BOARD_PROBE_NOT_READY:
+        return JR_ASSEMBLY407_DASHBOARD_NOT_READY;
+    case JR_R8_BOARD_PROBE_IO_ERROR:
+        return JR_ASSEMBLY407_DASHBOARD_IO_ERROR;
+    default:
+        return JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
+    }
+}
+
+int jr_assembly407_dashboard_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->ops || !a->dashboard_monitor_enabled ||
+        !a->ops->dashboard_monitor_ms) return 0;
+    uint32_t now = platform_dashboard_time_ms(a);
+    if (a->dashboard_have_sample &&
+        (uint32_t)(now - a->dashboard_last_ms) <
+            a->ops->dashboard_monitor_ms)
+        return 0;
+    a->dashboard_have_sample = 1;
+    a->dashboard_last_ms = now;
+    a->dashboard_probes++;
+    int state;
+    int last_result;
+    const char *reason;
+    if (!a->ops->usb_board) {
+        last_result = JR_R8_BOARD_PROBE_UNAVAILABLE;
+        state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
+        reason = "dashboard unavailable";
+    } else {
+        struct jr_r8_board_probe probe;
+        if (jr_r8_board_probe_readonly(a->ops->usb_board, 0,
+                                       a->ops->usb_generation, &probe) < 0) {
+            last_result = -1;
+            state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
+            reason = "probe error";
+        } else {
+            last_result = probe.state;
+            state = dashboard_state_for_probe(probe.state);
+            reason = probe.reason && probe.reason[0] ? probe.reason :
+                "unavailable";
+        }
+    }
+    a->dashboard_last_result = last_result;
+    usbdiag_copy_text(a->dashboard_reason, sizeof a->dashboard_reason,
+                      reason);
+    if (state != a->dashboard_state) {
+        a->dashboard_state = state;
+        a->dashboard_transitions++;
+        switch (state) {
+        case JR_ASSEMBLY407_DASHBOARD_HEALTHY:
+            a->dashboard_healthy++;
+            break;
+        case JR_ASSEMBLY407_DASHBOARD_PENDING:
+            a->dashboard_pending++;
+            break;
+        case JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR:
+            a->dashboard_route_errors++;
+            break;
+        case JR_ASSEMBLY407_DASHBOARD_MISMATCH:
+            a->dashboard_generation_mismatches++;
+            break;
+        case JR_ASSEMBLY407_DASHBOARD_NOT_READY:
+            a->dashboard_not_ready++;
+            break;
+        case JR_ASSEMBLY407_DASHBOARD_IO_ERROR:
+            a->dashboard_io_errors++;
+            break;
+        case JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE:
+            a->dashboard_unavailable++;
+            break;
+        default:
+            break;
+        }
+        eventlog_note(a, JR_EVENTLOG407_EVENT_DASHBOARD_PORT, state);
+    }
+    return 1;
+}
+
+int jr_assembly407_dashboard_state(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return JR_ASSEMBLY407_DASHBOARD_DISABLED;
+    return a->dashboard_state;
+}
+
+int jr_assembly407_dashboard_last_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    return a->dashboard_last_result;
+}
+
+const char *jr_assembly407_dashboard_message(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    return a->dashboard_reason[0] ? a->dashboard_reason : "disabled";
+}
+
 int jr_assembly407_usb_guard_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     if (!a->usbguard_enabled) return 0;
     return jr_usbguard407_update(&a->usbguard);
 }
@@ -3889,6 +4020,7 @@ int jr_assembly407_oem_audio_retry_update(struct jr_assembly407 *a)
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     return jr_oem407_audio_retry_update(&a->oem);
 }
 
@@ -3898,6 +4030,7 @@ int jr_assembly407_display_idle_update(struct jr_assembly407 *a)
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     if (!a->display.idle_enabled) return 0;
     return jr_display407_idle_update(&a->display);
 }
@@ -3914,6 +4047,7 @@ int jr_assembly407_video_stall_update(struct jr_assembly407 *a)
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     return jr_display407_video_stall_update(&a->display);
 }
 
@@ -3923,6 +4057,7 @@ int jr_assembly407_audio_stall_update(struct jr_assembly407 *a)
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     return jr_media407_audio_stall_update(&a->media);
 }
 
@@ -3940,6 +4075,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    (void)jr_assembly407_dashboard_update(a);
     if (eventlog_screen_running_internal(a)) {
         int sample = platform_volume_keys_read(a);
         selftest_combo_update(a, now_ms);

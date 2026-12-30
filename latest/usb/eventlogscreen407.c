@@ -117,6 +117,8 @@ static const char *event_type_name(unsigned type)
         return "SELF-TEST REPORT OK";
     case JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR:
         return "SELF-TEST REPORT ERROR";
+    case JR_EVENTLOG407_EVENT_DASHBOARD_PORT:
+        return "DASHBOARD PORT";
     default: return "EVENT";
     }
 }
@@ -148,6 +150,14 @@ static int event_severity(unsigned type, int32_t code)
         return SEVERITY_INFO;
     case JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK:
         return code ? SEVERITY_WARN : SEVERITY_INFO;
+    case JR_EVENTLOG407_EVENT_DASHBOARD_PORT:
+        if (code == JR_EVENTLOG407_DASHBOARD_HEALTHY)
+            return SEVERITY_INFO;
+        if (code == JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR ||
+            code == JR_EVENTLOG407_DASHBOARD_MISMATCH ||
+            code == JR_EVENTLOG407_DASHBOARD_IO_ERROR)
+            return SEVERITY_ERROR;
+        return SEVERITY_WARN;
     default:
         return SEVERITY_WARN;
     }

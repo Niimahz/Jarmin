@@ -88,6 +88,22 @@ struct jr_assembly407_selftest_snapshot {
     int have_time;
 };
 
+enum jr_assembly407_dashboard_state {
+    JR_ASSEMBLY407_DASHBOARD_DISABLED = 0,
+    JR_ASSEMBLY407_DASHBOARD_HEALTHY = JR_EVENTLOG407_DASHBOARD_HEALTHY,
+    JR_ASSEMBLY407_DASHBOARD_PENDING = JR_EVENTLOG407_DASHBOARD_PENDING,
+    JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR =
+        JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR,
+    JR_ASSEMBLY407_DASHBOARD_MISMATCH =
+        JR_EVENTLOG407_DASHBOARD_MISMATCH,
+    JR_ASSEMBLY407_DASHBOARD_NOT_READY =
+        JR_EVENTLOG407_DASHBOARD_NOT_READY,
+    JR_ASSEMBLY407_DASHBOARD_IO_ERROR =
+        JR_EVENTLOG407_DASHBOARD_IO_ERROR,
+    JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE =
+        JR_EVENTLOG407_DASHBOARD_UNAVAILABLE
+};
+
 struct jr_assembly407_ops {
     void *ctx;
     const char *state_dir;
@@ -250,6 +266,9 @@ struct jr_assembly407_ops {
     uint32_t usb_generation;
     uint32_t usb_stall_ms, usb_retry_ms;
     unsigned usb_error_limit, usb_max_resets;
+    /* Optional periodic read-only dashboard port monitor interval in ms.
+     * Zero or a missing platform clock keeps the monitor disabled. */
+    uint32_t dashboard_monitor_ms;
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
     /* Optional chain-health report provider and self-test key combo hold
@@ -304,6 +323,16 @@ struct jr_assembly407 {
     int selftestreport_enabled;
     int selftest_last_valid;
     struct jr_assembly407_selftest_snapshot selftest_last;
+    int dashboard_monitor_enabled;
+    int dashboard_state;
+    int dashboard_last_result;
+    int dashboard_have_sample;
+    uint32_t dashboard_last_ms;
+    unsigned dashboard_probes, dashboard_transitions;
+    unsigned dashboard_healthy, dashboard_pending, dashboard_route_errors;
+    unsigned dashboard_generation_mismatches, dashboard_not_ready;
+    unsigned dashboard_io_errors, dashboard_unavailable;
+    char dashboard_reason[JR_SELFTEST407_REASON_MAX];
     int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
@@ -433,6 +462,15 @@ int jr_assembly407_thermal_fault(const struct jr_assembly407 *);
 int jr_assembly407_usb_guard_update(struct jr_assembly407 *);
 int jr_assembly407_usb_guard_count(struct jr_assembly407 *, unsigned *count);
 int jr_assembly407_usb_guard_state(const struct jr_assembly407 *);
+/* Periodic read-only dashboard port (slot 0) monitor. Uses the platform
+ * clock and probes only when the configured interval has elapsed. Returns 1
+ * when a probe was performed, 0 while disabled/not due, -1 on invalid input
+ * or inactive assembly. Transitions are counted and logged once per state
+ * change without repeated identical records. */
+int jr_assembly407_dashboard_update(struct jr_assembly407 *);
+int jr_assembly407_dashboard_state(const struct jr_assembly407 *);
+int jr_assembly407_dashboard_last_result(const struct jr_assembly407 *);
+const char *jr_assembly407_dashboard_message(const struct jr_assembly407 *);
 int jr_assembly407_display_idle_update(struct jr_assembly407 *);
 int jr_assembly407_display_idle_state(const struct jr_assembly407 *);
 int jr_assembly407_video_stall_update(struct jr_assembly407 *);

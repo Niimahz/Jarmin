@@ -61,6 +61,7 @@ struct jr_boardprofile407_config {
     int (*usb_ready)(void *);
     uint32_t usb_stall_ms, usb_retry_ms;
     unsigned usb_error_limit, usb_max_resets;
+    uint32_t dashboard_monitor_ms;
     /* Display backend hardware hooks (LCD, decoder, touch, optional
      * backlight/ambient and snapshot/restore). */
     struct jr_display_backend407_config display;
