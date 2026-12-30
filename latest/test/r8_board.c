@@ -321,10 +321,10 @@ int main(void)
     f.route_fail = 0;
     f.route_generation = 7;
     f.cfg = 0x461;
-    unsigned writes = f.write_calls;
-    unsigned pull_before = f.pull_up_calls;
-    unsigned drain_before = f.drain_calls;
-    unsigned restore_before = f.restore_calls;
+    int writes = f.write_calls;
+    int pull_before = f.pull_up_calls;
+    int drain_before = f.drain_calls;
+    int restore_before = f.restore_calls;
     assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
     assert(probe.state == JR_R8_BOARD_PROBE_OK && probe.route == 1 &&
            probe.connected == 1 && probe.ready == 1 && probe.owned == 0 &&
@@ -374,9 +374,9 @@ int main(void)
     hw3.slot_mask = 3;
     f.route_generation = 7;
     assert(probe_dev.board.acquire(&probe_dev, 0, 7) == 0);
-    unsigned pull_owned = f.pull_up_calls;
-    unsigned drain_owned = f.drain_calls;
-    unsigned restore_owned = f.restore_calls;
+    int pull_owned = f.pull_up_calls;
+    int drain_owned = f.drain_calls;
+    int restore_owned = f.restore_calls;
     assert(jr_r8_board_probe_readonly(&probe_dev, 0, 7, &probe) == 0);
     assert(probe.state == JR_R8_BOARD_PROBE_OK && probe.owned == 1);
     assert(jr_r8_board_probe_readonly(&probe_dev, 0, 8, &probe) == 0);
