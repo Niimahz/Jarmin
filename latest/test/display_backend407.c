@@ -525,9 +525,9 @@ static void test_ownership_restore(void)
     assert(e.hw.flush_calls >= 2 && e.hw.flush_w == 8 &&
            e.hw.flush_h == 8);
 
-    /* Restore is idempotent once ownership was released. */
+    /* Backend restore is idempotent once ownership was released. */
     int calls = e.hw.write_calls;
-    jr_display407_display_restore(&e.display);
+    jr_display_backend407_display_restore(&e.backend);
     assert(e.hw.write_calls == calls && e.hw.release_calls == 1 &&
            s->restore_count == 1);
 
