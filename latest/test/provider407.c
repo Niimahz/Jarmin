@@ -202,6 +202,13 @@ static int fake_create_task(const uintptr_t descriptor[6],
     return 1;
 }
 
+static int fake_mutex_take(j407_abi_mutex *mutex)
+{
+    if (!mutex || !mutex->ops || mutex->raw.words[2]) return 16;
+    mutex->raw.words[2] = current_task_value;
+    return 0;
+}
+
 static uint32_t user_fn(void *arg)
 {
     user_fn_calls++;
@@ -264,6 +271,10 @@ static void boot_provider(void)
     assert(prepared_entropy == j407_rng_entropy);
     assert(prepared_entropy_ctx == &provider);
     assert(provider.tick_hz == 2000 && provider.time.hz == 2000);
+    provider.sem_init_fn = fake_sem_init;
+    provider.sem_close_fn = fake_sem_close;
+    provider.sem_take_fn = fake_sem_take;
+    provider.create_task_fn = fake_create_task;
 }
 
 static void check_slots(void)
@@ -307,6 +318,49 @@ static void test_gate_and_runtime(void)
     for (unsigned i = 0; i < sizeof sample; i++)
         assert(sample[i] == (uint8_t)(i + 0x41));
     assert(entropy_calls == 1);
+    int (*getpid_fn)(void) =
+        (int (*)(void))(uintptr_t)provider.interface.runtime_slots[3];
+    assert(getpid_fn() == 1);
+    unsigned (*getid_fn)(int) =
+        (unsigned (*)(int))(uintptr_t)provider.interface.runtime_slots[4];
+    assert(getid_fn(0) == 0 && getid_fn(3) == 0);
+    int (*open_fn)(const char *, int, int) =
+        (int (*)(const char *, int, int))(uintptr_t)
+        provider.interface.io_slots[0];
+    assert(open_fn("x", 0, 0) == -1);
+    int (*isatty_fn)(int) =
+        (int (*)(int))(uintptr_t)provider.interface.io_slots[7];
+    assert(isatty_fn(0) == 0);
+
+    void *(*mutex_create_fn)(void) =
+        (void *(*)(void))(uintptr_t)provider.interface.platform_slots[0];
+    int (*mutex_destroy_fn)(void *) =
+        (int (*)(void *))(uintptr_t)provider.interface.platform_slots[1];
+    int (*mutex_lock_fn)(void *) =
+        (int (*)(void *))(uintptr_t)provider.interface.platform_slots[2];
+    int (*mutex_unlock_fn)(void *) =
+        (int (*)(void *))(uintptr_t)provider.interface.platform_slots[3];
+    int (*mutex_trylock_fn)(void *) =
+        (int (*)(void *))(uintptr_t)provider.interface.platform_slots[4];
+    provider.mutex_take_fn = fake_mutex_take;
+    void *mutex = mutex_create_fn();
+    assert(mutex);
+    assert(mutex_trylock_fn(mutex) == 0);
+    assert(mutex_unlock_fn(mutex) == 0);
+    assert(mutex_lock_fn(mutex) == 0);
+    assert(mutex_unlock_fn(mutex) == 0);
+    assert(mutex_destroy_fn(mutex) == 0);
+    assert(mutex_destroy_fn(mutex) == 22);
+    void *(*cv_create_fn)(void) =
+        (void *(*)(void))(uintptr_t)provider.interface.platform_slots[5];
+    int (*cv_destroy_fn)(void *) =
+        (int (*)(void *))(uintptr_t)provider.interface.platform_slots[6];
+    int (*cv_notify_fn)(void *, int) =
+        (int (*)(void *, int))(uintptr_t)provider.interface.platform_slots[7];
+    void *cv = cv_create_fn();
+    assert(cv);
+    assert(cv_notify_fn(cv, 0) == 0);
+    assert(cv_destroy_fn(cv) == 0);
 }
 
 static void test_allocator(void)
@@ -352,6 +406,8 @@ static void test_tasks(void)
     provider.sem_take_fn = fake_sem_take;
     provider.create_task_fn = fake_create_task;
     fake_create_calls = 0;
+    fake_sem_init_calls = 0;
+    fake_sem_close_calls = 0;
     void *handle = t->create(t->ctx, "worker", user_fn, &provider, 7,
                              0x800);
     assert(handle && fake_create_calls == 1);
@@ -366,6 +422,8 @@ static void test_tasks(void)
     struct jr_provider407_task *slot =
         (struct jr_provider407_task *)captured_desc[5];
     assert(slot == &provider.tasks[0] && slot->used && !slot->finished);
+    assert(slot->stack_base == slot->stack);
+    assert(slot->stack_words == 0x800u / 4u);
     assert(slot->semaphore[6] == 0x0af1a323u);
     assert(fake_sem_init_calls == 1);
     uint32_t (*entry)(void *) =
