@@ -119,12 +119,12 @@ int main(void){
     memset(&lease, 0, sizeof lease);
     m.dashboard = 1;
     jr_usb_button_pressed(&m);
-    assert(jr_manual_front_changed(&m, 77, probe, readdev, event, NULL) ==
+    assert(jr_manual_front_changed(&m, 42, probe, readdev, event, NULL) ==
            JR_FRONT_NEGOTIATE);
     assert(peer.generation[0]);
     port.generation = peer.generation[0];
-    assert(jr_bind_front(&m, 77, &port, &lease) < 0);
-    assert(!jr_bind_front_slot(&m, 77, 0, &port, &lease));
+    assert(jr_bind_front(&m, 42, &port, &lease) < 0);
+    assert(!jr_bind_front_slot(&m, 42, 0, &port, &lease));
     assert(lease.slot == 0 && lease.observed_interrupt_in == 0x83);
     assert(!jr_retire_front(&lease) && lease.slot == 0 &&
            !lease.port.generation);

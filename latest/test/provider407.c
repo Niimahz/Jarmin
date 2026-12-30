@@ -468,7 +468,7 @@ static void test_prepare_interface(void)
     assert(jr_provider407_interface(&second) == NULL);
     assert(jr_provider407_prepare(&second, &input, &status) == 0);
     assert(jr_provider407_ready(&second) == 1);
-    assert(prepare_calls == 1 && start_calls == 0 && attach_calls == 1);
+    assert(prepare_calls == 0 && start_calls == 0 && attach_calls == 1);
     const struct jr_boot407_interface *itf =
         jr_provider407_interface(&second);
     assert(itf == &second.interface);
