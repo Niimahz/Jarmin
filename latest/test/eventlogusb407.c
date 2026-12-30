@@ -220,7 +220,9 @@ static void test_export_file(void)
            jr_eventlogusb407_result(&usb) == JR_EVENTLOGUSB407_ERR_FILE);
     assert(!strcmp(jr_eventlogusb407_result_name(
                        jr_eventlogusb407_result(&usb)), "usb-file-error"));
-    assert(f.open_write_calls == 2 && !f.present);
+    assert(f.open_write_calls == 2 && f.present &&
+           f.length == saved_length &&
+           !memcmp(f.data, saved, saved_length));
 
     f.open_write_fail = 0;
     f.write_fail = 1;
