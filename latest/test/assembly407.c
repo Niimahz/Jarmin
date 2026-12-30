@@ -2379,6 +2379,7 @@ static void setup_auto_backup_ops(void)
     ops.backup_time_ms = backup_time_ms;
     ops.backup_delay_ms = 500;
     ops.backlight = backlight;
+    ops.display_time_ms = display_time_ms;
     ops.backlight_normal = 1000;
     ops.backlight_dim = 200;
     ops.idle_dim_ms = 1000;
@@ -2604,6 +2605,15 @@ static void test_auto_settings_backup(void)
     reset_env();
     setup_auto_backup_ops();
     ops.backup_time_ms = NULL;
+    ops.display_time_ms = NULL;
+    ops.backlight = NULL;
+    ops.backlight_normal = 0;
+    ops.backlight_dim = 0;
+    ops.idle_dim_ms = 0;
+    ops.idle_off_ms = 0;
+    ops.ambient_read = NULL;
+    ops.ambient_min = 0;
+    ops.ambient_max = 0;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(a.autobackup_enabled);
     assert(jr_assembly407_set_audio_output(&a, 350, 1) == 1);
