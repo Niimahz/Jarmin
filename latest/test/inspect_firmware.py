@@ -30,6 +30,7 @@ GROUPS = {
     'rngsite': (),
     'rngbytes': (),
     'taskdesc': (0x801af728,),
+    'taskpath': (),
 }
 
 ARM_ADDRESSES = {0x801b0938, 0x801af728}
@@ -221,6 +222,9 @@ def main(argv):
         for addr in GROUPS[group]:
             show_code(image, addr)
         follow_code(image, 0x801af710, True, 140)
+        return 0
+    if group == 'taskpath':
+        follow_code(image, 0x801af74e, True, 120)
         return 0
     for addr in GROUPS[group]:
         show_code(image, addr)
