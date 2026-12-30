@@ -124,17 +124,6 @@ static int default_mutex_take(j407_abi_mutex *mutex)
     return take(mutex, UINT32_MAX, NULL, 1);
 }
 
-static int live_task(struct jr_provider407 *p, void *task)
-{
-    uintptr_t handle = (uintptr_t)task;
-    if (!p || !handle) return 0;
-    for (unsigned i = 0; i < JR_PROVIDER407_TASKS; i++) {
-        struct jr_provider407_task *t = &p->tasks[i];
-        if (t->used && t->handle == handle) return 1;
-    }
-    return 0;
-}
-
 static struct jr_provider407_task *find_task(struct jr_provider407 *p,
                                              uintptr_t handle)
 {
