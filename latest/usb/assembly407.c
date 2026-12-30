@@ -1,4 +1,6 @@
 #include "assembly407.h"
+#include "front_probe.h"
+#include "../radio/chain_health.h"
 
 static void clear_bytes(void *p, size_t n)
 {
@@ -9,6 +11,16 @@ static void clear_bytes(void *p, size_t n)
 static int text_present(const char *s)
 {
     return s && s[0];
+}
+
+static int text_same(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
 }
 
 static int fail(struct jr_boot407_status *status, int error, const char *name)
@@ -541,12 +553,35 @@ static void session_display_restore(void *ctx)
         jr_display407_display_restore(&a->display);
 }
 
+static void sync_idle_inhibit(struct jr_assembly407 *a)
+{
+    if (!a) return;
+    int inhibit = 0;
+    if (a->calibration_enabled &&
+        jr_calibration407_running(&a->calibration)) inhibit = 1;
+    if (a->selftest_enabled &&
+        jr_selftest407_running(&a->selftest)) inhibit = 1;
+    (void)jr_display407_idle_inhibit(&a->display, inhibit);
+}
+
+static void close_selftest_screen(struct jr_assembly407 *a)
+{
+    if (!a || !a->selftest_enabled) return;
+    if (jr_selftest407_running(&a->selftest)) {
+        (void)jr_selftest407_close(&a->selftest);
+        sync_idle_inhibit(a);
+    }
+}
+
 /* Physical OEM/rear-camera key actions. A short press toggles the OEM/rear
  * camera input; a long press ends the CarPlay session and restores display,
- * rear camera and factory Bluetooth through oem407. */
+ * rear camera and factory Bluetooth through oem407. While the self-test
+ * screen is open an OEM short press only closes it and does not toggle the
+ * rear camera; a long press still restores OEM. */
 static void end_carplay_session(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->ops) return;
+    close_selftest_screen(a);
     if (a->bridge.active) {
         const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
         if (jr_bridge407_usb_open(&a->bridge) && base && base->usb_close)
@@ -562,10 +597,39 @@ static void end_carplay_session(struct jr_assembly407 *a)
     }
 }
 
+static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
+{
+    if (!a || !a->selftest_enabled || !a->ops ||
+        !a->ops->selftest_combo_ms) return;
+    int oem = a->button_raw_cache == 1;
+    int vol_up = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & JR_VOLKEY407_UP);
+    if (oem && vol_up) {
+        if (!a->combo_active) {
+            a->combo_active = 1;
+            a->combo_since_ms = now_ms;
+        } else if (!a->combo_suppress &&
+                   !jr_selftest407_running(&a->selftest) &&
+                   (uint32_t)(now_ms - a->combo_since_ms) >=
+                       a->ops->selftest_combo_ms) {
+            if (jr_assembly407_selftest_open(a)) a->combo_suppress = 1;
+        }
+    } else {
+        a->combo_active = 0;
+        if (a->combo_suppress && a->button_raw_cache != 1)
+            a->combo_suppress = 0;
+    }
+}
+
 static void button_short_press(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
+    if (a->combo_suppress) return;
+    if (a->selftest_enabled && jr_selftest407_running(&a->selftest)) {
+        close_selftest_screen(a);
+        return;
+    }
     int current = 0;
     if (!platform_rear_camera_get(a, &current)) return;
     platform_rear_camera_set(a, current ? 0 : 1);
@@ -573,7 +637,11 @@ static void button_short_press(void *ctx)
 
 static void button_long_press(void *ctx)
 {
-    end_carplay_session(ctx);
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return;
+    if (a->combo_suppress) return;
+    close_selftest_screen(a);
+    end_carplay_session(a);
 }
 
 static int platform_thermal_read(void *ctx, int32_t *millic)
@@ -682,6 +750,7 @@ static int platform_button_read(void *ctx)
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops || !a->ops->button_read) return -1;
     int pressed = a->ops->button_read(a->ops->ctx);
+    a->button_raw_cache = pressed > 0 ? 1 : (pressed < 0 ? -1 : 0);
     if (pressed > 0 && a->display.idle_enabled)
         (void)jr_display407_idle_wake(&a->display);
     return pressed;
@@ -691,7 +760,9 @@ static int platform_volume_keys_read(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops || !a->ops->volume_keys_read) return -1;
-    return a->ops->volume_keys_read(a->ops->ctx);
+    int mask = a->ops->volume_keys_read(a->ops->ctx);
+    a->volume_raw_cache = mask;
+    return mask;
 }
 
 static int volkey_get_output(void *ctx, unsigned *gain, int *muted)
@@ -1065,6 +1136,370 @@ static int prepare_volkeys(struct jr_assembly407 *a,
     return 1;
 }
 
+static uint32_t selftest_scale_q16(uint32_t num, uint32_t den)
+{
+    uint32_t q = 0, rem = num;
+    for (unsigned i = 0; i < 16; i++) {
+        q <<= 1;
+        rem <<= 1;
+        if (rem >= den) {
+            rem -= den;
+            q |= 1u;
+        }
+    }
+    return q;
+}
+
+static uint32_t selftest_norm_coord(uint16_t raw, uint16_t lo, uint16_t hi,
+                                    int invert)
+{
+    if (hi <= lo) return 0;
+    uint32_t q;
+    if (raw <= lo) q = 0;
+    else if (raw >= hi) q = 65536u;
+    else q = selftest_scale_q16((uint32_t)(raw - lo),
+                                (uint32_t)(hi - lo));
+    return invert ? 65536u - q : q;
+}
+
+static int platform_selftest_touch_read(void *ctx, uint16_t *x, uint16_t *y,
+                                        int *pressed)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !x || !y || !pressed) return -1;
+    uint16_t raw_x = 0, raw_y = 0;
+    int down = 0;
+    int rc = platform_touch_read(a, &raw_x, &raw_y, &down);
+    if (rc <= 0) return rc;
+    uint32_t nx = selftest_norm_coord(raw_x, a->display.touch_x_min,
+                                      a->display.touch_x_max,
+                                      a->display.invert_x);
+    uint32_t ny = selftest_norm_coord(raw_y, a->display.touch_y_min,
+                                      a->display.touch_y_max,
+                                      a->display.invert_y);
+    if (a->display.swap_xy) {
+        uint32_t t = nx;
+        nx = ny;
+        ny = t;
+    }
+    unsigned width = a->selftest.width ? a->selftest.width : 1;
+    unsigned height = a->selftest.height ? a->selftest.height : 1;
+    uint32_t px = (nx * width) >> 16;
+    uint32_t py = (ny * height) >> 16;
+    if (px >= width) px = width - 1;
+    if (py >= height) py = height - 1;
+    *x = (uint16_t)px;
+    *y = (uint16_t)py;
+    *pressed = down ? 1 : 0;
+    return 1;
+}
+
+static uint32_t platform_selftest_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return 0;
+    if (a->ops->display_time_ms)
+        return a->ops->display_time_ms(a->ops->ctx);
+    if (a->ops->usb_time_ms)
+        return a->ops->usb_time_ms(a->ops->ctx);
+    if (a->ops->thermal_time_ms)
+        return a->ops->thermal_time_ms(a->ops->ctx);
+    if (a->ops->audio_time_ms)
+        return a->ops->audio_time_ms(a->ops->ctx);
+    if (a->ops->oem_time_ms)
+        return a->ops->oem_time_ms(a->ops->ctx);
+    return 0;
+}
+
+static void selftest_set_row(struct jr_selftest407_snapshot *out,
+                             unsigned row, int status, const char *reason)
+{
+    if (!out || row >= JR_SELFTEST407_ROWS) return;
+    out->rows[row].status = status;
+    out->rows[row].reason = reason;
+}
+
+static unsigned assembly_error_count(const struct jr_assembly407 *a,
+                                     const char **reason)
+{
+    unsigned count = 0;
+    const char *first = NULL;
+    if (!a) {
+        if (reason) *reason = "none";
+        return 0;
+    }
+    if (a->media.backend_errors) {
+        count += a->media.backend_errors;
+        if (!first) first = "audio backend";
+    }
+    if (a->media.pcm_errors) {
+        count += a->media.pcm_errors;
+        if (!first) first = "pcm error";
+    }
+    if (a->media.mic_errors) {
+        count += a->media.mic_errors;
+        if (!first) first = "mic error";
+    }
+    if (a->media.mic_config_errors) {
+        count += a->media.mic_config_errors;
+        if (!first) first = "mic config";
+    }
+    if (a->usbguard_enabled && a->usbguard.errors) {
+        count += a->usbguard.errors;
+        if (!first) first = "usb guard";
+    }
+    if (a->thermal_enabled && a->thermal.sensor_errors) {
+        count += a->thermal.sensor_errors;
+        if (!first) first = "thermal sensor";
+    }
+    if (reason) *reason = first ? first : "none";
+    return count;
+}
+
+static int selftest_collect(void *ctx, struct jr_selftest407_snapshot *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !out) return 0;
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        out->rows[row].status = JR_SELFTEST407_UNKNOWN;
+        out->rows[row].reason = "unavailable";
+    }
+    out->error_count = 0;
+    const struct jr_chain_health *health =
+        (a->ops && a->ops->chain_health) ?
+        a->ops->chain_health(a->ops->ctx) : NULL;
+
+    if (health) {
+        if (health->startup_result == 0 && health->heap_ok) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                             JR_SELFTEST407_PASS, "boot ok");
+        } else if (health->startup_result != 0) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                             JR_SELFTEST407_FAIL,
+                             text_present(health->startup_stage) ?
+                             health->startup_stage : "startup failed");
+        } else {
+            selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                             JR_SELFTEST407_FAIL, "heap invalid");
+        }
+    } else if (a->booted && a->active) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                         JR_SELFTEST407_PASS, "booted");
+    } else if (a->active) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_BOOT,
+                         JR_SELFTEST407_FAIL, "not booted");
+    }
+
+    if (health) {
+        if (health->route == JR_FRONT_CARPLAY) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_PASS, "carplay");
+        } else if (health->route == JR_FRONT_AUTH) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_PASS, "auth");
+        } else if (health->route == JR_FRONT_NEGOTIATE) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_PASS, "negotiate");
+        } else if (health->route == JR_FRONT_STOCK) {
+            if (text_present(health->route_reason) &&
+                !text_same(health->route_reason, "none"))
+                selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                                 JR_SELFTEST407_FAIL,
+                                 health->route_reason);
+            else
+                selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                                 JR_SELFTEST407_UNKNOWN, "no phone");
+        } else {
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_UNKNOWN, "waiting");
+        }
+    } else if (a->bridge.usb.used) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                         JR_SELFTEST407_PASS, "phone open");
+    } else if (a->usbguard_enabled) {
+        int state = jr_usbguard407_state(&a->usbguard);
+        if (state == JR_USBGUARD407_FAILED ||
+            state == JR_USBGUARD407_FAULT)
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_FAIL, "guard fault");
+        else if (state == JR_USBGUARD407_HEALTHY)
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_PASS, "link healthy");
+        else if (state == JR_USBGUARD407_WAIT_READY ||
+                 state == JR_USBGUARD407_RETRY_WAIT)
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_UNKNOWN, "recovering");
+        else
+            selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                             JR_SELFTEST407_UNKNOWN, "no phone");
+    } else {
+        selftest_set_row(out, JR_SELFTEST407_ROW_USB,
+                         JR_SELFTEST407_UNKNOWN, "no phone");
+    }
+
+    if (health) {
+        if (health->auth_state == JR_CHAIN_AUTH_VERIFIED &&
+            health->authenticated)
+            selftest_set_row(out, JR_SELFTEST407_ROW_AUTH,
+                             JR_SELFTEST407_PASS, "verified");
+        else if (health->auth_state == JR_CHAIN_AUTH_PENDING)
+            selftest_set_row(out, JR_SELFTEST407_ROW_AUTH,
+                             JR_SELFTEST407_UNKNOWN, "pending");
+        else if (text_present(health->route_reason) &&
+                 text_same(health->route_reason, "auth-timeout"))
+            selftest_set_row(out, JR_SELFTEST407_ROW_AUTH,
+                             JR_SELFTEST407_FAIL, "auth-timeout");
+        else if (health->route == JR_FRONT_CARPLAY)
+            selftest_set_row(out, JR_SELFTEST407_ROW_AUTH,
+                             JR_SELFTEST407_FAIL, "not verified");
+        else
+            selftest_set_row(out, JR_SELFTEST407_ROW_AUTH,
+                             JR_SELFTEST407_UNKNOWN, "not started");
+    } else {
+        selftest_set_row(out, JR_SELFTEST407_ROW_AUTH,
+                         JR_SELFTEST407_UNKNOWN, "no health");
+    }
+
+    if (health) {
+        const struct jr_chain_error *pnd_error = NULL;
+        for (unsigned i = health->error_count; i > 0; i--) {
+            if (text_same(health->errors[i - 1].source, "pnd")) {
+                pnd_error = &health->errors[i - 1];
+                break;
+            }
+        }
+        if (pnd_error) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_PND,
+                             JR_SELFTEST407_FAIL,
+                             text_present(pnd_error->reason) ?
+                             pnd_error->reason : "pnd error");
+        } else if (health->pnd_state == 3) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_PND,
+                             JR_SELFTEST407_UNKNOWN, "closed");
+        } else if (health->pnd_state >= 2 && health->pnd_state <= 7) {
+            selftest_set_row(out, JR_SELFTEST407_ROW_PND,
+                             JR_SELFTEST407_PASS, "session active");
+        } else {
+            selftest_set_row(out, JR_SELFTEST407_ROW_PND,
+                             JR_SELFTEST407_UNKNOWN, "idle");
+        }
+    } else {
+        selftest_set_row(out, JR_SELFTEST407_ROW_PND,
+                         JR_SELFTEST407_UNKNOWN, "no health");
+    }
+
+    if (!a->display.active) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_DISPLAY,
+                         JR_SELFTEST407_FAIL, "display off");
+    } else if (a->display.video_stalled) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_DISPLAY,
+                         JR_SELFTEST407_FAIL, "video stalled");
+    } else if (!a->ops || !a->ops->screen_clear || !a->ops->screen_text ||
+               !a->ops->screen_present) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_DISPLAY,
+                         JR_SELFTEST407_FAIL, "no screen");
+    } else {
+        selftest_set_row(out, JR_SELFTEST407_ROW_DISPLAY,
+                         JR_SELFTEST407_PASS,
+                         a->display.display_owned ? "owned" : "ready");
+    }
+
+    if (!a->media.active) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_AUDIO,
+                         JR_SELFTEST407_UNKNOWN, "inactive");
+    } else if (a->media.backend_errors || a->media.mic_errors ||
+               a->media.pcm_errors || a->media.mic_config_errors) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_AUDIO,
+                         JR_SELFTEST407_FAIL, "audio/mic error");
+    } else if (a->media.pcm_open && a->media.mic_open) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_AUDIO,
+                         JR_SELFTEST407_PASS, "audio+mic open");
+    } else if (a->media.pcm_open || a->media.mic_open) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_AUDIO,
+                         JR_SELFTEST407_UNKNOWN, "partial");
+    } else {
+        selftest_set_row(out, JR_SELFTEST407_ROW_AUDIO,
+                         JR_SELFTEST407_UNKNOWN, "idle");
+    }
+
+    if (!a->net.active) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_NETWORK,
+                         JR_SELFTEST407_FAIL, "net inactive");
+    } else if (a->net.ncm_ready) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_NETWORK,
+                         JR_SELFTEST407_PASS,
+                         a->net.mdns.active ? "ncm+mdns" : "ncm ready");
+    } else {
+        selftest_set_row(out, JR_SELFTEST407_ROW_NETWORK,
+                         JR_SELFTEST407_UNKNOWN, "not bound");
+    }
+
+    const char *assembly_reason = "none";
+    unsigned assembly_errors = assembly_error_count(a, &assembly_reason);
+    unsigned health_errors = health ? health->error_count : 0;
+    if (health && health->error_count) {
+        const struct jr_chain_error *last =
+            &health->errors[health->error_count - 1];
+        selftest_set_row(out, JR_SELFTEST407_ROW_ERRORS,
+                         JR_SELFTEST407_FAIL,
+                         text_present(last->reason) ? last->reason :
+                         (text_present(last->source) ? last->source :
+                          "chain error"));
+    } else if (assembly_errors) {
+        selftest_set_row(out, JR_SELFTEST407_ROW_ERRORS,
+                         JR_SELFTEST407_FAIL, assembly_reason);
+    } else {
+        selftest_set_row(out, JR_SELFTEST407_ROW_ERRORS,
+                         JR_SELFTEST407_PASS, "none");
+    }
+    out->error_count = health_errors + assembly_errors;
+    for (unsigned row = 0; row < JR_SELFTEST407_ROW_ERRORS; row++) {
+        if (out->rows[row].status == JR_SELFTEST407_FAIL &&
+            out->rows[JR_SELFTEST407_ROW_ERRORS].status ==
+                JR_SELFTEST407_PASS) {
+            out->rows[JR_SELFTEST407_ROW_ERRORS].status =
+                JR_SELFTEST407_FAIL;
+            out->rows[JR_SELFTEST407_ROW_ERRORS].reason =
+                out->rows[row].reason;
+            break;
+        }
+    }
+    return 1;
+}
+
+static int screen_configured(const struct jr_assembly407_ops *ops);
+
+static int prepare_selftest(struct jr_assembly407 *a,
+                            const struct jr_assembly407_ops *ops)
+{
+    if (!screen_configured(ops)) {
+        if (ops->selftest_combo_ms) return 0;
+        return 1;
+    }
+    if (!ops->screen_clear || !ops->screen_fill || !ops->screen_line ||
+        !ops->screen_circle || !ops->screen_text || !ops->screen_present ||
+        !ops->touch_read || ops->width < 200 || ops->height < 200) return 0;
+    if (ops->selftest_combo_ms &&
+        (!a->button_enabled || !a->volkeys_enabled ||
+         !ops->button_read || !ops->volume_keys_read)) return 0;
+    struct jr_selftest407_ops *o = &a->selftest_ops;
+    o->ctx = a;
+    o->width = (unsigned)ops->width;
+    o->height = (unsigned)ops->height;
+    o->clear = platform_screen_clear;
+    o->fill_rect = platform_screen_fill;
+    o->draw_line = platform_screen_line;
+    o->draw_circle = platform_screen_circle;
+    o->draw_text = platform_screen_text;
+    o->present = platform_screen_present;
+    o->touch_read = platform_selftest_touch_read;
+    o->time_ms = platform_selftest_time_ms;
+    o->collect = selftest_collect;
+    if (jr_selftest407_init(&a->selftest, o) != 0) return 0;
+    a->selftest_enabled = 1;
+    return 1;
+}
+
 static int screen_configured(const struct jr_assembly407_ops *ops)
 {
     return ops->screen_clear || ops->screen_fill || ops->screen_line ||
@@ -1302,6 +1737,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_BRIDGE, "assembly-bridge");
     if (!prepare_button(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BUTTON, "assembly-button");
+    if (!prepare_selftest(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_SELFTEST,
+                    "assembly-selftest");
     a->active = 1;
     copy_boot_interface(&a->boot_interface, &ops->boot);
     a->boot_interface.bridge = jr_bridge407_bridge(&a->bridge);
@@ -1319,6 +1757,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
 {
     if (!a || !a->ops) return -1;
     if (!a->active) return 0;
+    close_selftest_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
     if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
@@ -1355,7 +1794,9 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
 {
     if (!a || !a->active) return -1;
     if (!a->button_enabled) return 0;
-    return jr_button407_update(&a->button, now_ms);
+    int rc = jr_button407_update(&a->button, now_ms);
+    selftest_combo_update(a, now_ms);
+    return rc;
 }
 
 int jr_assembly407_button_poll(struct jr_assembly407 *a,
@@ -1455,7 +1896,7 @@ int jr_assembly407_touch_calibration_start(struct jr_assembly407 *a,
 {
     if (!a || !a->active || !a->calibration_enabled) return 0;
     if (!jr_calibration407_start(&a->calibration, now_ms)) return 0;
-    (void)jr_display407_idle_inhibit(&a->display, 1);
+    sync_idle_inhibit(a);
     return 1;
 }
 
@@ -1464,8 +1905,7 @@ int jr_assembly407_touch_calibration_update(struct jr_assembly407 *a,
 {
     if (!a || !a->active || !a->calibration_enabled) return -1;
     int result = jr_calibration407_update(&a->calibration, now_ms);
-    int running = jr_calibration407_running(&a->calibration);
-    (void)jr_display407_idle_inhibit(&a->display, running ? 1 : 0);
+    sync_idle_inhibit(a);
     return result;
 }
 
@@ -1599,5 +2039,37 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
 {
     if (!a || !a->active) return -1;
     if (!a->volkeys_enabled) return 0;
-    return jr_volkey407_update(&a->volkeys, now_ms);
+    int rc = jr_volkey407_update(&a->volkeys, now_ms);
+    selftest_combo_update(a, now_ms);
+    return rc;
+}
+
+int jr_assembly407_selftest_open(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->selftest_enabled) return 0;
+    if (!jr_selftest407_open(&a->selftest)) return 0;
+    (void)jr_display407_idle_wake(&a->display);
+    sync_idle_inhibit(a);
+    return 1;
+}
+
+int jr_assembly407_selftest_close(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->selftest_enabled) return 0;
+    int was_open = jr_selftest407_running(&a->selftest);
+    (void)jr_selftest407_close(&a->selftest);
+    sync_idle_inhibit(a);
+    return was_open;
+}
+
+int jr_assembly407_selftest_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->selftest_enabled) return -1;
+    return jr_selftest407_update(&a->selftest);
+}
+
+int jr_assembly407_selftest_running(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->selftest_enabled) return 0;
+    return jr_selftest407_running(&a->selftest);
 }

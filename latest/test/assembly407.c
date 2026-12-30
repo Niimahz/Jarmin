@@ -1,4 +1,5 @@
 #include "../usb/assembly407.h"
+#include "../radio/chain_health.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -68,6 +69,8 @@ struct fake {
     int screen_circle_calls, screen_text_calls, screen_present_calls;
     int screen_header_seen, screen_hint_seen, screen_success_seen;
     int screen_green_lines, screen_orange_fills;
+    int selftest_header_seen, selftest_exit_seen, selftest_rerun_seen;
+    int selftest_pass_seen, selftest_fail_seen, selftest_unknown_seen;
     uint8_t backup_data[128];
     size_t backup_length;
     int backup_present;
@@ -589,6 +592,12 @@ static void screen_text(void *ctx, int x, int y, const char *text,
         !strcmp(text, "TOUCH EACH TARGET")) f.screen_hint_seen = 1;
     if (color == JR_CALIBRATION407_WHITE &&
         !strcmp(text, "CALIBRATION SAVED")) f.screen_success_seen = 1;
+    if (!strcmp(text, "Hardware Self-Test")) f.selftest_header_seen = 1;
+    if (!strcmp(text, "OEM KEY: EXIT")) f.selftest_exit_seen = 1;
+    if (!strcmp(text, "RE-RUN")) f.selftest_rerun_seen = 1;
+    if (!strcmp(text, "OVERALL: PASS")) f.selftest_pass_seen = 1;
+    if (!strcmp(text, "OVERALL: FAIL")) f.selftest_fail_seen = 1;
+    if (!strcmp(text, "OVERALL: UNKNOWN")) f.selftest_unknown_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -694,6 +703,14 @@ static uint32_t display_time_ms(void *ctx)
 {
     assert(ctx == &f);
     return f.display_now;
+}
+
+static struct jr_chain_health selftest_health_data;
+
+static const struct jr_chain_health *selftest_health(void *ctx)
+{
+    assert(ctx == &f);
+    return &selftest_health_data;
 }
 
 static uint32_t audio_time_ms(void *ctx)
@@ -3683,6 +3700,226 @@ static void test_identity_files(void)
     assert(!jr_assembly407_booted(&a));
 }
 
+static void test_selftest_screen(void)
+{
+    reset_env();
+    memset(&selftest_health_data, 0, sizeof selftest_health_data);
+    selftest_health_data.route = JR_FRONT_CARPLAY;
+    selftest_health_data.route_reason = "none";
+    selftest_health_data.auth_state = JR_CHAIN_AUTH_VERIFIED;
+    selftest_health_data.authenticated = 1;
+    selftest_health_data.pnd_state = 2;
+    selftest_health_data.startup_result = 0;
+    selftest_health_data.startup_stage = "jr_front_open";
+    selftest_health_data.heap_aligned = 1;
+    selftest_health_data.heap_ok = 1;
+    selftest_health_data.heap_size = 0x1800;
+    ops.chain_health = selftest_health;
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.screen_clear = screen_clear;
+    ops.screen_fill = screen_fill;
+    ops.screen_line = screen_line;
+    ops.screen_circle = screen_circle;
+    ops.screen_text = screen_text;
+    ops.screen_present = screen_present;
+    ops.calibration_timeout_ms = 1000;
+    ops.calibration_success_ms = 200;
+    ops.display_time_ms = display_time_ms;
+    ops.button_read = button_read;
+    ops.button_debounce_ms = 30;
+    ops.button_long_ms = 500;
+    ops.volume_keys_read = volume_keys_read;
+    ops.volume_debounce_ms = 30;
+    ops.volume_step = 100;
+    ops.volume_min_gain = 100;
+    ops.volume_max_gain = 900;
+    ops.selftest_combo_ms = 100;
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.selftest_enabled && a.button_enabled && a.volkeys_enabled &&
+           a.settings_enabled && a.calibration_enabled);
+    assert(!jr_assembly407_selftest_running(&a));
+    assert(jr_assembly407_selftest_update(&a) == 0);
+    assert(jr_assembly407_selftest_close(&a) == 0);
+
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(a.display.idle_inhibited);
+    assert(a.selftest.refreshes == 1 && a.selftest.renders == 1);
+    assert(a.selftest.row_checked_ms[0] == 1000);
+    assert(f.selftest_header_seen && f.selftest_exit_seen &&
+           f.selftest_rerun_seen && f.selftest_unknown_seen);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_BOOT] ==
+           JR_SELFTEST407_PASS);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB] ==
+           JR_SELFTEST407_PASS);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_AUTH] ==
+           JR_SELFTEST407_PASS);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_PND] ==
+           JR_SELFTEST407_PASS);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_DISPLAY] ==
+           JR_SELFTEST407_PASS);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_AUDIO] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_NETWORK] ==
+           JR_SELFTEST407_UNKNOWN);
+    assert(a.selftest.overall_status == JR_SELFTEST407_UNKNOWN);
+
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    struct rhb_ncm ncm;
+    memset(&ncm, 0, sizeof ncm);
+    assert(base->ncm_prepare(base->ctx, &phone, "ncm0", &ncm) == 1);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    assert(a.media.pcm_open && a.media.mic_open);
+    f.display_now = 2000;
+    assert(jr_assembly407_selftest_close(&a) == 1);
+    assert(!a.display.idle_inhibited);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.overall_status == JR_SELFTEST407_PASS);
+    assert(a.selftest.error_count == 0);
+    assert(a.selftest.row_checked_ms[0] == 2000);
+    assert(f.selftest_pass_seen);
+
+    /* Touch RE-RUN refreshes the rows and timestamp. */
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480, 0, 0, 0)
+           == 1);
+    int button_x = a.selftest.rerun_x + a.selftest.rerun_w / 2;
+    int button_y = a.selftest.rerun_y + a.selftest.rerun_h / 2;
+    assert(button_x > 0 && button_y > 0);
+    selftest_health_data.error_count = 1;
+    selftest_health_data.errors[0].code = -1;
+    selftest_health_data.errors[0].source = "front";
+    selftest_health_data.errors[0].reason = "auth-timeout";
+    f.display_now = 2500;
+    unsigned renders = a.selftest.renders;
+    unsigned reruns = a.selftest.reruns;
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)button_x;
+    f.touch_y = (uint16_t)button_y;
+    f.touch_pressed = 1;
+    assert(jr_assembly407_selftest_update(&a) == 1);
+    assert(a.selftest.reruns == reruns + 1);
+    assert(a.selftest.renders == renders + 1);
+    assert(a.selftest.row_checked_ms[0] == 2500);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_ERRORS] ==
+           JR_SELFTEST407_FAIL);
+    assert(a.selftest.overall_status == JR_SELFTEST407_FAIL);
+    assert(f.selftest_fail_seen);
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)button_x;
+    f.touch_y = (uint16_t)button_y;
+    f.touch_pressed = 0;
+    assert(jr_assembly407_selftest_update(&a) == 1);
+    assert(a.selftest.touch_down == 0);
+
+    /* Front and PND rows follow the chain health report. */
+    selftest_health_data.route = JR_FRONT_STOCK;
+    selftest_health_data.route_reason = "auth-timeout";
+    selftest_health_data.auth_state = JR_CHAIN_AUTH_NONE;
+    selftest_health_data.authenticated = 0;
+    selftest_health_data.pnd_state = 0;
+    assert(jr_assembly407_selftest_close(&a) == 1);
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_USB] ==
+           JR_SELFTEST407_FAIL);
+    assert(!strcmp(a.selftest.row_reason[JR_SELFTEST407_ROW_USB],
+                   "auth-timeout"));
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_AUTH] ==
+           JR_SELFTEST407_FAIL);
+    assert(!strcmp(a.selftest.row_reason[JR_SELFTEST407_ROW_AUTH],
+                   "auth-timeout"));
+    assert(a.selftest.row_status[JR_SELFTEST407_ROW_PND] ==
+           JR_SELFTEST407_UNKNOWN);
+
+    /* OEM short press closes the self-test without toggling the rear camera
+     * or ending the active session or its OEM restore path. */
+    int rear_before = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int restores = f.display_restore_calls;
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_selftest_running(&a));
+    assert(f.rear == rear_before && f.rear_set_calls == rear_sets);
+    assert(f.display_restore_calls == restores);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_CARPLAY);
+    assert(jr_bridge407_usb_open(&a.bridge));
+
+    /* OEM long press while open closes it and still restores OEM. */
+    assert(jr_assembly407_selftest_open(&a) == 1);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 4000) == 1);
+    assert(jr_assembly407_button_update(&a, 4029) == 1);
+    assert(jr_assembly407_button_update(&a, 4030) == 1);
+    assert(jr_assembly407_button_update(&a, 4400) == 1);
+    assert(jr_assembly407_button_update(&a, 4529) == 1);
+    assert(jr_assembly407_button_update(&a, 4530) == 1);
+    assert(!jr_assembly407_selftest_running(&a));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!a.display.display_owned && f.rear == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 4600) == 1);
+    assert(jr_assembly407_button_update(&a, 4629) == 1);
+    assert(jr_assembly407_button_update(&a, 4630) == 1);
+
+    /* Holding OEM + volume-up opens the screen without toggling the rear
+     * camera or long-pressing the session during the combo. */
+    int rear_combo = f.rear;
+    int rear_combo_sets = f.rear_set_calls;
+    f.button_raw = 1;
+    f.volume_mask = JR_VOLKEY407_UP;
+    assert(jr_assembly407_button_update(&a, 5000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5000) == 1);
+    assert(jr_assembly407_button_update(&a, 5029) == 1);
+    assert(jr_assembly407_button_update(&a, 5030) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5029) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5030) == 1);
+    assert(!jr_assembly407_selftest_running(&a));
+    assert(jr_assembly407_button_update(&a, 5100) == 1);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(a.combo_suppress);
+    assert(jr_assembly407_button_update(&a, 5500) == 1);
+    assert(jr_assembly407_button_update(&a, 5530) == 1);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(f.rear == rear_combo && f.rear_set_calls == rear_combo_sets);
+    f.button_raw = 0;
+    f.volume_mask = 0;
+    assert(jr_assembly407_button_update(&a, 5600) == 1);
+    assert(jr_assembly407_button_update(&a, 5629) == 1);
+    assert(jr_assembly407_button_update(&a, 5630) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5600) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5629) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5630) == 1);
+    assert(jr_assembly407_selftest_running(&a));
+    assert(f.rear == rear_combo && f.rear_set_calls == rear_combo_sets);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!a.selftest.open && !a.display.idle_inhibited);
+
+    reset_env();
+    ops.selftest_combo_ms = 100;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_SELFTEST);
+    assert(st.stage_name && !strcmp(st.stage_name, "assembly-selftest"));
+    assert(!jr_assembly407_selftest_open(NULL) &&
+           jr_assembly407_selftest_update(NULL) == -1 &&
+           jr_assembly407_selftest_close(NULL) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -3712,6 +3949,7 @@ int main(void)
     test_display_settings_persistence();
     test_volume_keys_persistence();
     test_identity_files();
+    test_selftest_screen();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;

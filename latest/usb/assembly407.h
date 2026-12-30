@@ -17,6 +17,9 @@
 #include "thermal407.h"
 #include "usbguard407.h"
 #include "volkey407.h"
+#include "selftest407.h"
+
+struct jr_chain_health;
 
 /* Production assembly of the receiver modules. The platform supplies the
  * physical phone stream, display/video/touch, PCM/microphone, network,
@@ -39,7 +42,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_BACKUP = -21,
     JR_ASSEMBLY407_ERR_THERMAL = -22,
     JR_ASSEMBLY407_ERR_USBGUARD = -23,
-    JR_ASSEMBLY407_ERR_VOLKEY = -24
+    JR_ASSEMBLY407_ERR_VOLKEY = -24,
+    JR_ASSEMBLY407_ERR_SELFTEST = -25
 };
 
 struct jr_assembly407_ops {
@@ -179,13 +183,22 @@ struct jr_assembly407_ops {
     unsigned usb_error_limit, usb_max_resets;
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
+    /* Optional chain-health report provider and self-test key combo hold
+     * time. A zero combo time disables the physical key combo; the screen is
+     * still available through jr_assembly407_selftest_open. */
+    const struct jr_chain_health *(*chain_health)(void *);
+    uint32_t selftest_combo_ms;
 };
 
 struct jr_assembly407 {
     const struct jr_assembly407_ops *ops;
     int active, booted, button_enabled, settings_enabled, calibration_enabled;
     int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
+    int selftest_enabled;
     int shutdown_backup_done;
+    int button_raw_cache, volume_raw_cache;
+    int combo_active, combo_suppress;
+    uint32_t combo_since_ms;
     unsigned usb_phone_address, usb_phone_config;
     struct jr_bridge407 bridge;
     struct jr_display407 display;
@@ -202,6 +215,7 @@ struct jr_assembly407 {
     struct jr_thermal407 thermal;
     struct jr_usbguard407 usbguard;
     struct jr_volkey407 volkeys;
+    struct jr_selftest407 selftest;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -214,6 +228,7 @@ struct jr_assembly407 {
     struct jr_thermal407_ops thermal_ops;
     struct jr_usbguard407_ops usbguard_ops;
     struct jr_volkey407_ops volkeys_ops;
+    struct jr_selftest407_ops selftest_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -281,4 +296,8 @@ int jr_assembly407_set_ambient_range(struct jr_assembly407 *, unsigned min,
 int jr_assembly407_volume_keys_update(struct jr_assembly407 *,
                                       uint32_t now_ms);
 int jr_assembly407_oem_audio_retry_update(struct jr_assembly407 *);
+int jr_assembly407_selftest_open(struct jr_assembly407 *);
+int jr_assembly407_selftest_close(struct jr_assembly407 *);
+int jr_assembly407_selftest_update(struct jr_assembly407 *);
+int jr_assembly407_selftest_running(const struct jr_assembly407 *);
 #endif
