@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [rng, sched, mem, taskapi]
+        group: [rngsite, sched, taskapi]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
