@@ -3740,7 +3740,6 @@ static void test_selftest_screen(void)
     ops.volume_step = 100;
     ops.volume_min_gain = 100;
     ops.volume_max_gain = 900;
-    ops.selftest_combo_ms = 100;
     f.display_now = 1000;
     struct jr_boot407_status st;
     memset(&st, 0, sizeof st);

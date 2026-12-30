@@ -184,8 +184,10 @@ struct jr_assembly407_ops {
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
     /* Optional chain-health report provider and self-test key combo hold
-     * time. A zero combo time disables the physical key combo; the screen is
-     * still available through jr_assembly407_selftest_open. */
+     * time. When the screen, OEM key and volume keys are configured, a zero
+     * hold time uses a short default derived from the key debounce; set a
+     * nonzero time to choose the hold duration. The screen is also available
+     * through jr_assembly407_selftest_open. */
     const struct jr_chain_health *(*chain_health)(void *);
     uint32_t selftest_combo_ms;
 };

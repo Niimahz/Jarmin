@@ -597,10 +597,24 @@ static void end_carplay_session(struct jr_assembly407 *a)
     }
 }
 
+static uint32_t selftest_combo_hold_ms(const struct jr_assembly407 *a)
+{
+    if (!a || !a->ops) return 0;
+    uint32_t hold = a->ops->selftest_combo_ms;
+    if (hold) return hold;
+    hold = a->ops->button_debounce_ms ?
+        a->ops->button_debounce_ms * 2u : 60u;
+    if (a->ops->button_long_ms && hold >= a->ops->button_long_ms)
+        hold = a->ops->button_long_ms / 2u;
+    return hold ? hold : 1u;
+}
+
 static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
 {
     if (!a || !a->selftest_enabled || !a->ops ||
-        !a->ops->selftest_combo_ms) return;
+        !a->button_enabled || !a->volkeys_enabled) return;
+    uint32_t hold = selftest_combo_hold_ms(a);
+    if (!hold) return;
     int oem = a->button_raw_cache == 1;
     int vol_up = a->volume_raw_cache >= 0 &&
         (a->volume_raw_cache & JR_VOLKEY407_UP);
@@ -610,8 +624,7 @@ static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
             a->combo_since_ms = now_ms;
         } else if (!a->combo_suppress &&
                    !jr_selftest407_running(&a->selftest) &&
-                   (uint32_t)(now_ms - a->combo_since_ms) >=
-                       a->ops->selftest_combo_ms) {
+                   (uint32_t)(now_ms - a->combo_since_ms) >= hold) {
             if (jr_assembly407_selftest_open(a)) a->combo_suppress = 1;
         }
     } else {
