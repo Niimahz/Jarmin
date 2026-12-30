@@ -553,6 +553,30 @@ static int backupscreen_restore(void *ctx)
         JR_BACKUP407_OK ? 1 : 0;
 }
 
+static int eventlogscreen_collect(void *ctx,
+                                  struct jr_eventlogscreen407_snapshot *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !out) return 0;
+    clear_bytes(out, sizeof *out);
+    if (!a->eventlog_enabled) {
+        out->available = 0;
+        return 1;
+    }
+    out->available = 1;
+    out->corrupt = (a->eventlog.corrupt || a->eventlog.load_errors) ? 1 : 0;
+    int count = jr_eventlog407_snapshot(&a->eventlog, out->records,
+                                        JR_EVENTLOGSCREEN407_MAX_RECORDS);
+    if (count < 0) {
+        out->available = 0;
+        out->corrupt = 0;
+        out->count = 0;
+        return 1;
+    }
+    out->count = (unsigned)count;
+    return 1;
+}
+
 static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
                             uint16_t y_min, uint16_t y_max, int swap_xy,
                             int invert_x, int invert_y)
@@ -899,6 +923,8 @@ static void sync_idle_inhibit(struct jr_assembly407 *a)
         jr_selftest407_running(&a->selftest)) inhibit = 1;
     if (a->backupscreen_enabled &&
         jr_backupscreen407_running(&a->backupscreen)) inhibit = 1;
+    if (a->eventlogscreen_enabled &&
+        jr_eventlogscreen407_running(&a->eventlogscreen)) inhibit = 1;
     (void)jr_display407_idle_inhibit(&a->display, inhibit);
 }
 
@@ -906,6 +932,12 @@ static int backup_screen_running_internal(const struct jr_assembly407 *a)
 {
     return a && a->backupscreen_enabled &&
         jr_backupscreen407_running(&a->backupscreen);
+}
+
+static int eventlog_screen_running_internal(const struct jr_assembly407 *a)
+{
+    return a && a->eventlogscreen_enabled &&
+        jr_eventlogscreen407_running(&a->eventlogscreen);
 }
 
 static void close_selftest_screen(struct jr_assembly407 *a)
@@ -926,6 +958,15 @@ static void close_backup_screen(struct jr_assembly407 *a)
     }
 }
 
+static void close_eventlog_screen(struct jr_assembly407 *a)
+{
+    if (!a || !a->eventlogscreen_enabled) return;
+    if (jr_eventlogscreen407_running(&a->eventlogscreen)) {
+        (void)jr_eventlogscreen407_close(&a->eventlogscreen);
+        sync_idle_inhibit(a);
+    }
+}
+
 /* Physical OEM/rear-camera key actions. A short press toggles the OEM/rear
  * camera input; a long press ends the CarPlay session and restores display,
  * rear camera and factory Bluetooth through oem407. While the self-test
@@ -937,6 +978,7 @@ static void end_carplay_session(struct jr_assembly407 *a)
     idle_stop(a);
     close_selftest_screen(a);
     close_backup_screen(a);
+    close_eventlog_screen(a);
     eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
     if (a->bridge.active) {
         const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
@@ -997,6 +1039,7 @@ static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
         } else if (!a->combo_suppress &&
                    !jr_selftest407_running(&a->selftest) &&
                    !backup_screen_running_internal(a) &&
+                   !eventlog_screen_running_internal(a) &&
                    (uint32_t)(now_ms - a->combo_since_ms) >= hold) {
             if (jr_assembly407_selftest_open(a)) a->combo_suppress = 1;
         }
@@ -1035,6 +1078,7 @@ static void backup_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
         } else if (!a->backup_combo_suppress &&
                    !backup_screen_running_internal(a) &&
                    !jr_selftest407_running(&a->selftest) &&
+                   !eventlog_screen_running_internal(a) &&
                    (uint32_t)(now_ms - a->backup_combo_since_ms) >= hold) {
             if (jr_assembly407_backup_screen_open(a))
                 a->backup_combo_suppress = 1;
@@ -1051,6 +1095,10 @@ static void button_short_press(void *ctx)
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
     if (a->combo_suppress || a->backup_combo_suppress) return;
+    if (eventlog_screen_running_internal(a)) {
+        close_eventlog_screen(a);
+        return;
+    }
     if (backup_screen_running_internal(a)) {
         close_backup_screen(a);
         return;
@@ -1171,6 +1219,7 @@ static int guard_oem_restore(void *ctx)
     if (!a || !a->active || !a->ops) return 0;
     idle_stop(a);
     close_backup_screen(a);
+    close_eventlog_screen(a);
     if (a->display.display_owned ||
         jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
         session_display_restore(a);
@@ -1676,6 +1725,50 @@ static int platform_backupscreen_touch_read(void *ctx, uint16_t *x,
     return 1;
 }
 
+static int platform_eventlogscreen_touch_read(void *ctx, uint16_t *x,
+                                              uint16_t *y, int *pressed)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !x || !y || !pressed) return -1;
+    uint16_t raw_x = 0, raw_y = 0;
+    int down = 0;
+    int rc = platform_touch_read(a, &raw_x, &raw_y, &down);
+    if (rc <= 0) return rc;
+    uint32_t nx = selftest_norm_coord(raw_x, a->display.touch_x_min,
+                                      a->display.touch_x_max,
+                                      a->display.invert_x);
+    uint32_t ny = selftest_norm_coord(raw_y, a->display.touch_y_min,
+                                      a->display.touch_y_max,
+                                      a->display.invert_y);
+    if (a->display.swap_xy) {
+        uint32_t t = nx;
+        nx = ny;
+        ny = t;
+    }
+    unsigned width = a->eventlogscreen.width ? a->eventlogscreen.width : 1;
+    unsigned height = a->eventlogscreen.height ? a->eventlogscreen.height : 1;
+    uint32_t px = (nx * width) >> 16;
+    uint32_t py = (ny * height) >> 16;
+    if (px >= width) px = width - 1;
+    if (py >= height) py = height - 1;
+    *x = (uint16_t)px;
+    *y = (uint16_t)py;
+    *pressed = down ? 1 : 0;
+    return 1;
+}
+
+static int platform_eventlogscreen_keys_read(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops || !a->ops->volume_keys_read) return 0;
+    int mask = a->ops->volume_keys_read(a->ops->ctx);
+    if (mask < 0) return -1;
+    int keys = 0;
+    if (mask & JR_VOLKEY407_UP) keys |= JR_EVENTLOGSCREEN407_KEY_PREV;
+    if (mask & JR_VOLKEY407_DOWN) keys |= JR_EVENTLOGSCREEN407_KEY_NEXT;
+    return keys;
+}
+
 static uint32_t platform_selftest_time_ms(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -2160,6 +2253,36 @@ static int prepare_backupscreen(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_eventlogscreen(struct jr_assembly407 *a,
+                                  const struct jr_assembly407_ops *ops)
+{
+    if (!screen_configured(ops)) return 1;
+    if (!ops->screen_clear || !ops->screen_fill || !ops->screen_line ||
+        !ops->screen_circle || !ops->screen_text || !ops->screen_present ||
+        !ops->touch_read || ops->width < 200 || ops->height < 200) return 0;
+    struct jr_eventlogscreen407_ops *o = &a->eventlogscreen_ops;
+    o->ctx = a;
+    o->width = (unsigned)ops->width;
+    o->height = (unsigned)ops->height;
+    o->clear = platform_screen_clear;
+    o->fill_rect = platform_screen_fill;
+    o->draw_line = platform_screen_line;
+    o->draw_circle = platform_screen_circle;
+    o->draw_text = platform_screen_text;
+    o->present = platform_screen_present;
+    o->touch_read = platform_eventlogscreen_touch_read;
+    o->time_ms = screen_clock_configured(ops) ?
+        platform_selftest_time_ms : NULL;
+    o->keys_read = ops->volume_keys_read ?
+        platform_eventlogscreen_keys_read : NULL;
+    o->key_debounce_ms = ops->volume_debounce_ms;
+    o->read_log = eventlogscreen_collect;
+    o->timeout_ms = ops->eventlog_screen_timeout_ms;
+    if (jr_eventlogscreen407_init(&a->eventlogscreen, o) != 0) return 0;
+    a->eventlogscreen_enabled = 1;
+    return 1;
+}
+
 static int prepare_calibration(struct jr_assembly407 *a,
                                const struct jr_assembly407_ops *ops)
 {
@@ -2456,6 +2579,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_backupscreen(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP_SCREEN,
                     "assembly-backup-screen");
+    if (!prepare_eventlogscreen(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_EVENTLOG_SCREEN,
+                    "assembly-eventlog-screen");
     a->active = 1;
     boot_restore_settings(a);
     copy_boot_interface(&a->boot_interface, &ops->boot);
@@ -2482,6 +2608,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
     idle_stop(a);
     close_selftest_screen(a);
     close_backup_screen(a);
+    close_eventlog_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
     if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
@@ -2843,6 +2970,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
     (void)jr_assembly407_eventlog_sync(a);
     (void)jr_assembly407_idle_update(a);
     autobackup_update(a);
+    if (eventlog_screen_running_internal(a)) return 1;
     if (!a->volkeys_enabled) return 0;
     int rc = jr_volkey407_update(&a->volkeys, now_ms);
     selftest_combo_update(a, now_ms);
@@ -2885,6 +3013,7 @@ int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)
     if (!a || !a->active || !a->backupscreen_enabled) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
+    if (eventlog_screen_running_internal(a)) return 0;
     if (!jr_backupscreen407_open(&a->backupscreen)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -2913,6 +3042,42 @@ int jr_assembly407_backup_screen_running(const struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->backupscreen_enabled) return 0;
     return jr_backupscreen407_running(&a->backupscreen);
+}
+
+int jr_assembly407_eventlog_screen_open(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogscreen_enabled) return 0;
+    if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
+        return 0;
+    if (backup_screen_running_internal(a)) return 0;
+    if (!jr_eventlogscreen407_open(&a->eventlogscreen)) return 0;
+    (void)jr_display407_idle_wake(&a->display);
+    sync_idle_inhibit(a);
+    return 1;
+}
+
+int jr_assembly407_eventlog_screen_close(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogscreen_enabled) return 0;
+    int was_open = jr_eventlogscreen407_running(&a->eventlogscreen);
+    (void)jr_eventlogscreen407_close(&a->eventlogscreen);
+    sync_idle_inhibit(a);
+    return was_open;
+}
+
+int jr_assembly407_eventlog_screen_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogscreen_enabled) return -1;
+    int rc = jr_eventlogscreen407_update(&a->eventlogscreen);
+    if (!jr_eventlogscreen407_running(&a->eventlogscreen))
+        sync_idle_inhibit(a);
+    return rc;
+}
+
+int jr_assembly407_eventlog_screen_running(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->eventlogscreen_enabled) return 0;
+    return jr_eventlogscreen407_running(&a->eventlogscreen);
 }
 
 int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,
