@@ -862,6 +862,140 @@ static int status_screen_export(void *ctx)
     return result == JR_STATUSREPORT407_ERR_INPUT ? -1 : 0;
 }
 
+static void usbdiag_copy_text(char *dst, size_t cap, const char *src)
+{
+    if (!dst || !cap) return;
+    size_t n = 0;
+    if (src) {
+        while (src[n] && n + 1 < cap) {
+            dst[n] = src[n];
+            n++;
+        }
+    }
+    dst[n] = 0;
+}
+
+static const char *usbdiag_guard_state_name(int state)
+{
+    switch (state) {
+    case JR_USBGUARD407_IDLE: return "IDLE";
+    case JR_USBGUARD407_HEALTHY: return "HEALTHY";
+    case JR_USBGUARD407_FAULT: return "FAULT";
+    case JR_USBGUARD407_WAIT_READY: return "WAIT";
+    case JR_USBGUARD407_RETRY_WAIT: return "RETRY";
+    case JR_USBGUARD407_FAILED: return "FAILED";
+    case JR_USBGUARD407_DETACHED: return "DETACHED";
+    default: return "UNAVAILABLE";
+    }
+}
+
+static void usbdiag_fill_guard(const struct jr_assembly407 *a,
+                               struct jr_usbdiag407_port *p)
+{
+    p->guard_enabled = a->usbguard_enabled ? 1 : 0;
+    p->guard_state = p->guard_enabled ?
+        jr_usbguard407_state(&a->usbguard) : -1;
+    p->guard_errors = p->guard_enabled ? a->usbguard.errors : 0;
+    p->guard_resets = p->guard_enabled ? a->usbguard.resets : 0;
+    p->guard_faults = p->guard_enabled ? a->usbguard.faults : 0;
+    usbdiag_copy_text(p->guard_name, sizeof p->guard_name,
+                      p->guard_enabled ?
+                      usbdiag_guard_state_name(p->guard_state) :
+                      "UNAVAILABLE");
+}
+
+static int usbdiag_guard_failed(const struct jr_usbdiag407_port *p)
+{
+    return p->guard_enabled &&
+        (p->guard_state == JR_USBGUARD407_FAULT ||
+         p->guard_state == JR_USBGUARD407_FAILED);
+}
+
+static int usbdiag_guard_warn(const struct jr_usbdiag407_port *p)
+{
+    if (!p->guard_enabled) return 0;
+    return p->guard_state == JR_USBGUARD407_WAIT_READY ||
+        p->guard_state == JR_USBGUARD407_RETRY_WAIT ||
+        p->guard_state == JR_USBGUARD407_DETACHED;
+}
+
+static void usbdiag_fill_port(const struct jr_assembly407 *a,
+                              struct jr_usbdiag407_port *p, unsigned slot)
+{
+    clear_bytes(p, sizeof *p);
+    p->slot = slot;
+    p->level = JR_USBDIAG407_UNKNOWN;
+    p->route = JR_USBDIAG407_ROUTE_UNKNOWN;
+    p->guard_state = -1;
+    usbdiag_fill_guard(a, p);
+    usbdiag_copy_text(p->last_error, sizeof p->last_error,
+                      slot == 0 ? "dashboard unavailable" :
+                                  "front unavailable");
+    if (!a->ops || !a->ops->usb_board) return;
+    struct jr_r8_board_probe probe;
+    if (jr_r8_board_probe_readonly(a->ops->usb_board, slot,
+                                   a->ops->usb_generation, &probe) < 0) {
+        usbdiag_copy_text(p->last_error, sizeof p->last_error,
+                          "probe error");
+        return;
+    }
+    p->available = probe.state != JR_R8_BOARD_PROBE_UNAVAILABLE ? 1 : 0;
+    p->have_cfg = probe.have_cfg ? 1 : 0;
+    p->cfg = probe.cfg;
+    p->generation = probe.generation;
+    p->ready = probe.ready ? 1 : 0;
+    if (probe.route == 1)
+        p->route = JR_USBDIAG407_ROUTE_OK;
+    else if (probe.route == 0)
+        p->route = JR_USBDIAG407_ROUTE_PENDING;
+    else if (probe.route == -1)
+        p->route = JR_USBDIAG407_ROUTE_ERROR;
+    else
+        p->route = JR_USBDIAG407_ROUTE_UNKNOWN;
+    if (probe.state == JR_R8_BOARD_PROBE_OK) {
+        if (usbdiag_guard_failed(p))
+            p->level = JR_USBDIAG407_ERROR;
+        else if (usbdiag_guard_warn(p))
+            p->level = JR_USBDIAG407_WARN;
+        else
+            p->level = JR_USBDIAG407_OK;
+    } else if (probe.state == JR_R8_BOARD_PROBE_ROUTE_ERROR ||
+               probe.state == JR_R8_BOARD_PROBE_STALE_GENERATION ||
+               probe.state == JR_R8_BOARD_PROBE_IO_ERROR) {
+        p->level = JR_USBDIAG407_ERROR;
+    } else if (probe.state == JR_R8_BOARD_PROBE_ROUTE_PENDING ||
+               probe.state == JR_R8_BOARD_PROBE_NOT_READY) {
+        p->level = JR_USBDIAG407_WARN;
+    }
+    const char *last = "none";
+    if (probe.state != JR_R8_BOARD_PROBE_OK) {
+        last = probe.reason ? probe.reason : "unavailable";
+    } else if (usbdiag_guard_failed(p)) {
+        last = p->guard_state == JR_USBGUARD407_FAULT ?
+            "guard fault" : "guard failed";
+    } else if (p->guard_enabled &&
+               p->guard_state == JR_USBGUARD407_RETRY_WAIT) {
+        last = "guard retry";
+    } else if (p->guard_enabled &&
+               p->guard_state == JR_USBGUARD407_WAIT_READY) {
+        last = "guard wait";
+    } else if (p->guard_enabled &&
+               p->guard_state == JR_USBGUARD407_DETACHED) {
+        last = "guard detached";
+    }
+    usbdiag_copy_text(p->last_error, sizeof p->last_error, last);
+}
+
+static int usbdiag_collect(void *ctx, struct jr_usbdiag407_snapshot *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !out) return 0;
+    clear_bytes(out, sizeof *out);
+    for (unsigned slot = 0; slot < JR_USBDIAGSCREEN407_PORTS; slot++)
+        usbdiag_fill_port(a, &out->ports[slot], slot);
+    return 1;
+}
+
 static int calibration_save(void *ctx, uint16_t x_min, uint16_t x_max,
                             uint16_t y_min, uint16_t y_max, int swap_xy,
                             int invert_x, int invert_y)
@@ -1212,6 +1346,8 @@ static void sync_idle_inhibit(struct jr_assembly407 *a)
         jr_eventlogscreen407_running(&a->eventlogscreen)) inhibit = 1;
     if (a->statusscreen_enabled &&
         jr_statusscreen407_running(&a->statusscreen)) inhibit = 1;
+    if (a->usbdiagscreen_enabled &&
+        jr_usbdiag407_running(&a->usbdiagscreen)) inhibit = 1;
     (void)jr_display407_idle_inhibit(&a->display, inhibit);
 }
 
@@ -1231,6 +1367,12 @@ static int status_screen_running_internal(const struct jr_assembly407 *a)
 {
     return a && a->statusscreen_enabled &&
         jr_statusscreen407_running(&a->statusscreen);
+}
+
+static int usbdiag_screen_running_internal(const struct jr_assembly407 *a)
+{
+    return a && a->usbdiagscreen_enabled &&
+        jr_usbdiag407_running(&a->usbdiagscreen);
 }
 
 static void close_selftest_screen(struct jr_assembly407 *a)
@@ -1269,6 +1411,15 @@ static void close_status_screen(struct jr_assembly407 *a)
     }
 }
 
+static void close_usbdiag_screen(struct jr_assembly407 *a)
+{
+    if (!a || !a->usbdiagscreen_enabled) return;
+    if (jr_usbdiag407_running(&a->usbdiagscreen)) {
+        (void)jr_usbdiag407_close(&a->usbdiagscreen);
+        sync_idle_inhibit(a);
+    }
+}
+
 /* Physical OEM/rear-camera key actions. A short press toggles the OEM/rear
  * camera input; a long press ends the CarPlay session and restores display,
  * rear camera and factory Bluetooth through oem407. While the self-test
@@ -1282,6 +1433,7 @@ static void end_carplay_session(struct jr_assembly407 *a)
     close_backup_screen(a);
     close_eventlog_screen(a);
     close_status_screen(a);
+    close_usbdiag_screen(a);
     eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
     if (a->bridge.active) {
         const struct rhb_bridge_v1 *base = jr_bridge407_bridge(&a->bridge);
@@ -1334,7 +1486,8 @@ static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
     if (!hold) return;
     int oem = a->button_raw_cache == 1;
     int vol_up = a->volume_raw_cache >= 0 &&
-        (a->volume_raw_cache & JR_VOLKEY407_UP);
+        (a->volume_raw_cache & JR_VOLKEY407_UP) &&
+        !(a->volume_raw_cache & JR_VOLKEY407_DOWN);
     if (oem && vol_up) {
         if (!a->combo_active) {
             a->combo_active = 1;
@@ -1344,6 +1497,7 @@ static void selftest_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
                    !backup_screen_running_internal(a) &&
                    !eventlog_screen_running_internal(a) &&
                    !status_screen_running_internal(a) &&
+                   !usbdiag_screen_running_internal(a) &&
                    (uint32_t)(now_ms - a->combo_since_ms) >= hold) {
             if (jr_assembly407_selftest_open(a)) a->combo_suppress = 1;
         }
@@ -1374,7 +1528,8 @@ static void backup_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
     if (!hold) return;
     int oem = a->button_raw_cache == 1;
     int vol_down = a->volume_raw_cache >= 0 &&
-        (a->volume_raw_cache & JR_VOLKEY407_DOWN);
+        (a->volume_raw_cache & JR_VOLKEY407_DOWN) &&
+        !(a->volume_raw_cache & JR_VOLKEY407_UP);
     if (oem && vol_down) {
         if (!a->backup_combo_active) {
             a->backup_combo_active = 1;
@@ -1384,6 +1539,7 @@ static void backup_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
                    !jr_selftest407_running(&a->selftest) &&
                    !eventlog_screen_running_internal(a) &&
                    !status_screen_running_internal(a) &&
+                   !usbdiag_screen_running_internal(a) &&
                    (uint32_t)(now_ms - a->backup_combo_since_ms) >= hold) {
             if (jr_assembly407_backup_screen_open(a))
                 a->backup_combo_suppress = 1;
@@ -1414,7 +1570,10 @@ static void eventlog_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
     int oem = a->button_raw_cache == 1;
     int mute = a->volume_raw_cache >= 0 &&
         (a->volume_raw_cache & JR_VOLKEY407_MUTE);
-    if (oem && mute) {
+    int both = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN)) ==
+            (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN);
+    if (oem && mute && !both) {
         if (!a->eventlog_combo_active) {
             a->eventlog_combo_active = 1;
             a->eventlog_combo_since_ms = now_ms;
@@ -1422,6 +1581,7 @@ static void eventlog_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
                    !eventlog_screen_running_internal(a) &&
                    !backup_screen_running_internal(a) &&
                    !status_screen_running_internal(a) &&
+                   !usbdiag_screen_running_internal(a) &&
                    !(a->selftest_enabled &&
                      jr_selftest407_running(&a->selftest)) &&
                    (uint32_t)(now_ms - a->eventlog_combo_since_ms) >= hold) {
@@ -1435,12 +1595,58 @@ static void eventlog_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
     }
 }
 
+static uint32_t usbdiag_combo_hold_ms(const struct jr_assembly407 *a)
+{
+    if (!a || !a->ops) return 0;
+    uint32_t hold = a->ops->button_debounce_ms ?
+        a->ops->button_debounce_ms * 2u : 60u;
+    if (a->ops->button_long_ms && hold >= a->ops->button_long_ms)
+        hold = a->ops->button_long_ms / 2u;
+    return hold ? hold : 1u;
+}
+
+static void usbdiag_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
+{
+    if (!a || !a->usbdiagscreen_enabled || !a->ops ||
+        !a->button_enabled || !a->volkeys_enabled) return;
+    uint32_t hold = usbdiag_combo_hold_ms(a);
+    if (!hold) return;
+    int oem = a->button_raw_cache == 1;
+    int both = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN)) ==
+            (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN);
+    if (oem && both) {
+        if (!a->usbdiag_combo_active) {
+            a->usbdiag_combo_active = 1;
+            a->usbdiag_combo_since_ms = now_ms;
+        } else if (!a->usbdiag_combo_suppress &&
+                   !usbdiag_screen_running_internal(a) &&
+                   !backup_screen_running_internal(a) &&
+                   !eventlog_screen_running_internal(a) &&
+                   !status_screen_running_internal(a) &&
+                   !(a->selftest_enabled &&
+                     jr_selftest407_running(&a->selftest)) &&
+                   (uint32_t)(now_ms - a->usbdiag_combo_since_ms) >= hold) {
+            if (jr_assembly407_usbdiag_screen_open(a))
+                a->usbdiag_combo_suppress = 1;
+        }
+    } else {
+        a->usbdiag_combo_active = 0;
+        if (a->usbdiag_combo_suppress && a->button_raw_cache != 1)
+            a->usbdiag_combo_suppress = 0;
+    }
+}
+
 static void button_short_press(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
     if (a->combo_suppress || a->backup_combo_suppress ||
-        a->eventlog_combo_suppress) return;
+        a->eventlog_combo_suppress || a->usbdiag_combo_suppress) return;
+    if (usbdiag_screen_running_internal(a)) {
+        close_usbdiag_screen(a);
+        return;
+    }
     if (status_screen_running_internal(a)) {
         close_status_screen(a);
         return;
@@ -1467,7 +1673,7 @@ static void button_long_press(void *ctx)
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return;
     if (a->combo_suppress || a->backup_combo_suppress ||
-        a->eventlog_combo_suppress) return;
+        a->eventlog_combo_suppress || a->usbdiag_combo_suppress) return;
     close_selftest_screen(a);
     end_carplay_session(a);
 }
@@ -1572,6 +1778,7 @@ static int guard_oem_restore(void *ctx)
     close_backup_screen(a);
     close_eventlog_screen(a);
     close_status_screen(a);
+    close_usbdiag_screen(a);
     if (a->display.display_owned ||
         jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
         session_display_restore(a);
@@ -1621,6 +1828,38 @@ static int platform_statusscreen_touch_read(void *ctx, uint16_t *x,
     return 1;
 }
 
+static int platform_usbdiagscreen_touch_read(void *ctx, uint16_t *x,
+                                             uint16_t *y, int *pressed)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !x || !y || !pressed) return -1;
+    uint16_t raw_x = 0, raw_y = 0;
+    int down = 0;
+    int rc = platform_touch_read(a, &raw_x, &raw_y, &down);
+    if (rc <= 0) return rc;
+    uint32_t nx = selftest_norm_coord(raw_x, a->display.touch_x_min,
+                                      a->display.touch_x_max,
+                                      a->display.invert_x);
+    uint32_t ny = selftest_norm_coord(raw_y, a->display.touch_y_min,
+                                      a->display.touch_y_max,
+                                      a->display.invert_y);
+    if (a->display.swap_xy) {
+        uint32_t t = nx;
+        nx = ny;
+        ny = t;
+    }
+    unsigned width = a->usbdiagscreen.width ? a->usbdiagscreen.width : 1;
+    unsigned height = a->usbdiagscreen.height ? a->usbdiagscreen.height : 1;
+    uint32_t px = (nx * width) >> 16;
+    uint32_t py = (ny * height) >> 16;
+    if (px >= width) px = width - 1;
+    if (py >= height) py = height - 1;
+    *x = (uint16_t)px;
+    *y = (uint16_t)py;
+    *pressed = down ? 1 : 0;
+    return 1;
+}
+
 static int platform_volume_keys_read(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -1628,10 +1867,16 @@ static int platform_volume_keys_read(void *ctx)
     int mask = a->ops->volume_keys_read(a->ops->ctx);
     a->volume_raw_cache = mask;
     /* Holding OEM + mute opens the Event Log screen; hide the mute bit from
-     * the volume key handler so the combo does not toggle mute. */
-    if (mask > 0 && a->button_raw_cache == 1 &&
-        (mask & JR_VOLKEY407_MUTE))
-        return mask & ~JR_VOLKEY407_MUTE;
+     * the volume key handler so the combo does not toggle mute. Holding OEM
+     * with both volume keys opens USB diagnostics; hide both so the combo
+     * does not change the gain. */
+    if (mask > 0 && a->button_raw_cache == 1) {
+        if ((mask & (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN)) ==
+            (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN))
+            mask &= ~(JR_VOLKEY407_UP | JR_VOLKEY407_DOWN);
+        if (mask & JR_VOLKEY407_MUTE)
+            mask &= ~JR_VOLKEY407_MUTE;
+    }
     return mask;
 }
 
@@ -2819,6 +3064,33 @@ static int prepare_statusscreen(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_usbdiagscreen(struct jr_assembly407 *a,
+                                 const struct jr_assembly407_ops *ops)
+{
+    if (!screen_configured(ops)) return 1;
+    if (!ops->screen_clear || !ops->screen_fill || !ops->screen_line ||
+        !ops->screen_circle || !ops->screen_text || !ops->screen_present ||
+        !ops->touch_read || ops->width < 200 || ops->height < 200) return 0;
+    struct jr_usbdiag407_ops *o = &a->usbdiagscreen_ops;
+    o->ctx = a;
+    o->width = (unsigned)ops->width;
+    o->height = (unsigned)ops->height;
+    o->clear = platform_screen_clear;
+    o->fill_rect = platform_screen_fill;
+    o->draw_line = platform_screen_line;
+    o->draw_circle = platform_screen_circle;
+    o->draw_text = platform_screen_text;
+    o->present = platform_screen_present;
+    o->touch_read = platform_usbdiagscreen_touch_read;
+    o->time_ms = screen_clock_configured(ops) ?
+        platform_selftest_time_ms : NULL;
+    o->collect = usbdiag_collect;
+    o->timeout_ms = ops->usbdiag_screen_timeout_ms;
+    if (jr_usbdiag407_init(&a->usbdiagscreen, o) != 0) return 0;
+    a->usbdiagscreen_enabled = 1;
+    return 1;
+}
+
 static int prepare_calibration(struct jr_assembly407 *a,
                                const struct jr_assembly407_ops *ops)
 {
@@ -3207,6 +3479,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_statusscreen(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_STATUS_SCREEN,
                     "assembly-status-screen");
+    if (!prepare_usbdiagscreen(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_USBDIAG_SCREEN,
+                    "assembly-usbdiag-screen");
     a->active = 1;
     boot_restore_settings(a);
     copy_boot_interface(&a->boot_interface, &ops->boot);
@@ -3235,6 +3510,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
     close_backup_screen(a);
     close_eventlog_screen(a);
     close_status_screen(a);
+    close_usbdiag_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
     if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
@@ -3282,6 +3558,7 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
     selftest_combo_update(a, now_ms);
     backup_combo_update(a, now_ms);
     eventlog_combo_update(a, now_ms);
+    usbdiag_combo_update(a, now_ms);
     return rc;
 }
 
@@ -3616,6 +3893,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
         selftest_combo_update(a, now_ms);
         backup_combo_update(a, now_ms);
         eventlog_combo_update(a, now_ms);
+        usbdiag_combo_update(a, now_ms);
         return sample < 0 ? -1 : 1;
     }
     if (!a->volkeys_enabled) return 0;
@@ -3623,6 +3901,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
     selftest_combo_update(a, now_ms);
     backup_combo_update(a, now_ms);
     eventlog_combo_update(a, now_ms);
+    usbdiag_combo_update(a, now_ms);
     return rc;
 }
 
@@ -3630,6 +3909,7 @@ int jr_assembly407_selftest_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->selftest_enabled) return 0;
     if (status_screen_running_internal(a)) return 0;
+    if (usbdiag_screen_running_internal(a)) return 0;
     if (!jr_selftest407_open(&a->selftest)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -3742,6 +4022,7 @@ int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)
         return 0;
     if (eventlog_screen_running_internal(a)) return 0;
     if (status_screen_running_internal(a)) return 0;
+    if (usbdiag_screen_running_internal(a)) return 0;
     if (!jr_backupscreen407_open(&a->backupscreen)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -3779,6 +4060,7 @@ int jr_assembly407_eventlog_screen_open(struct jr_assembly407 *a)
         return 0;
     if (backup_screen_running_internal(a)) return 0;
     if (status_screen_running_internal(a)) return 0;
+    if (usbdiag_screen_running_internal(a)) return 0;
     if (!jr_eventlogscreen407_open(&a->eventlogscreen)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -3816,6 +4098,7 @@ int jr_assembly407_status_screen_open(struct jr_assembly407 *a)
         return 0;
     if (backup_screen_running_internal(a)) return 0;
     if (eventlog_screen_running_internal(a)) return 0;
+    if (usbdiag_screen_running_internal(a)) return 0;
     if (!jr_statusscreen407_open(&a->statusscreen)) return 0;
     (void)jr_display407_idle_wake(&a->display);
     sync_idle_inhibit(a);
@@ -3844,6 +4127,44 @@ int jr_assembly407_status_screen_running(const struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->statusscreen_enabled) return 0;
     return jr_statusscreen407_running(&a->statusscreen);
+}
+
+int jr_assembly407_usbdiag_screen_open(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->usbdiagscreen_enabled) return 0;
+    if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
+        return 0;
+    if (backup_screen_running_internal(a)) return 0;
+    if (eventlog_screen_running_internal(a)) return 0;
+    if (status_screen_running_internal(a)) return 0;
+    if (!jr_usbdiag407_open(&a->usbdiagscreen)) return 0;
+    (void)jr_display407_idle_wake(&a->display);
+    sync_idle_inhibit(a);
+    return 1;
+}
+
+int jr_assembly407_usbdiag_screen_close(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->usbdiagscreen_enabled) return 0;
+    int was_open = jr_usbdiag407_running(&a->usbdiagscreen);
+    (void)jr_usbdiag407_close(&a->usbdiagscreen);
+    sync_idle_inhibit(a);
+    return was_open;
+}
+
+int jr_assembly407_usbdiag_screen_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->usbdiagscreen_enabled) return -1;
+    int rc = jr_usbdiag407_update(&a->usbdiagscreen);
+    if (!jr_usbdiag407_running(&a->usbdiagscreen))
+        sync_idle_inhibit(a);
+    return rc;
+}
+
+int jr_assembly407_usbdiag_screen_running(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->usbdiagscreen_enabled) return 0;
+    return jr_usbdiag407_running(&a->usbdiagscreen);
 }
 
 int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,
