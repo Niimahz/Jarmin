@@ -39,6 +39,8 @@ GROUPS = {
     'rng': ('j407_rng_bind', 'j407_rng_entropy', 'j407_calibrate_ticks'),
     'task': ('jarmin_task_start', 'jarmin_task_start_checked',
              'jarmin_task_join', 'run'),
+    'ops': ('j407_bind_mutex', 'ops', 'j407_abi_init', 'j407_abi_try',
+            'j407_abi_unlock', 'j407_abi_wait', 'j407_native_zero'),
 }
 
 REFS = {
@@ -121,7 +123,8 @@ def print_refs(elf, name):
 
 
 def main(argv):
-    if len(argv) != 3 or (argv[2] not in GROUPS and argv[2] != 'refs'):
+    if len(argv) != 3 or (argv[2] not in GROUPS and
+                          argv[2] not in ('refs', 'win')):
         print('usage: inspect_provider.py <object> <group: %s,refs>' %
               ','.join(GROUPS), file=sys.stderr)
         return 2
@@ -145,6 +148,30 @@ def main(argv):
                 continue
             selected[sym.name] = sym
         print('PROVIDER_UNDEFINED', ','.join(sorted(undefined)))
+        if group == 'win':
+            for sym in sorted(selected.values(),
+                              key=lambda s: s['st_value']):
+                if not isinstance(sym['st_shndx'], int):
+                    continue
+                v = sym['st_value'] & ~1
+                if (0x1f2050 <= v < 0x1f2400 or
+                        0x1f1a00 <= v < 0x1f1c40):
+                    print('WIN %s value=0x%x size=%d sec=%s' % (
+                        sym.name, sym['st_value'], sym['st_size'],
+                        sym['st_shndx']))
+            text = elf.get_section_by_name('.text')
+            if text is not None:
+                data = text.data()
+                for start, length in ((0x1f11e0, 0x90),
+                                      (0x1f12e0, 0x190),
+                                      (0x1f1d40, 0x50),
+                                      (0x1f2080, 0x1a0)):
+                    print('HEX 0x%x' % start)
+                    for off in range(start, start + length, 16):
+                        chunk = data[off:off + 16]
+                        print('  %06x %s' % (
+                            off, ' '.join('%02x' % b for b in chunk)))
+            return 0
         for name in sorted(selected):
             if group != 'symbols' and not (
                     name.startswith(PREFIXES) or

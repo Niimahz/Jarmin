@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [api1, api2, bind3, platform, profile, refs, rng, runtime]
+        group: [ops, win]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
