@@ -41,6 +41,9 @@ GROUPS = {
              'jarmin_task_join', 'run'),
     'ops': ('j407_bind_mutex', 'ops', 'j407_abi_init', 'j407_abi_try',
             'j407_abi_unlock', 'j407_abi_wait', 'j407_native_zero'),
+    'newlib': ('_exit', '__cxa_pure_virtual', '_kill', '_getpid', 'getuid',
+               'geteuid', 'getgid', 'getegid', '_link', '_unlink', 'truncate',
+               '_fini', '__getreent'),
 }
 
 REFS = {
@@ -124,7 +127,7 @@ def print_refs(elf, name):
 
 def main(argv):
     if len(argv) != 3 or (argv[2] not in GROUPS and
-                          argv[2] not in ('refs', 'win')):
+                          argv[2] not in ('refs', 'win', 'j407syms')):
         print('usage: inspect_provider.py <object> <group: %s,refs>' %
               ','.join(GROUPS), file=sys.stderr)
         return 2
@@ -148,6 +151,14 @@ def main(argv):
                 continue
             selected[sym.name] = sym
         print('PROVIDER_UNDEFINED', ','.join(sorted(undefined)))
+        if group == 'j407syms':
+            for name in sorted(selected):
+                if name.startswith(('j407_', 'jarmin_task')):
+                    sym = selected[name]
+                    print('SYM %s section=%s value=0x%x size=%d info=%s' % (
+                        name, sym['st_shndx'], sym['st_value'],
+                        sym['st_size'], sym['st_info']['type']))
+            return 0
         if group == 'win':
             for sym in sorted(selected.values(),
                               key=lambda s: s['st_value']):
