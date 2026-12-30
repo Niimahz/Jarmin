@@ -19,6 +19,7 @@
 #include "volkey407.h"
 #include "selftest407.h"
 #include "eventlog407.h"
+#include "idle407.h"
 
 struct jr_chain_health;
 
@@ -45,7 +46,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_USBGUARD = -23,
     JR_ASSEMBLY407_ERR_VOLKEY = -24,
     JR_ASSEMBLY407_ERR_SELFTEST = -25,
-    JR_ASSEMBLY407_ERR_EVENTLOG = -26
+    JR_ASSEMBLY407_ERR_EVENTLOG = -26,
+    JR_ASSEMBLY407_ERR_IDLE = -27
 };
 
 struct jr_assembly407_ops {
@@ -198,6 +200,12 @@ struct jr_assembly407_ops {
     uint32_t (*eventlog_time_ms)(void *);
     unsigned eventlog_max_records;
     uint32_t eventlog_dedup_ms;
+    /* Optional idle watchdog. Without a platform clock callback (or with
+     * zero timeout/limit) it stays disabled and behavior is unchanged. */
+    uint32_t (*idle_time_ms)(void *);
+    uint32_t idle_timeout_ms, idle_retry_ms;
+    unsigned idle_recovery_limit;
+    int (*idle_return_stock)(void *);
 };
 
 struct jr_assembly407 {
@@ -206,6 +214,7 @@ struct jr_assembly407 {
     int backup_enabled, thermal_enabled, usbguard_enabled, volkeys_enabled;
     int selftest_enabled;
     int eventlog_enabled;
+    int idle_enabled;
     int eventlog_health_valid;
     int eventlog_route, eventlog_auth_state, eventlog_authenticated;
     int eventlog_pnd_errors, eventlog_pnd_last_code;
@@ -232,6 +241,7 @@ struct jr_assembly407 {
     struct jr_volkey407 volkeys;
     struct jr_selftest407 selftest;
     struct jr_eventlog407 eventlog;
+    struct jr_idle407 idle;
     struct jr_boot407_device boot_device;
     struct jr_bridge407_ops bridge_ops;
     struct jr_display407_ops display_ops;
@@ -246,6 +256,7 @@ struct jr_assembly407 {
     struct jr_volkey407_ops volkeys_ops;
     struct jr_selftest407_ops selftest_ops;
     struct jr_eventlog407_ops eventlog_ops;
+    struct jr_idle407_ops idle_ops;
     struct jr_boot407_interface boot_interface;
 };
 
@@ -325,4 +336,7 @@ int jr_assembly407_eventlog_snapshot(const struct jr_assembly407 *,
                                      unsigned capacity);
 unsigned jr_assembly407_eventlog_count(const struct jr_assembly407 *);
 int jr_assembly407_eventlog_sync(struct jr_assembly407 *);
+int jr_assembly407_idle_update(struct jr_assembly407 *);
+int jr_assembly407_idle_stop(struct jr_assembly407 *);
+int jr_assembly407_idle_state(const struct jr_assembly407 *);
 #endif

@@ -39,6 +39,43 @@ static int eventlog_note(struct jr_assembly407 *a, unsigned type, int code)
     return jr_eventlog407_record(&a->eventlog, type, code);
 }
 
+static void idle_start(struct jr_assembly407 *a)
+{
+    if (a && a->active && a->idle_enabled)
+        (void)jr_idle407_start(&a->idle);
+}
+
+static void idle_activity(struct jr_assembly407 *a)
+{
+    if (a && a->active && a->idle_enabled)
+        (void)jr_idle407_activity(&a->idle);
+}
+
+static void idle_stop(struct jr_assembly407 *a)
+{
+    if (a && a->active && a->idle_enabled)
+        (void)jr_idle407_stop(&a->idle);
+}
+
+static uint32_t platform_idle_time_ms(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->ops) return 0;
+    if (a->ops->idle_time_ms)
+        return a->ops->idle_time_ms(a->ops->ctx);
+    if (a->ops->display_time_ms)
+        return a->ops->display_time_ms(a->ops->ctx);
+    if (a->ops->usb_time_ms)
+        return a->ops->usb_time_ms(a->ops->ctx);
+    if (a->ops->thermal_time_ms)
+        return a->ops->thermal_time_ms(a->ops->ctx);
+    if (a->ops->audio_time_ms)
+        return a->ops->audio_time_ms(a->ops->ctx);
+    if (a->ops->oem_time_ms)
+        return a->ops->oem_time_ms(a->ops->ctx);
+    return 0;
+}
+
 static int eventlog_clock_configured(const struct jr_assembly407_ops *ops)
 {
     return ops && (ops->eventlog_time_ms || ops->display_time_ms ||
@@ -587,6 +624,7 @@ static int session_display_allowed(void *ctx)
         }
     }
     (void)jr_media407_unmute_output(&a->media);
+    idle_start(a);
     return 1;
 }
 
@@ -629,6 +667,7 @@ static void close_selftest_screen(struct jr_assembly407 *a)
 static void end_carplay_session(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->ops) return;
+    idle_stop(a);
     close_selftest_screen(a);
     eventlog_note(a, JR_EVENTLOG407_EVENT_OEM_RETURN, 0);
     if (a->bridge.active) {
@@ -644,6 +683,21 @@ static void end_carplay_session(struct jr_assembly407 *a)
     } else {
         session_display_restore(a);
     }
+}
+
+static int idle_recover(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops) return 0;
+    jr_media407_mute_output(&a->media);
+    end_carplay_session(a);
+    int ok = jr_oem407_stage(&a->oem) == JR_OEM407_OEM &&
+        !a->display.display_owned &&
+        !jr_bridge407_display_owned(&a->bridge) &&
+        !jr_bridge407_usb_open(&a->bridge);
+    if (a->ops->idle_return_stock &&
+        !a->ops->idle_return_stock(a->ops->ctx)) ok = 0;
+    return ok ? 1 : 0;
 }
 
 static uint32_t selftest_combo_hold_ms(const struct jr_assembly407 *a)
@@ -801,6 +855,7 @@ static int guard_oem_restore(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->ops) return 0;
+    idle_stop(a);
     if (a->display.display_owned ||
         jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
         session_display_restore(a);
@@ -865,6 +920,7 @@ static int bridge_open_phone(void *ctx, unsigned address, int config,
         }
     }
     eventlog_note(a, JR_EVENTLOG407_EVENT_IPHONE_CONNECT, (int)address);
+    idle_start(a);
     return 1;
 }
 
@@ -872,6 +928,7 @@ static void bridge_close_phone(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops) return;
+    idle_stop(a);
     eventlog_note(a, JR_EVENTLOG407_EVENT_IPHONE_DISCONNECT,
                   (int)a->usb_phone_address);
     session_stop_audio(a);
@@ -900,6 +957,7 @@ static void bridge_audio_frame(void *ctx, const uint8_t *data, size_t length,
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops || !a->ops->audio_frame) return;
+    idle_activity(a);
     a->ops->audio_frame(a->ops->ctx, data, length, timestamp);
 }
 
@@ -914,6 +972,7 @@ static void bridge_state(void *ctx, unsigned state, const char *reason)
 {
     struct jr_assembly407 *a = ctx;
     if (!a || !a->ops) return;
+    idle_activity(a);
     eventlog_note(a, JR_EVENTLOG407_EVENT_ROUTE_CHANGE, (int)state);
     if (a->ops->state) a->ops->state(a->ops->ctx, state, reason);
 }
@@ -923,7 +982,9 @@ static int bridge_ncm_prepare(void *ctx, const struct rhb_phone *phone,
 {
     struct jr_assembly407 *a = ctx;
     if (!a) return 0;
-    return jr_net407_ncm_prepare(&a->net, phone, name, out);
+    int ok = jr_net407_ncm_prepare(&a->net, phone, name, out);
+    if (ok) idle_activity(a);
+    return ok;
 }
 
 static int bridge_network_mac(void *ctx, const char *name, uint8_t mac[6])
@@ -968,7 +1029,9 @@ static int bridge_video_frame(void *ctx, const uint8_t *data, size_t length)
 {
     struct jr_assembly407 *a = ctx;
     if (!a) return 0;
-    return jr_display407_video_frame(&a->display, data, length);
+    int ok = jr_display407_video_frame(&a->display, data, length);
+    if (ok) idle_activity(a);
+    return ok;
 }
 
 static void bridge_video_reset(void *ctx)
@@ -987,14 +1050,18 @@ static int bridge_poll(void *ctx, struct rhb_event *events, unsigned count)
 {
     struct jr_assembly407 *a = ctx;
     if (!a) return -1;
-    return jr_display407_poll(&a->display, events, count);
+    int n = jr_display407_poll(&a->display, events, count);
+    if (n > 0) idle_activity(a);
+    return n;
 }
 
 static int bridge_open_pcm16(void *ctx, int rate, int channels)
 {
     struct jr_assembly407 *a = ctx;
     if (!a) return 0;
-    return jr_media407_open_pcm16(&a->media, rate, channels);
+    int ok = jr_media407_open_pcm16(&a->media, rate, channels);
+    if (ok) idle_activity(a);
+    return ok;
 }
 
 static int bridge_write_pcm16(void *ctx, const int16_t *samples, size_t frames,
@@ -1002,7 +1069,9 @@ static int bridge_write_pcm16(void *ctx, const int16_t *samples, size_t frames,
 {
     struct jr_assembly407 *a = ctx;
     if (!a) return 0;
-    return jr_media407_write_pcm16(&a->media, samples, frames, timestamp);
+    int ok = jr_media407_write_pcm16(&a->media, samples, frames, timestamp);
+    if (ok) idle_activity(a);
+    return ok;
 }
 
 static void bridge_stop_pcm(void *ctx)
@@ -1551,6 +1620,28 @@ static int prepare_eventlog(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_idle(struct jr_assembly407 *a,
+                        const struct jr_assembly407_ops *ops)
+{
+    int configured = ops->idle_time_ms || ops->idle_timeout_ms ||
+        ops->idle_retry_ms || ops->idle_recovery_limit ||
+        ops->idle_return_stock;
+    if (!configured) return 1;
+    int have_clock = ops->idle_time_ms || ops->display_time_ms ||
+        ops->usb_time_ms || ops->thermal_time_ms ||
+        ops->audio_time_ms || ops->oem_time_ms;
+    struct jr_idle407_ops *o = &a->idle_ops;
+    o->ctx = a;
+    o->time_ms = have_clock ? platform_idle_time_ms : NULL;
+    o->recover = idle_recover;
+    o->timeout_ms = ops->idle_timeout_ms;
+    o->retry_ms = ops->idle_retry_ms;
+    o->recovery_limit = ops->idle_recovery_limit;
+    if (jr_idle407_init(&a->idle, o) != 0) return 0;
+    a->idle_enabled = a->idle.enabled ? 1 : 0;
+    return 1;
+}
+
 static int screen_configured(const struct jr_assembly407_ops *ops);
 
 static int prepare_selftest(struct jr_assembly407 *a,
@@ -1824,6 +1915,8 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_eventlog(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_EVENTLOG,
                     "assembly-eventlog");
+    if (!prepare_idle(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_IDLE, "assembly-idle");
     if (!prepare_selftest(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_SELFTEST,
                     "assembly-selftest");
@@ -1849,6 +1942,7 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
         jr_oem407_stage(&a->oem) != JR_OEM407_OEM ||
         jr_bridge407_usb_open(&a->bridge) ||
         jr_bridge407_display_owned(&a->bridge);
+    idle_stop(a);
     close_selftest_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
@@ -1889,6 +1983,7 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     if (!a->button_enabled) return 0;
     int rc = jr_button407_update(&a->button, now_ms);
     selftest_combo_update(a, now_ms);
@@ -2056,6 +2151,7 @@ int jr_assembly407_thermal_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return JR_THERMAL407_ERR_INPUT;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     if (!a->thermal_enabled) return 0;
     return jr_thermal407_update(&a->thermal);
 }
@@ -2077,6 +2173,7 @@ int jr_assembly407_usb_guard_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     if (!a->usbguard_enabled) return 0;
     return jr_usbguard407_update(&a->usbguard);
 }
@@ -2098,6 +2195,7 @@ int jr_assembly407_oem_audio_retry_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     return jr_oem407_audio_retry_update(&a->oem);
 }
 
@@ -2105,6 +2203,7 @@ int jr_assembly407_display_idle_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     if (!a->display.idle_enabled) return 0;
     return jr_display407_idle_update(&a->display);
 }
@@ -2119,6 +2218,7 @@ int jr_assembly407_video_stall_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     return jr_display407_video_stall_update(&a->display);
 }
 
@@ -2126,6 +2226,7 @@ int jr_assembly407_audio_stall_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     return jr_media407_audio_stall_update(&a->media);
 }
 
@@ -2141,6 +2242,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
 {
     if (!a || !a->active) return -1;
     (void)jr_assembly407_eventlog_sync(a);
+    (void)jr_assembly407_idle_update(a);
     if (!a->volkeys_enabled) return 0;
     int rc = jr_volkey407_update(&a->volkeys, now_ms);
     selftest_combo_update(a, now_ms);
@@ -2251,4 +2353,23 @@ int jr_assembly407_eventlog_sync(struct jr_assembly407 *a)
     if (pnd_errors) a->eventlog_pnd_last_code = last_pnd_code;
     a->eventlog_health_valid = 1;
     return 1;
+}
+
+int jr_assembly407_idle_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->idle_enabled) return 0;
+    return jr_idle407_update(&a->idle);
+}
+
+int jr_assembly407_idle_stop(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->idle_enabled) return 0;
+    return jr_idle407_stop(&a->idle);
+}
+
+int jr_assembly407_idle_state(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->idle_enabled) return JR_IDLE407_DISABLED;
+    return jr_idle407_state(&a->idle);
 }

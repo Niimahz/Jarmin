@@ -76,6 +76,9 @@ struct fake {
     size_t eventlog_length;
     int eventlog_read_fail, eventlog_write_fail;
     int eventlog_read_calls, eventlog_write_calls;
+    uint32_t idle_now;
+    int idle_time_calls;
+    int idle_return_stock_calls, idle_return_stock_result;
     uint8_t backup_data[128];
     size_t backup_length;
     int backup_present;
@@ -708,6 +711,20 @@ static uint32_t display_time_ms(void *ctx)
 {
     assert(ctx == &f);
     return f.display_now;
+}
+
+static uint32_t idle_time_ms(void *ctx)
+{
+    assert(ctx == &f);
+    f.idle_time_calls++;
+    return f.idle_now;
+}
+
+static int idle_return_stock(void *ctx)
+{
+    assert(ctx == &f);
+    f.idle_return_stock_calls++;
+    return f.idle_return_stock_result ? 1 : 0;
 }
 
 static struct jr_chain_health selftest_health_data;
@@ -4077,6 +4094,203 @@ static void test_eventlog_integration(void)
     assert(st.stage_name && !strcmp(st.stage_name, "assembly-eventlog"));
 }
 
+static void test_idle_watchdog(void)
+{
+    /* No platform clock callback: watchdog disabled, old behavior intact. */
+    reset_env();
+    ops.idle_timeout_ms = 1000;
+    ops.idle_retry_ms = 200;
+    ops.idle_recovery_limit = 2;
+    ops.idle_return_stock = idle_return_stock;
+    f.idle_return_stock_result = 1;
+    f.idle_now = 0;
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.idle_enabled &&
+           jr_assembly407_idle_state(&a) == JR_IDLE407_DISABLED);
+    const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    struct rhb_phone phone;
+    memset(&phone, 0, sizeof phone);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    f.idle_now = 50000;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    assert(f.idle_return_stock_calls == 0);
+    assert(a.display.display_owned);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    ops.idle_time_ms = idle_time_ms;
+    ops.idle_timeout_ms = 0;
+    ops.idle_recovery_limit = 2;
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
+           JR_ASSEMBLY407_ERR_IDLE);
+    assert(st.stage_name && !strcmp(st.stage_name, "assembly-idle"));
+
+    /* Idle timeout fades/mutes audio, restores OEM/stock and stops. */
+    reset_env();
+    ops.idle_time_ms = idle_time_ms;
+    ops.idle_timeout_ms = 1000;
+    ops.idle_retry_ms = 200;
+    ops.idle_recovery_limit = 2;
+    ops.idle_return_stock = idle_return_stock;
+    ops.audio_route_oem = audio_route_oem;
+    f.audio_route_result = 1;
+    f.idle_return_stock_result = 1;
+    f.idle_now = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.idle_enabled &&
+           jr_assembly407_idle_state(&a) == JR_IDLE407_STOPPED);
+    base = jr_assembly407_bridge(&a);
+    const struct rhb_bridge_v2 *v2 =
+        (const struct rhb_bridge_v2 *)base;
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(jr_assembly407_idle_state(&a) == JR_IDLE407_WATCHING);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    assert(v2->media.open_pcm16(v2->media.ctx, 48000, 2) == 1);
+    f.idle_now = 500;
+    const int16_t pcm[2] = {(int16_t)0x1234, (int16_t)0xabcd};
+    assert(v2->media.write_pcm16(v2->media.ctx, pcm, 1, 1000) == 1);
+    assert(a.idle.last_activity_ms == 500);
+    f.idle_now = 1499;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    assert(f.idle_return_stock_calls == 0);
+    f.idle_now = 1500;
+    struct rhb_event ev;
+    memset(&ev, 0, sizeof ev);
+    f.touch_available = 1;
+    f.touch_x = 250;
+    f.touch_y = 500;
+    f.touch_pressed = 1;
+    assert(base->poll(base->ctx, &ev, 1) == 1);
+    assert(a.idle.last_activity_ms == 1500);
+    f.idle_now = 2499;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    f.bt.enabled = 0;
+    f.bt.connected = 0;
+    f.bt.profile = 0;
+    f.rear = 0;
+    int route_calls = f.audio_route_calls;
+    int pcm_closes = f.pcm_close_calls;
+    int display_restores = f.display_restore_calls;
+    f.idle_now = 2500;
+    assert(jr_assembly407_idle_update(&a) == 1);
+    assert(a.idle.state == JR_IDLE407_STOPPED && a.idle.timeouts == 1 &&
+           a.idle.recoveries == 1 && a.idle.failures == 0);
+    assert(jr_assembly407_idle_state(&a) == JR_IDLE407_STOPPED);
+    assert(f.idle_return_stock_calls == 1);
+    assert(f.audio_route_calls == route_calls + 1 &&
+           f.audio_route_seen_muted == 1 &&
+           f.audio_route_seen_pcm_closed > pcm_closes);
+    assert(f.pcm_close_calls == pcm_closes + 1 &&
+           f.mic_close_calls >= 1 && f.muted_at_close == 1);
+    assert(!a.media.pcm_open && !a.media.mic_open);
+    assert(!a.display.display_owned &&
+           !jr_bridge407_display_owned(&a.bridge) &&
+           !jr_bridge407_usb_open(&a.bridge));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.display_restore_calls == display_restores + 1);
+    assert(f.rear == 1 && bt_is(1, 1, 3));
+    f.idle_now = 9000;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    assert(f.idle_return_stock_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Route recovery errors retry at a bounded interval and stop at limit. */
+    reset_env();
+    ops.idle_time_ms = idle_time_ms;
+    ops.idle_timeout_ms = 1000;
+    ops.idle_retry_ms = 200;
+    ops.idle_recovery_limit = 2;
+    ops.idle_return_stock = idle_return_stock;
+    ops.audio_route_oem = audio_route_oem;
+    f.audio_route_result = 0;
+    f.idle_return_stock_result = 1;
+    f.idle_now = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    f.idle_now = 1000;
+    assert(jr_assembly407_idle_update(&a) == -1);
+    assert(a.idle.state == JR_IDLE407_RETRY_WAIT && a.idle.attempts == 1 &&
+           a.idle.failures == 1 && a.idle.timeouts == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_FALLBACK);
+    assert(f.audio_route_calls == 1 && f.idle_return_stock_calls == 1);
+    assert(f.rear == 1 && bt_is(1, 1, 3) &&
+           !a.display.display_owned && f.display_restore_calls >= 1);
+    f.idle_now = 1199;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    assert(f.audio_route_calls == 1);
+    f.idle_now = 1200;
+    assert(jr_assembly407_idle_update(&a) == -1);
+    assert(a.idle.state == JR_IDLE407_FAILED && a.idle.attempts == 2 &&
+           a.idle.failures == 2 && a.idle.exhausted == 1);
+    assert(f.audio_route_calls == 2 && f.idle_return_stock_calls == 2);
+    f.idle_now = 5000;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    assert(f.audio_route_calls == 2 && f.idle_return_stock_calls == 2);
+
+    /* A valid iPhone event clears the counter and allows a fresh attempt. */
+    f.audio_route_result = 1;
+    base->state(base->ctx, 7, "carplay");
+    assert(a.idle.state == JR_IDLE407_WATCHING && a.idle.attempts == 0);
+    f.idle_now = 6000;
+    assert(jr_assembly407_idle_update(&a) == 1);
+    assert(a.idle.state == JR_IDLE407_STOPPED && a.idle.recoveries == 1);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(f.audio_route_calls == 3 && f.idle_return_stock_calls == 3);
+    assert(jr_assembly407_idle_update(&a) == 0);
+
+    /* Manual/error clear resets retry state and disconnect stops watching. */
+    reset_env();
+    ops.idle_time_ms = idle_time_ms;
+    ops.idle_timeout_ms = 1000;
+    ops.idle_retry_ms = 200;
+    ops.idle_recovery_limit = 2;
+    ops.idle_return_stock = idle_return_stock;
+    ops.audio_route_oem = audio_route_oem;
+    f.audio_route_result = 0;
+    f.idle_return_stock_result = 1;
+    f.idle_now = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    assert(base->usb_open(base->ctx, 7, 1, &phone) != NULL);
+    f.idle_now = 1000;
+    assert(jr_assembly407_idle_update(&a) == -1);
+    assert(a.idle.state == JR_IDLE407_RETRY_WAIT);
+    assert(jr_assembly407_idle_stop(&a) == 1);
+    assert(a.idle.state == JR_IDLE407_STOPPED && a.idle.attempts == 0);
+    f.idle_now = 2000;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    assert(f.audio_route_calls == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    ops.idle_time_ms = idle_time_ms;
+    ops.idle_timeout_ms = 1000;
+    ops.idle_retry_ms = 200;
+    ops.idle_recovery_limit = 2;
+    f.idle_now = 0;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base->display_allowed(base->ctx) == 1);
+    void *handle = base->usb_open(base->ctx, 7, 1, &phone);
+    assert(handle != NULL);
+    assert(jr_assembly407_idle_state(&a) == JR_IDLE407_WATCHING);
+    base->usb_close(base->ctx, handle);
+    assert(jr_assembly407_idle_state(&a) == JR_IDLE407_STOPPED &&
+           a.idle.attempts == 0);
+    f.idle_now = 2000;
+    assert(jr_assembly407_idle_update(&a) == 0);
+    assert(jr_assembly407_idle_update(NULL) == -1);
+    assert(jr_assembly407_idle_state(NULL) == JR_IDLE407_DISABLED);
+    assert(jr_assembly407_shutdown(&a) == 0);
+}
+
 int main(void)
 {
     test_prep_errors();
@@ -4108,6 +4322,7 @@ int main(void)
     test_identity_files();
     test_selftest_screen();
     test_eventlog_integration();
+    test_idle_watchdog();
     puts("PASS assembly407: production modules wired through cold-start, "
          "session lifecycle, OEM restore and clean shutdown");
     return 0;
