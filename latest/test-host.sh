@@ -51,6 +51,8 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb test/r8_board.c usb/r8_board.c usb/r8_ro
 "$build/r8_board"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/boot407.c usb/boot407.c -o "$build/boot407"
 "$build/boot407"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/provider407.c usb/provider407.c usb/boot407.c -o "$build/provider407"
+"$build/provider407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/net407.c usb/net407.c -o "$build/net407"
 "$build/net407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/identity407.c usb/identity407.c -o "$build/identity407"
