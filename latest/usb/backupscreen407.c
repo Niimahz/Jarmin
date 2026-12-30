@@ -93,6 +93,8 @@ static const char *feedback_text(int feedback)
     case JR_BACKUPSCREEN407_BACKUP_FAILED: return "BACKUP FAILED";
     case JR_BACKUPSCREEN407_RESTORE_OK: return "RESTORE OK";
     case JR_BACKUPSCREEN407_RESTORE_FAILED: return "RESTORE FAILED";
+    case JR_BACKUPSCREEN407_RESET_OK: return "RESET OK";
+    case JR_BACKUPSCREEN407_RESET_FAILED: return "RESET FAILED";
     default: return "READY";
     }
 }
@@ -100,10 +102,12 @@ static const char *feedback_text(int feedback)
 static uint32_t feedback_color(int feedback)
 {
     if (feedback == JR_BACKUPSCREEN407_BACKUP_OK ||
-        feedback == JR_BACKUPSCREEN407_RESTORE_OK)
+        feedback == JR_BACKUPSCREEN407_RESTORE_OK ||
+        feedback == JR_BACKUPSCREEN407_RESET_OK)
         return JR_BACKUPSCREEN407_GREEN;
     if (feedback == JR_BACKUPSCREEN407_BACKUP_FAILED ||
-        feedback == JR_BACKUPSCREEN407_RESTORE_FAILED)
+        feedback == JR_BACKUPSCREEN407_RESTORE_FAILED ||
+        feedback == JR_BACKUPSCREEN407_RESET_FAILED)
         return JR_BACKUPSCREEN407_RED;
     return JR_BACKUPSCREEN407_GRAY;
 }
@@ -223,6 +227,9 @@ static void render(struct jr_backupscreen407 *s)
     } else if (s->pending_action == JR_BACKUPSCREEN407_ACTION_RESTORE) {
         message = "TAP AGAIN TO CONFIRM RESTORE";
         message_color = JR_BACKUPSCREEN407_YELLOW;
+    } else if (s->pending_action == JR_BACKUPSCREEN407_ACTION_RESET) {
+        message = "TAP AGAIN TO CONFIRM RESET";
+        message_color = JR_BACKUPSCREEN407_YELLOW;
     }
     draw_centered(s, message, message_y + 2, message_color, 1);
 
@@ -231,33 +238,50 @@ static void render(struct jr_backupscreen407 *s)
     int button_w = (total_w - gap) / 2;
     if (button_w < 20) button_w = 20;
     int button_x2 = margin + button_w + gap;
+    int reset_h = buttons_h * 35 / 100;
+    if (reset_h < 20) reset_h = 20;
+    int top_h = buttons_h - reset_h - 4;
+    if (top_h < 20) {
+        top_h = 20;
+        reset_h = buttons_h - top_h - 4;
+        if (reset_h < 14) reset_h = 14;
+    }
     s->backup_x = margin;
     s->backup_y = buttons_y;
     s->backup_w = button_w;
-    s->backup_h = buttons_h;
+    s->backup_h = top_h;
     s->restore_x = button_x2;
     s->restore_y = buttons_y;
     s->restore_w = button_w;
-    s->restore_h = buttons_h;
+    s->restore_h = top_h;
+    s->reset_x = margin;
+    s->reset_y = buttons_y + top_h + 4;
+    s->reset_w = total_w;
+    s->reset_h = reset_h;
     uint32_t backup_color = s->pending_action ==
         JR_BACKUPSCREEN407_ACTION_BACKUP ?
         JR_BACKUPSCREEN407_BUTTON_ACTIVE : JR_BACKUPSCREEN407_BUTTON;
     uint32_t restore_color = s->pending_action ==
         JR_BACKUPSCREEN407_ACTION_RESTORE ?
         JR_BACKUPSCREEN407_BUTTON_ACTIVE : JR_BACKUPSCREEN407_BUTTON;
+    uint32_t reset_color = s->pending_action ==
+        JR_BACKUPSCREEN407_ACTION_RESET ?
+        JR_BACKUPSCREEN407_BUTTON_ACTIVE : JR_BACKUPSCREEN407_BUTTON;
     o->fill_rect(o->ctx, s->backup_x, s->backup_y, s->backup_w, s->backup_h,
                  backup_color);
     o->fill_rect(o->ctx, s->restore_x, s->restore_y, s->restore_w,
                  s->restore_h, restore_color);
-    int label_scale = buttons_h >= 28 && width >= 420 ? 2 : 1;
+    o->fill_rect(o->ctx, s->reset_x, s->reset_y, s->reset_w,
+                 s->reset_h, reset_color);
+    int label_scale = top_h >= 28 && width >= 420 ? 2 : 1;
     const char *backup_label = "BACKUP NOW";
     int backup_label_w = text_length(backup_label) * 6 * label_scale;
     if (backup_label_w > button_w - 4) {
         label_scale = 1;
         backup_label_w = text_length(backup_label) * 6;
     }
-    int label_y = buttons_y + (buttons_h - 8 * label_scale) / 2;
-    if (label_y < buttons_y + 1) label_y = buttons_y + 1;
+    int label_y = s->backup_y + (s->backup_h - 8 * label_scale) / 2;
+    if (label_y < s->backup_y + 1) label_y = s->backup_y + 1;
     int backup_label_x = s->backup_x + (s->backup_w - backup_label_w) / 2;
     if (backup_label_x < 0) backup_label_x = 0;
     o->draw_text(o->ctx, backup_label_x, label_y, backup_label,
@@ -268,6 +292,19 @@ static void render(struct jr_backupscreen407 *s)
     if (restore_label_x < 0) restore_label_x = 0;
     o->draw_text(o->ctx, restore_label_x, label_y, restore_label,
                  JR_BACKUPSCREEN407_WHITE, label_scale);
+    int reset_scale = reset_h >= 28 && width >= 420 ? 2 : 1;
+    const char *reset_label = "FACTORY RESET";
+    int reset_label_w = text_length(reset_label) * 6 * reset_scale;
+    if (reset_label_w > s->reset_w - 4) {
+        reset_scale = 1;
+        reset_label_w = text_length(reset_label) * 6;
+    }
+    int reset_label_y = s->reset_y + (s->reset_h - 8 * reset_scale) / 2;
+    if (reset_label_y < s->reset_y + 1) reset_label_y = s->reset_y + 1;
+    int reset_label_x = s->reset_x + (s->reset_w - reset_label_w) / 2;
+    if (reset_label_x < 0) reset_label_x = 0;
+    o->draw_text(o->ctx, reset_label_x, reset_label_y, reset_label,
+                 JR_BACKUPSCREEN407_WHITE, reset_scale);
 
     o->fill_rect(o->ctx, margin, footer_y, width - margin * 2, footer_h,
                  JR_BACKUPSCREEN407_CARD);
@@ -287,7 +324,8 @@ int jr_backupscreen407_init(struct jr_backupscreen407 *s,
     if (!s || !ops || !ops->clear || !ops->fill_rect || !ops->draw_line ||
         !ops->draw_circle || !ops->draw_text || !ops->present ||
         !ops->touch_read || !ops->status || !ops->backup_now ||
-        !ops->restore_backup || ops->width < 200 || ops->width > 4096 ||
+        !ops->restore_backup || !ops->factory_reset ||
+        ops->width < 200 || ops->width > 4096 ||
         ops->height < 200 || ops->height > 4096) return -1;
     clear_bytes(s, sizeof *s);
     s->ops = ops;
@@ -344,13 +382,21 @@ static void run_action(struct jr_backupscreen407 *s, int action)
         } else {
             s->feedback = JR_BACKUPSCREEN407_BACKUP_FAILED;
         }
-    } else {
+    } else if (action == JR_BACKUPSCREEN407_ACTION_RESTORE) {
         s->restore_attempts++;
         if (s->ops->restore_backup(s->ops->ctx) == 1) {
             s->restore_ok++;
             s->feedback = JR_BACKUPSCREEN407_RESTORE_OK;
         } else {
             s->feedback = JR_BACKUPSCREEN407_RESTORE_FAILED;
+        }
+    } else {
+        s->reset_attempts++;
+        if (s->ops->factory_reset(s->ops->ctx) == 1) {
+            s->reset_ok++;
+            s->feedback = JR_BACKUPSCREEN407_RESET_OK;
+        } else {
+            s->feedback = JR_BACKUPSCREEN407_RESET_FAILED;
         }
     }
 }
@@ -392,6 +438,10 @@ int jr_backupscreen407_update(struct jr_backupscreen407 *s)
                  (int)x < s->restore_x + s->restore_w &&
                  (int)y < s->restore_y + s->restore_h)
             action = JR_BACKUPSCREEN407_ACTION_RESTORE;
+        else if ((int)x >= s->reset_x && (int)y >= s->reset_y &&
+                 (int)x < s->reset_x + s->reset_w &&
+                 (int)y < s->reset_y + s->reset_h)
+            action = JR_BACKUPSCREEN407_ACTION_RESET;
         if (action == JR_BACKUPSCREEN407_ACTION_NONE) {
             if (s->pending_action != JR_BACKUPSCREEN407_ACTION_NONE) {
                 s->pending_action = JR_BACKUPSCREEN407_ACTION_NONE;

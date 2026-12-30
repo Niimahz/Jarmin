@@ -5,11 +5,11 @@
 
 /* Production on-LCD settings backup screen. Full-screen dark panel with
  * header "Settings Backup", a status card showing the last backup result,
- * time, path and USB icon, two large "BACKUP NOW" and "RESTORE" buttons with
- * two-tap confirmation and a result message, plus a bottom OEM exit hint.
- * The screen closes through the assembly API/key or after timeout when a
- * platform clock is available; backup/restore actions are platform callbacks
- * and never block OEM return. */
+ * time, path and USB icon, large "BACKUP NOW" and "RESTORE" buttons plus a
+ * "FACTORY RESET" button with two-tap confirmation, a result message, and a
+ * bottom OEM exit hint. The screen closes through the assembly API/key or
+ * after timeout when a platform clock is available; backup/restore/reset
+ * actions are platform callbacks and never block OEM return. */
 enum {
     JR_BACKUPSCREEN407_BG = 0x0841,
     JR_BACKUPSCREEN407_CARD = 0x18E3,
@@ -26,7 +26,8 @@ enum {
 enum jr_backupscreen407_action {
     JR_BACKUPSCREEN407_ACTION_NONE = 0,
     JR_BACKUPSCREEN407_ACTION_BACKUP = 1,
-    JR_BACKUPSCREEN407_ACTION_RESTORE = 2
+    JR_BACKUPSCREEN407_ACTION_RESTORE = 2,
+    JR_BACKUPSCREEN407_ACTION_RESET = 3
 };
 
 enum jr_backupscreen407_feedback {
@@ -34,7 +35,9 @@ enum jr_backupscreen407_feedback {
     JR_BACKUPSCREEN407_BACKUP_OK = 1,
     JR_BACKUPSCREEN407_BACKUP_FAILED = 2,
     JR_BACKUPSCREEN407_RESTORE_OK = 3,
-    JR_BACKUPSCREEN407_RESTORE_FAILED = 4
+    JR_BACKUPSCREEN407_RESTORE_FAILED = 4,
+    JR_BACKUPSCREEN407_RESET_OK = 5,
+    JR_BACKUPSCREEN407_RESET_FAILED = 6
 };
 
 struct jr_backupscreen407_status {
@@ -65,9 +68,11 @@ struct jr_backupscreen407_ops {
     uint32_t (*time_ms)(void *);
     /* Fill the last backup status; returns 1 when available. */
     int (*status)(void *, struct jr_backupscreen407_status *out);
-    /* Execute manual backup / restore; return 1 on success, 0 on failure. */
+    /* Execute manual backup / restore / factory reset; return 1 on success,
+     * 0 on failure. */
     int (*backup_now)(void *);
     int (*restore_backup)(void *);
+    int (*factory_reset)(void *);
     uint32_t timeout_ms;
 };
 
@@ -79,9 +84,11 @@ struct jr_backupscreen407 {
     int pending_action, feedback;
     int backup_x, backup_y, backup_w, backup_h;
     int restore_x, restore_y, restore_w, restore_h;
+    int reset_x, reset_y, reset_w, reset_h;
     unsigned renders, present_errors, touch_events, touch_errors;
     unsigned status_errors, confirmations, backup_attempts, backup_ok;
-    unsigned restore_attempts, restore_ok, timeouts;
+    unsigned restore_attempts, restore_ok, reset_attempts, reset_ok;
+    unsigned timeouts;
 };
 
 int jr_backupscreen407_init(struct jr_backupscreen407 *,

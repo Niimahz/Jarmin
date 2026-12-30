@@ -86,6 +86,9 @@ int jr_settings407_set_display(struct jr_settings407 *, unsigned normal,
                                uint32_t idle_off_ms, unsigned ambient_min,
                                unsigned ambient_max);
 int jr_settings407_save(struct jr_settings407 *);
+/* Fill out with the safe factory-default settings used when no stored blob
+ * is valid. Returns 1 on success. */
+int jr_settings407_defaults(struct jr_settings407_data *out);
 /* Versioned blob export/parse and transactional replacement of all settings. */
 int jr_settings407_export(const struct jr_settings407 *, uint8_t *blob,
                           size_t cap);

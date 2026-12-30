@@ -318,6 +318,14 @@ int jr_settings407_save(struct jr_settings407 *s)
     return 1;
 }
 
+int jr_settings407_defaults(struct jr_settings407_data *out)
+{
+    if (!out) return 0;
+    clear_bytes(out, sizeof *out);
+    set_defaults(out);
+    return 1;
+}
+
 int jr_settings407_set_touch(struct jr_settings407 *s, uint16_t x_min,
                              uint16_t x_max, uint16_t y_min, uint16_t y_max,
                              int swap_xy, int invert_x, int invert_y)

@@ -80,6 +80,8 @@ struct fake {
     int bs_confirm_backup_seen, bs_confirm_restore_seen;
     int bs_backup_ok_seen, bs_backup_fail_seen;
     int bs_restore_ok_seen, bs_restore_fail_seen, bs_ready_seen;
+    int bs_reset_button_seen, bs_confirm_reset_seen;
+    int bs_reset_ok_seen, bs_reset_fail_seen;
     int es_header_seen, es_records_seen, es_healthy_seen;
     int es_unavailable_seen, es_exit_seen, es_prev_seen, es_next_seen;
     int es_export_row_seen;
@@ -664,6 +666,11 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "RESTORE OK")) f.bs_restore_ok_seen = 1;
     if (!strcmp(text, "RESTORE FAILED")) f.bs_restore_fail_seen = 1;
     if (!strcmp(text, "READY")) f.bs_ready_seen = 1;
+    if (!strcmp(text, "FACTORY RESET")) f.bs_reset_button_seen = 1;
+    if (!strcmp(text, "TAP AGAIN TO CONFIRM RESET"))
+        f.bs_confirm_reset_seen = 1;
+    if (!strcmp(text, "RESET OK")) f.bs_reset_ok_seen = 1;
+    if (!strcmp(text, "RESET FAILED")) f.bs_reset_fail_seen = 1;
     if (!strcmp(text, "Event Log")) f.es_header_seen = 1;
     if (!strcmp(text, "RECORDS: 9")) f.es_records_seen = 1;
     if (!strcmp(text, "HEALTHY")) f.es_healthy_seen = 1;
@@ -5395,6 +5402,162 @@ static void test_eventlog_screen(void)
     assert(jr_assembly407_shutdown(&a) == 0);
 }
 
+static void test_factory_reset(void)
+{
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    f.display_now = 1000;
+    struct jr_boot407_status st;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.settings_enabled && a.backupscreen_enabled &&
+           a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    assert(jr_assembly407_set_audio_output(&a, 420, 1) == 1);
+    assert(jr_assembly407_set_display_settings(&a, 800, 150, 1200, 3000,
+                                               150, 750) == 1);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 640 && d->pcm_big_endian == 1 &&
+           d->pcm_rate == 44100 && d->pcm_channels == 1 &&
+           d->output_gain == 420 && d->output_muted == 1 &&
+           d->backlight_normal == 800 && d->idle_dim_ms == 1200);
+
+    assert(jr_assembly407_backup_screen_open(&a) == 1);
+    assert(f.bs_reset_button_seen);
+    int qx = a.backupscreen.reset_x + a.backupscreen.reset_w / 2;
+    int qy = a.backupscreen.reset_y + a.backupscreen.reset_h / 2;
+    int writes = f.settings_write_calls;
+
+    /* First tap arms the two-stage confirmation; outside tap cancels. */
+    backup_screen_tap(qx, qy);
+    assert(a.backupscreen.pending_action ==
+           JR_BACKUPSCREEN407_ACTION_RESET);
+    assert(f.bs_confirm_reset_seen && f.settings_write_calls == writes);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 640 && d->output_gain == 420);
+    backup_screen_tap((int)a.backupscreen.width / 2,
+                      a.backupscreen.backup_y + 2);
+    assert(a.backupscreen.pending_action ==
+           JR_BACKUPSCREEN407_ACTION_NONE);
+    assert(jr_assembly407_backup_screen_open(&a) == 1);
+
+    /* Confirmed reset applies safe defaults and saves them. */
+    backup_screen_tap(qx, qy);
+    assert(a.backupscreen.pending_action ==
+           JR_BACKUPSCREEN407_ACTION_RESET &&
+           f.settings_write_calls == writes);
+    backup_screen_tap(qx, qy);
+    assert(a.backupscreen.pending_action ==
+           JR_BACKUPSCREEN407_ACTION_NONE);
+    assert(a.backupscreen.feedback == JR_BACKUPSCREEN407_RESET_OK);
+    assert(f.bs_reset_ok_seen && a.backupscreen.reset_attempts == 1 &&
+           a.backupscreen.reset_ok == 1);
+    assert(f.settings_write_calls == writes + 1 && f.settings_present &&
+           f.settings_length == JR_SETTINGS407_BLOB_SIZE);
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_min == 0 &&
+           d->touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           d->touch_y_min == 0 &&
+           d->touch_y_max == JR_SETTINGS407_DEFAULT_Y_MAX &&
+           d->swap_xy == 0 && d->invert_x == 0 && d->invert_y == 0 &&
+           d->pcm_big_endian == 0 &&
+           d->pcm_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           d->pcm_channels == JR_SETTINGS407_DEFAULT_CHANNELS &&
+           d->output_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN &&
+           d->output_muted == JR_SETTINGS407_DEFAULT_OUTPUT_MUTED &&
+           d->backlight_normal ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           d->backlight_dim == JR_SETTINGS407_DEFAULT_BACKLIGHT_DIM &&
+           d->idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           d->idle_off_ms == JR_SETTINGS407_DEFAULT_IDLE_OFF_MS &&
+           d->ambient_min == JR_SETTINGS407_DEFAULT_AMBIENT_MIN &&
+           d->ambient_max == JR_SETTINGS407_DEFAULT_AMBIENT_MAX);
+    assert(a.display.touch_x_min == 0 &&
+           a.display.touch_x_max == JR_SETTINGS407_DEFAULT_X_MAX &&
+           a.display.touch_y_max == JR_SETTINGS407_DEFAULT_Y_MAX &&
+           a.display.backlight_normal ==
+               JR_SETTINGS407_DEFAULT_BACKLIGHT_NORMAL &&
+           a.display.idle_dim_ms == JR_SETTINGS407_DEFAULT_IDLE_DIM_MS &&
+           a.display.ambient_max == JR_SETTINGS407_DEFAULT_AMBIENT_MAX);
+    assert(a.media.pcm_big_endian == 0 &&
+           a.media.default_rate == JR_SETTINGS407_DEFAULT_RATE &&
+           a.media.default_channels == JR_SETTINGS407_DEFAULT_CHANNELS &&
+           a.media.initial_gain == JR_SETTINGS407_DEFAULT_OUTPUT_GAIN &&
+           !a.media.output_configured_muted);
+    struct jr_eventlog407_record rows[16];
+    int count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 2 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_ERROR &&
+           rows[1].type == JR_EVENTLOG407_EVENT_SETTINGS_RESET_OK &&
+           rows[1].code == 0);
+
+    /* OEM short press closes the screen without touching the rear camera. */
+    int rear_before = f.rear;
+    int rear_sets = f.rear_set_calls;
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_backup_screen_running(&a));
+    assert(!a.display.idle_inhibited);
+    assert(f.rear == rear_before && f.rear_set_calls == rear_sets);
+
+    /* A settings write error keeps current settings, display and audio. */
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_set_audio_settings(&a, 1, 44100, 1) == 1);
+    assert(jr_assembly407_set_audio_output(&a, 420, 1) == 1);
+    assert(jr_assembly407_set_display_settings(&a, 800, 150, 1200, 3000,
+                                               150, 750) == 1);
+    uint8_t before_blob[JR_SETTINGS407_BLOB_SIZE];
+    memcpy(before_blob, f.settings_data, sizeof before_blob);
+    size_t before_length = f.settings_length;
+    writes = f.settings_write_calls;
+    f.settings_write_fail = 1;
+    assert(jr_assembly407_backup_screen_open(&a) == 1);
+    qx = a.backupscreen.reset_x + a.backupscreen.reset_w / 2;
+    qy = a.backupscreen.reset_y + a.backupscreen.reset_h / 2;
+    backup_screen_tap(qx, qy);
+    backup_screen_tap(qx, qy);
+    assert(a.backupscreen.feedback == JR_BACKUPSCREEN407_RESET_FAILED);
+    assert(f.bs_reset_fail_seen && a.backupscreen.reset_attempts == 2 &&
+           a.backupscreen.reset_ok == 1);
+    assert(f.settings_write_calls == writes + 1);
+    assert(f.settings_present && f.settings_length == before_length &&
+           !memcmp(f.settings_data, before_blob, sizeof before_blob));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->touch_x_max == 640 && d->pcm_big_endian == 1 &&
+           d->pcm_rate == 44100 && d->pcm_channels == 1 &&
+           d->output_gain == 420 && d->output_muted == 1 &&
+           d->backlight_normal == 800 && d->idle_dim_ms == 1200 &&
+           d->ambient_max == 750);
+    assert(a.display.touch_x_max == 640 && a.display.swap_xy == 0 &&
+           a.display.backlight_normal == 800 &&
+           a.display.idle_dim_ms == 1200 &&
+           a.display.ambient_max == 750);
+    assert(a.media.pcm_big_endian == 1 && a.media.default_rate == 44100 &&
+           a.media.default_channels == 1 && a.media.initial_gain == 420 &&
+           a.media.output_configured_muted);
+    count = jr_assembly407_eventlog_snapshot(&a, rows, 16);
+    assert(count == 3 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_SETTINGS_RESET_ERROR &&
+           rows[2].code == JR_ASSEMBLY407_ERR_SETTINGS);
+    assert(jr_assembly407_backup_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(!jr_assembly407_backup_screen_running(&a) &&
+           !a.display.idle_inhibited && !jr_assembly407_booted(&a));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!jr_assembly407_reset_settings(NULL));
+    f.settings_write_fail = 0;
+}
+
 static void test_eventlog_integration(void)
 {
     reset_env();
@@ -5753,6 +5916,7 @@ int main(void)
     test_selftest_screen();
     test_selftest_backup_status();
     test_backup_screen();
+    test_factory_reset();
     test_eventlog_screen();
     test_eventlog_integration();
     test_eventlog_backup_restore();

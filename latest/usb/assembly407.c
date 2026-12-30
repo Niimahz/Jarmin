@@ -95,6 +95,16 @@ static void settings_restore_event(struct jr_assembly407 *a, int result)
     }
 }
 
+static void settings_reset_event(struct jr_assembly407 *a, int ok)
+{
+    if (ok)
+        settings_event_note(a, JR_EVENTLOG407_EVENT_SETTINGS_RESET_OK,
+                            0, 0);
+    else
+        settings_event_note(a, JR_EVENTLOG407_EVENT_SETTINGS_RESET_ERROR,
+                            JR_ASSEMBLY407_ERR_SETTINGS, 1);
+}
+
 static int eventlog_usb_invalid_result(int result)
 {
     return result == JR_EVENTLOGUSB407_ERR_SIZE ||
@@ -551,6 +561,13 @@ static int backupscreen_restore(void *ctx)
         !a->ops->backup_path[0]) return 0;
     return jr_assembly407_restore_settings(a, a->ops->backup_path) ==
         JR_BACKUP407_OK ? 1 : 0;
+}
+
+static int backupscreen_reset(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active) return 0;
+    return jr_assembly407_reset_settings(a) ? 1 : 0;
 }
 
 static int eventlogscreen_collect(void *ctx,
@@ -2247,6 +2264,7 @@ static int prepare_backupscreen(struct jr_assembly407 *a,
     o->status = backupscreen_status;
     o->backup_now = backupscreen_backup;
     o->restore_backup = backupscreen_restore;
+    o->factory_reset = backupscreen_reset;
     o->timeout_ms = ops->backup_screen_timeout_ms;
     if (jr_backupscreen407_init(&a->backupscreen, o) != 0) return 0;
     a->backupscreen_enabled = 1;
@@ -2827,6 +2845,20 @@ int jr_assembly407_restore_settings(struct jr_assembly407 *a,
             autobackup_notify(a);
     }
     return result;
+}
+
+int jr_assembly407_reset_settings(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->settings_enabled) return 0;
+    struct jr_settings407_data defaults;
+    if (!jr_settings407_defaults(&defaults)) {
+        settings_reset_event(a, 0);
+        return 0;
+    }
+    int ok = apply_settings_data(a, &defaults);
+    if (ok) autobackup_notify(a);
+    settings_reset_event(a, ok);
+    return ok;
 }
 
 int jr_assembly407_backup_result(const struct jr_assembly407 *a)

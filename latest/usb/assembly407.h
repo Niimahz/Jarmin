@@ -361,6 +361,7 @@ int jr_assembly407_touch_calibration_result(const struct jr_assembly407 *);
 int jr_assembly407_backup_update(struct jr_assembly407 *);
 int jr_assembly407_backup_settings(struct jr_assembly407 *, const char *path);
 int jr_assembly407_restore_settings(struct jr_assembly407 *, const char *path);
+int jr_assembly407_reset_settings(struct jr_assembly407 *);
 int jr_assembly407_backup_result(const struct jr_assembly407 *);
 const char *jr_assembly407_backup_message(const struct jr_assembly407 *);
 int jr_assembly407_boot_restore_state(const struct jr_assembly407 *);

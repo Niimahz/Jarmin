@@ -11,8 +11,8 @@ struct fake {
     const char *path;
     uint32_t backup_time;
     int status_fail;
-    int backup_result, restore_result;
-    unsigned backup_calls, restore_calls;
+    int backup_result, restore_result, reset_result;
+    unsigned backup_calls, restore_calls, reset_calls;
     int touch_available, touch_pressed, touch_fail;
     uint16_t touch_x, touch_y;
     unsigned clear_calls, fill_calls, line_calls, circle_calls, text_calls;
@@ -23,6 +23,8 @@ struct fake {
     int confirm_backup_seen, confirm_restore_seen;
     int backup_ok_seen, backup_fail_seen, restore_ok_seen, restore_fail_seen;
     int ready_seen;
+    int reset_button_seen, confirm_reset_seen;
+    int reset_ok_seen, reset_fail_seen;
 };
 
 static struct fake f;
@@ -43,6 +45,7 @@ static uint32_t time_cb(void *ctx);
 static int status_cb(void *ctx, struct jr_backupscreen407_status *out);
 static int backup_cb(void *ctx);
 static int restore_cb(void *ctx);
+static int reset_cb(void *ctx);
 
 static void reset_fake(void)
 {
@@ -63,12 +66,14 @@ static void reset_fake(void)
     ops.status = status_cb;
     ops.backup_now = backup_cb;
     ops.restore_backup = restore_cb;
+    ops.factory_reset = reset_cb;
     ops.timeout_ms = 5000;
     f.configured = 1;
     f.path = "settings.bak";
     f.have_time = 1;
     f.backup_result = 1;
     f.restore_result = 1;
+    f.reset_result = 1;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -137,6 +142,11 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "RESTORE OK")) f.restore_ok_seen = 1;
     if (!strcmp(text, "RESTORE FAILED")) f.restore_fail_seen = 1;
     if (!strcmp(text, "READY")) f.ready_seen = 1;
+    if (!strcmp(text, "FACTORY RESET")) f.reset_button_seen = 1;
+    if (!strcmp(text, "TAP AGAIN TO CONFIRM RESET"))
+        f.confirm_reset_seen = 1;
+    if (!strcmp(text, "RESET OK")) f.reset_ok_seen = 1;
+    if (!strcmp(text, "RESET FAILED")) f.reset_fail_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -193,6 +203,13 @@ static int restore_cb(void *ctx)
     return f.restore_result;
 }
 
+static int reset_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.reset_calls++;
+    return f.reset_result;
+}
+
 static void tap(int x, int y)
 {
     f.touch_available = 1;
@@ -225,6 +242,9 @@ static void test_init_validation(void)
     bad.restore_backup = NULL;
     assert(jr_backupscreen407_init(&screen, &bad) < 0);
     bad = ops;
+    bad.factory_reset = NULL;
+    assert(jr_backupscreen407_init(&screen, &bad) < 0);
+    bad = ops;
     bad.width = 100;
     assert(jr_backupscreen407_init(&screen, &bad) < 0);
     assert(jr_backupscreen407_init(&screen, &ops) == 0);
@@ -246,7 +266,8 @@ static void test_render_and_confirmations(void)
     assert(jr_backupscreen407_open(&screen) == 1);
     assert(jr_backupscreen407_running(&screen));
     assert(f.header_seen && f.last_seen && f.no_backup_seen &&
-           f.backup_button_seen && f.restore_button_seen && f.exit_seen &&
+           f.backup_button_seen && f.restore_button_seen &&
+           f.reset_button_seen && f.exit_seen &&
            f.path_seen && f.ready_seen);
     assert(f.fill_calls >= 4 && f.present_calls == 1 && f.line_calls >= 1);
     assert(screen.present_errors == 0);
@@ -281,6 +302,29 @@ static void test_render_and_confirmations(void)
     tap(rx, ry);
     assert(f.restore_calls == 2 && f.restore_ok_seen &&
            screen.restore_ok == 1);
+
+    int qx = screen.reset_x + screen.reset_w / 2;
+    int qy = screen.reset_y + screen.reset_h / 2;
+    f.reset_result = 0;
+    tap(qx, qy);
+    assert(screen.pending_action == JR_BACKUPSCREEN407_ACTION_RESET &&
+           f.confirm_reset_seen && f.reset_calls == 0);
+    tap(qx, qy);
+    assert(f.reset_calls == 1 && f.reset_fail_seen &&
+           screen.reset_attempts == 1 && screen.reset_ok == 0 &&
+           screen.feedback == JR_BACKUPSCREEN407_RESET_FAILED);
+    f.reset_result = 1;
+    tap(qx, qy);
+    tap(qx, qy);
+    assert(f.reset_calls == 2 && f.reset_ok_seen &&
+           screen.reset_attempts == 2 && screen.reset_ok == 1 &&
+           screen.feedback == JR_BACKUPSCREEN407_RESET_OK);
+    tap(qx, qy);
+    assert(screen.pending_action == JR_BACKUPSCREEN407_ACTION_RESET);
+    tap((int)screen.width / 2, screen.backup_y + 2);
+    assert(screen.pending_action == JR_BACKUPSCREEN407_ACTION_NONE &&
+           screen.feedback == JR_BACKUPSCREEN407_READY);
+    assert(f.reset_calls == 2);
 
     /* Tapping outside cancels a pending confirmation. */
     tap(bx, by);
