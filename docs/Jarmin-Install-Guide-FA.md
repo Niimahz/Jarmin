@@ -43,6 +43,8 @@
 | `validation/install_validate407` | اعتبارسنج میزبان `jr_install407_load_package/validate_stock` |
 | `install-readiness.html` | گزارش آمادگی نصب HTML برای GitHub Release (manifest، CRC32/SHA-256 بخش‌ها، نتیجهٔ CI و چک‌لیست فیزیکی) |
 | `install-readiness.md` | نسخهٔ Markdown گزارش آمادگی نصب |
+| `Jarmin-Install-Guide-FA.md` | همین راهنمای نصب و بازگشت به OEM (کپی‌شده کنار بستهٔ انتشار) |
+| `Jarmin-Apple-Auth-Files-FA.md` | راهنمای فایل‌های احراز هویت Apple (`certificate.p7b` و `identity.pk8`) |
 
 فایل‌های `validation/` فقط برای اعتبارسنجی میزبان/بازبینی هستند و داخل
 `jarmin-4.07-release.zip` قرار نمی‌گیرند. `make-release.sh` بسته را پیش از

@@ -34,6 +34,9 @@ python3 -B test/install_readiness.py --release "$out_dir" \
     --ci-result "${JR_CI_GATE_RESULT:-not-recorded}" \
     --tag "${JR_RELEASE_TAG:-}"
 
+cp ../docs/Jarmin-Install-Guide-FA.md "$out_dir/Jarmin-Install-Guide-FA.md"
+cp ../docs/Jarmin-Apple-Auth-Files-FA.md "$out_dir/Jarmin-Apple-Auth-Files-FA.md"
+
 printf 'make-release.sh: release bundle ready at %s/jarmin-4.07-release.zip\n' \
     "$out_dir"
 printf 'make-release.sh: readiness report at %s/install-readiness.html and %s/install-readiness.md\n' \

@@ -142,6 +142,8 @@ jobs:
             latest/release/VERSION
             latest/release/install-readiness.html
             latest/release/install-readiness.md
+            latest/release/Jarmin-Install-Guide-FA.md
+            latest/release/Jarmin-Apple-Auth-Files-FA.md
             latest/release-summary.json
           if-no-files-found: error
       - name: Publish GitHub Release

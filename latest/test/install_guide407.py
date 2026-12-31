@@ -45,7 +45,9 @@ def check_guide_text(guide, result, release_dir):
                   'jarmin-4.07-release.zip',
                   'validation/stock_cpu0.bin',
                   'validation/stock_gcd.bin',
-                  'validation/install_validate407'):
+                  'validation/install_validate407',
+                  'Jarmin-Install-Guide-FA.md',
+                  'Jarmin-Apple-Auth-Files-FA.md'):
         assert token in script, 'make-release.sh missing ' + token
         assert token in guide, 'guide missing make-release output ' + token
 
