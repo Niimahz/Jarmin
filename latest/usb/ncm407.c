@@ -688,7 +688,7 @@ static void tcp_input(struct jr_ncm407 *d, const uint8_t src[16],
             if (peer_mss < 128) peer_mss = 128;
             uint16_t local_mss = tcp_local_mss(d);
             slot->mss = peer_mss < local_mss ? peer_mss : local_mss;
-            slot->peer_wnd = window ? window : 65535;
+            slot->peer_wnd = window;
             uint32_t iss = next_iss(d);
             slot->snd_una = iss;
             slot->snd_nxt = iss + 1u;
@@ -731,26 +731,26 @@ static void tcp_input(struct jr_ncm407 *d, const uint8_t src[16],
         c->state = JR_NCM407_TCP_ESTABLISHED;
         c->snd_una = ack;
         c->snd_nxt = ack;
-        c->peer_wnd = window ? window : 65535;
+        c->peer_wnd = window;
         c->retries = 0;
         c->last_tx_ms = now;
     } else if (c->state == JR_NCM407_TCP_ESTABLISHED ||
                c->state == JR_NCM407_TCP_CLOSE_WAIT ||
                c->state == JR_NCM407_TCP_FIN_WAIT) {
         if (flags & JR_NCM407_TCP_ACK) {
-            uint32_t max_ack = c->snd_una + (uint32_t)c->tx_len +
+            uint32_t sent_span = (uint32_t)c->tx_sent +
                 (c->fin_sent ? 1u : 0u);
-            if (ack > c->snd_una && ack <= max_ack) {
-                uint32_t delta = ack - c->snd_una;
+            uint32_t delta = ack - c->snd_una;
+            if (delta && delta <= sent_span) {
                 size_t data_delta = delta;
-                if (data_delta > c->tx_len) data_delta = c->tx_len;
+                if (data_delta > c->tx_sent) data_delta = c->tx_sent;
                 for (size_t i = data_delta; i < c->tx_len; i++)
                     c->tx_buf[i - data_delta] = c->tx_buf[i];
                 c->tx_len -= data_delta;
-                c->tx_sent = c->tx_sent > data_delta ?
-                    c->tx_sent - data_delta : 0;
-                c->snd_una += data_delta;
+                c->tx_sent -= data_delta;
+                c->snd_una += (uint32_t)data_delta;
                 if (delta > data_delta && c->fin_sent) {
+                    c->snd_una += 1u;
                     c->fin_sent = 0;
                     c->fin_pending = 0;
                     c->state = JR_NCM407_TCP_CLOSED;

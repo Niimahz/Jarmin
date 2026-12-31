@@ -138,8 +138,8 @@ static const char *status_message(struct jr_installrecoveryscreen407 *s)
     if (!s->snapshot.configured) return "USB NOT CONFIGURED";
     if (!s->ops || !s->ops->touch_read) return "TOUCH CALLBACK MISSING";
     if (s->message[0]) return s->message;
-    if (!s->snapshot.package_valid) return "NO PACKAGE";
-    if (s->snapshot.check_result == 0) return "READY TO INSTALL";
+    if (!s->snapshot.package_parsed) return "NO PACKAGE";
+    if (s->snapshot.check_result == 0) return "FILE VERIFIED";
     if (s->snapshot.check_result == 1) return "PACKAGE NOT CHECKED";
     return "PRE-INSTALL CHECK FAILED";
 }
@@ -208,7 +208,7 @@ static void render(struct jr_installrecoveryscreen407 *s)
     append_text(line, sizeof line, &used, "PACKAGE: ");
     if (!s->snapshot.configured) {
         append_text(line, sizeof line, &used, "USB NOT CONFIGURED");
-    } else if (!s->snapshot.package_valid) {
+    } else if (!s->snapshot.package_parsed) {
         append_text(line, sizeof line, &used, "NO PACKAGE");
     } else {
         append_uint(line, sizeof line, &used,
@@ -422,6 +422,13 @@ int jr_installrecoveryscreen407_open(struct jr_installrecoveryscreen407 *s)
     s->action_armed = 0;
     s->feedback = 0;
     s->message[0] = 0;
+    s->action_package_crc32 = 0;
+    s->action_package_size = 0;
+    s->action_package_garmin = 0;
+    s->action_package_radio = 0;
+    s->action_active_slot = 0;
+    s->action_state = 0;
+    s->action_boot_attempts = 0;
     s->have_time = s->ops->time_ms != NULL;
     s->opened_ms = s->have_time ? s->ops->time_ms(s->ops->ctx) : 0;
     (void)jr_installrecoveryscreen407_refresh(s);
@@ -436,6 +443,8 @@ int jr_installrecoveryscreen407_close(struct jr_installrecoveryscreen407 *s)
     s->open = 0;
     s->touch_down = 0;
     s->action_armed = 0;
+    s->action_package_crc32 = 0;
+    s->action_package_size = 0;
     return was_open;
 }
 
@@ -520,35 +529,67 @@ int jr_installrecoveryscreen407_update(struct jr_installrecoveryscreen407 *s)
             } else if (!s->action_armed) {
                 s->action_armed = 1;
                 s->feedback = 0;
+                s->action_package_crc32 = s->snapshot.package_crc32;
+                s->action_package_size = s->snapshot.package_size;
+                s->action_package_garmin = s->snapshot.package_garmin;
+                s->action_package_radio = s->snapshot.package_radio;
+                s->action_active_slot = s->snapshot.active_slot;
+                s->action_state = s->snapshot.state;
+                s->action_boot_attempts = s->snapshot.boot_attempts;
                 copy_text(s->message, sizeof s->message,
                           "TAP AGAIN TO CONFIRM");
                 render(s);
             } else {
                 s->action_armed = 0;
-                int restore = s->snapshot.boot_info_valid &&
-                    (s->snapshot.active_slot == 1 ||
-                     s->snapshot.state != 0);
-                copy_text(s->message, sizeof s->message,
-                          restore ? "RESTORE STOCK" : "INSTALL");
-                s->action_attempts++;
-                int result = s->ops->action && s->ops->collect ?
-                    s->ops->action(s->ops->ctx) : -1;
-                if (result == 1) {
-                    s->action_ok++;
-                    s->feedback = 1;
-                } else if (result < 0) {
-                    s->action_errors++;
-                    s->feedback = -1;
-                    copy_text(s->message, sizeof s->message,
-                              "ACTION UNAVAILABLE");
-                } else {
-                    s->action_errors++;
-                    s->feedback = -1;
-                    copy_text(s->message, sizeof s->message,
-                              "ACTION FAILED");
-                }
+                uint32_t crc32 = s->action_package_crc32;
+                uint32_t size = s->action_package_size;
+                uint32_t garmin = s->action_package_garmin;
+                uint32_t radio = s->action_package_radio;
+                uint32_t slot_id = s->action_active_slot;
+                uint32_t state = s->action_state;
+                uint32_t attempts = s->action_boot_attempts;
                 (void)jr_installrecoveryscreen407_refresh(s);
-                render(s);
+                int same = s->snapshot.action_available &&
+                    s->snapshot.package_valid &&
+                    s->snapshot.check_result == 0 &&
+                    s->snapshot.package_crc32 == crc32 &&
+                    s->snapshot.package_size == size &&
+                    s->snapshot.package_garmin == garmin &&
+                    s->snapshot.package_radio == radio &&
+                    s->snapshot.active_slot == slot_id &&
+                    s->snapshot.state == state &&
+                    s->snapshot.boot_attempts == attempts;
+                if (!same) {
+                    s->feedback = -1;
+                    copy_text(s->message, sizeof s->message,
+                              "STATE CHANGED");
+                    render(s);
+                } else {
+                    int restore = s->snapshot.boot_info_valid &&
+                        (s->snapshot.active_slot == 1 ||
+                         s->snapshot.state != 0);
+                    copy_text(s->message, sizeof s->message,
+                              restore ? "RESTORE STOCK" : "INSTALL");
+                    s->action_attempts++;
+                    int result = s->ops->action && s->ops->collect ?
+                        s->ops->action(s->ops->ctx) : -1;
+                    if (result == 1) {
+                        s->action_ok++;
+                        s->feedback = 1;
+                    } else if (result < 0) {
+                        s->action_errors++;
+                        s->feedback = -1;
+                        copy_text(s->message, sizeof s->message,
+                                  "ACTION UNAVAILABLE");
+                    } else {
+                        s->action_errors++;
+                        s->feedback = -1;
+                        copy_text(s->message, sizeof s->message,
+                                  "ACTION FAILED");
+                    }
+                    (void)jr_installrecoveryscreen407_refresh(s);
+                    render(s);
+                }
             }
         } else if (in_export) {
             s->action_armed = 0;

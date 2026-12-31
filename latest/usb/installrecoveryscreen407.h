@@ -30,6 +30,7 @@ struct jr_installrecoveryscreen407_snapshot {
     char check_message[32];
     uint32_t check_ms;
     int check_have_time;
+    int package_parsed;
     int package_valid;
     uint32_t package_garmin;
     uint32_t package_radio;
@@ -84,6 +85,9 @@ struct jr_installrecoveryscreen407 {
     int have_time;
     struct jr_installrecoveryscreen407_snapshot snapshot;
     int feedback, action_armed;
+    uint32_t action_package_crc32, action_package_size;
+    uint32_t action_package_garmin, action_package_radio;
+    uint32_t action_active_slot, action_state, action_boot_attempts;
     char message[JR_INSTALLRECOVERYSCREEN407_MESSAGE_MAX];
     int refresh_x, refresh_y, refresh_w, refresh_h;
     int verify_x, verify_y, verify_w, verify_h;

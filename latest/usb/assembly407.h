@@ -470,6 +470,7 @@ struct jr_assembly407 {
     int install_check_have_time;
     uint32_t install_check_ms;
     int install_package_valid;
+    int install_header_parsed;
     uint32_t install_package_garmin, install_package_radio;
     uint32_t install_package_crc32, install_package_size;
     int install_op_valid, install_op_stage, install_op_result;
@@ -822,6 +823,10 @@ int jr_assembly407_install_package_info(const struct jr_assembly407 *,
                                         uint32_t *garmin_version,
                                         uint32_t *radio_release,
                                         uint32_t *header_crc32);
+/* 1 only after the package payload checks and exact size passed; a parsed
+ * header alone leaves this 0. */
+int jr_assembly407_install_package_verified(
+    const struct jr_assembly407 *);
 /* Export the on-device install readiness report next to backup_path
  * ("<backup_path>.install") through the shared USB read/write callbacks.
  * Headless; returns 1 when written, 0 on USB file error, -1 when unavailable

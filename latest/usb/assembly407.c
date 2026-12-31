@@ -1673,8 +1673,9 @@ static int installscreen_collect(
                       "usb not configured");
     out->check_ms = a->install_check_ms;
     out->check_have_time = a->install_check_have_time ? 1 : 0;
+    out->package_parsed = a->install_header_parsed ? 1 : 0;
     out->package_valid = a->install_package_valid ? 1 : 0;
-    if (a->install_package_valid) {
+    if (a->install_header_parsed) {
         out->package_garmin = a->install_package_garmin;
         out->package_radio = a->install_package_radio;
         out->package_crc32 = a->install_package_crc32;
@@ -1684,7 +1685,9 @@ static int installscreen_collect(
         struct jr_assembly407_install_boot_info info;
         clear_bytes(&info, sizeof info);
         if (a->ops->install_boot_info(a->ops->ctx, &info) == 1 &&
-            info.valid) {
+            info.valid &&
+            info.garmin_version == JR_INSTALL407_GARMIN_407 &&
+            info.radio_release == JR_INSTALL407_RADIO_500007) {
             out->boot_info_valid = 1;
             out->active_slot = info.active_slot;
             out->state = info.state;
@@ -1692,7 +1695,10 @@ static int installscreen_collect(
             out->boot_limit = info.boot_limit;
         }
     }
-    out->action_available = a->ops && a->ops->install_action ? 1 : 0;
+    out->action_available = a->ops && a->ops->install_action &&
+        a->ops->install_boot_info && out->boot_info_valid &&
+        a->install_package_valid &&
+        a->install_check_result == JR_ASSEMBLY407_INSTALL_CHECK_OK;
     out->log_available = a->eventlog_enabled ? 1 : 0;
     out->event_count = a->eventlog_enabled ?
         jr_eventlog407_count(&a->eventlog) : 0;
@@ -1717,17 +1723,20 @@ static int installscreen_verify(void *ctx)
 static int installscreen_action(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
-    if (!a || !a->active || !a->ops || !a->ops->install_action) return -1;
-    int action = JR_ASSEMBLY407_INSTALL_ACTION_INSTALL;
-    if (a->ops->install_boot_info) {
-        struct jr_assembly407_install_boot_info info;
-        clear_bytes(&info, sizeof info);
-        if (a->ops->install_boot_info(a->ops->ctx, &info) == 1 &&
-            info.valid &&
-            (info.active_slot == JR_INSTALL407_SLOT_JARMIN ||
-             info.state != JR_INSTALL407_STATE_STOCK))
-            action = JR_ASSEMBLY407_INSTALL_ACTION_RESTORE_STOCK;
-    }
+    if (!a || !a->active || !a->ops || !a->ops->install_action ||
+        !a->ops->install_boot_info) return -1;
+    struct jr_assembly407_install_boot_info info;
+    clear_bytes(&info, sizeof info);
+    if (a->ops->install_boot_info(a->ops->ctx, &info) != 1 || !info.valid ||
+        info.garmin_version != JR_INSTALL407_GARMIN_407 ||
+        info.radio_release != JR_INSTALL407_RADIO_500007)
+        return -1;
+    if (install_check_internal(a) != JR_ASSEMBLY407_INSTALL_CHECK_OK)
+        return -1;
+    int action = (info.active_slot == JR_INSTALL407_SLOT_JARMIN ||
+                  info.state != JR_INSTALL407_STATE_STOCK) ?
+        JR_ASSEMBLY407_INSTALL_ACTION_RESTORE_STOCK :
+        JR_ASSEMBLY407_INSTALL_ACTION_INSTALL;
     int result = a->ops->install_action(a->ops->ctx, action);
     int stage = action == JR_ASSEMBLY407_INSTALL_ACTION_RESTORE_STOCK ?
         JR_ASSEMBLY407_INSTALL_STAGE_RECOVER_STOCK :
@@ -6944,8 +6953,8 @@ static const char *install_check_result_name(int result)
 
 static uint32_t install_check_layout_size(uint32_t size)
 {
-    if (!size || size > 0x0fffffffu) return 1;
-    return size;
+    if (!size || size > 0x0ffff000u) return 4096u;
+    return (size + 4095u) & ~4095u;
 }
 
 static int install_check_flash_read(void *ctx, uint32_t offset,
@@ -7078,6 +7087,7 @@ static int install_check_internal(struct jr_assembly407 *a)
     if (!a || !a->active)
         return JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT;
     a->install_package_valid = 0;
+    a->install_header_parsed = 0;
     a->install_package_garmin = 0;
     a->install_package_radio = 0;
     a->install_package_crc32 = 0;
@@ -7124,7 +7134,7 @@ static int install_check_internal(struct jr_assembly407 *a)
             JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE);
     }
     if (install_check_header_valid(raw)) {
-        a->install_package_valid = 1;
+        a->install_header_parsed = 1;
         a->install_package_garmin = install_check_get_le32(raw + 12);
         a->install_package_radio = install_check_get_le32(raw + 16);
         a->install_package_crc32 = install_check_get_le32(raw + 72);
@@ -7136,13 +7146,15 @@ static int install_check_internal(struct jr_assembly407 *a)
     layout.jarmin_slot_size =
         install_check_layout_size(install_check_get_le32(raw + 32));
     layout.boot_record_offset = 0x30000000u;
-    layout.boot_record_size = JR_INSTALL407_RECORD_SIZE;
+    layout.boot_record_size = 2u * 4096u;
     layout.stock_cpu0_offset = 0x40000000u;
     layout.stock_cpu0_size =
         install_check_layout_size(install_check_get_le32(raw + 44));
     layout.stock_gcd_offset = 0x50000000u;
     layout.stock_gcd_size =
         install_check_layout_size(install_check_get_le32(raw + 56));
+    layout.erase_size = 4096u;
+    layout.write_size = 256u;
     struct install_check_reader r;
     clear_bytes(&r, sizeof r);
     r.a = a;
@@ -7201,6 +7213,8 @@ static int install_check_internal(struct jr_assembly407 *a)
     } else {
         result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT;
     }
+    a->install_package_valid =
+        result == JR_ASSEMBLY407_INSTALL_CHECK_OK ? 1 : 0;
     return install_check_done(a, result);
 }
 
@@ -7302,11 +7316,16 @@ int jr_assembly407_install_package_info(const struct jr_assembly407 *a,
                                         uint32_t *radio_release,
                                         uint32_t *header_crc32)
 {
-    if (!a || !a->active || !a->install_package_valid) return 0;
+    if (!a || !a->active || !a->install_header_parsed) return 0;
     if (garmin_version) *garmin_version = a->install_package_garmin;
     if (radio_release) *radio_release = a->install_package_radio;
     if (header_crc32) *header_crc32 = a->install_package_crc32;
     return 1;
+}
+
+int jr_assembly407_install_package_verified(const struct jr_assembly407 *a)
+{
+    return a && a->active && a->install_package_valid ? 1 : 0;
 }
 
 static void install_report_fill(const struct jr_assembly407 *a,
@@ -7320,7 +7339,7 @@ static void install_report_fill(const struct jr_assembly407 *a,
     out->hwid = JR_INSTALL407_HWID;
     out->garmin_version = JR_INSTALL407_GARMIN_407;
     out->radio_release = JR_INSTALL407_RADIO_500007;
-    if (a->install_package_valid) {
+    if (a->install_header_parsed) {
         out->package_garmin = a->install_package_garmin;
         out->package_radio = a->install_package_radio;
         out->package_crc32 = a->install_package_crc32;

@@ -111,6 +111,12 @@ struct jr_boardprofile407_config {
     int (*volume_keys_read)(void *);
     uint32_t volume_debounce_ms;
     unsigned volume_step, volume_min_gain, volume_max_gain;
+    /* Optional install screen provider hooks; forwarded unchanged to the
+     * assembly ops with the provider context. Missing hooks leave install
+     * actions unavailable and writes disabled. */
+    int (*install_boot_info)(void *,
+                             struct jr_assembly407_install_boot_info *);
+    int (*install_action)(void *, int action);
     /* Temperature sensor and safe-shutdown hooks. */
     int (*thermal_read)(void *, int32_t *millic);
     void (*thermal_shutdown)(void *);

@@ -148,6 +148,21 @@ static int profile_button_read(void *ctx)
     return p->cfg.button_read(p->cfg.ctx);
 }
 
+static int profile_install_boot_info(
+    void *ctx, struct jr_assembly407_install_boot_info *out)
+{
+    struct jr_boardprofile407 *p = ctx;
+    if (!p || !p->cfg.install_boot_info) return 0;
+    return p->cfg.install_boot_info(p->cfg.ctx, out);
+}
+
+static int profile_install_action(void *ctx, int action)
+{
+    struct jr_boardprofile407 *p = ctx;
+    if (!p || !p->cfg.install_action) return -1;
+    return p->cfg.install_action(p->cfg.ctx, action);
+}
+
 static int profile_volume_keys_read(void *ctx)
 {
     struct jr_boardprofile407 *p = ctx;
@@ -491,6 +506,10 @@ int jr_boardprofile407_init(struct jr_boardprofile407 *p,
     o->button_read = profile_button_read;
     o->button_debounce_ms = cfg->button_debounce_ms;
     o->button_long_ms = cfg->button_long_ms;
+    o->install_boot_info = cfg->install_boot_info ?
+        profile_install_boot_info : NULL;
+    o->install_action = cfg->install_action ?
+        profile_install_action : NULL;
     o->volume_keys_read = profile_volume_keys_read;
     o->volume_debounce_ms = cfg->volume_debounce_ms;
     o->volume_step = cfg->volume_step;

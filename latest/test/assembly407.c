@@ -285,7 +285,7 @@ struct fake {
     int ir_boot_trial_seen, ir_trial_seen, ir_last_op_seen;
     int ir_check_failed_seen, ir_action_failed_seen;
     int ir_export_seen, ir_report_saved_seen, ir_export_failed_seen;
-    int ir_export_unavailable_seen;
+    int ir_export_unavailable_seen, ir_state_changed_seen;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -1114,7 +1114,8 @@ static void screen_text(void *ctx, int x, int y, const char *text,
         f.ir_action_unavail_seen = 1;
     if (!strcmp(text, "TOUCH CALLBACK MISSING"))
         f.ir_touch_missing_seen = 1;
-    if (!strcmp(text, "READY TO INSTALL")) f.ir_ready_seen = 1;
+    if (!strcmp(text, "FILE VERIFIED")) f.ir_ready_seen = 1;
+    if (!strcmp(text, "STATE CHANGED")) f.ir_state_changed_seen = 1;
     if (!strcmp(text, "BOOT: trial slot=1")) f.ir_boot_trial_seen = 1;
     if (strstr(text, "TRIAL: 1/3")) f.ir_trial_seen = 1;
     if (strstr(text, "LAST OP: init: ok")) f.ir_last_op_seen = 1;
@@ -13708,7 +13709,7 @@ static void test_install_screen_and_combo(void)
     assert(jr_assembly407_install_screen_open(&a) == 1);
     assert(jr_assembly407_install_screen_running(&a) &&
            a.display.idle_inhibited);
-    assert(f.ir_header_seen && f.ir_verify_seen && f.ir_restore_seen &&
+    assert(f.ir_header_seen && f.ir_verify_seen &&
            f.ir_exit_seen && f.ir_refresh_seen && f.ir_export_seen);
     assert(f.ir_last_op_seen && f.ir_boot_trial_seen && f.ir_trial_seen);
     assert(f.ir_no_package_seen);
@@ -13719,7 +13720,8 @@ static void test_install_screen_and_combo(void)
            a.installscreen.snapshot.state == 1 &&
            a.installscreen.snapshot.boot_attempts == 1 &&
            a.installscreen.snapshot.boot_limit == 3);
-    assert(a.installscreen.snapshot.action_available);
+    assert(!a.installscreen.snapshot.package_parsed);
+    assert(!a.installscreen.snapshot.action_available);
     assert(a.installscreen.snapshot.log_available &&
            a.installscreen.snapshot.event_count == events + 1);
     assert(a.installscreen.snapshot.op_valid &&
@@ -13750,6 +13752,10 @@ static void test_install_screen_and_combo(void)
     assert(a.installscreen.snapshot.check_result ==
            JR_ASSEMBLY407_INSTALL_CHECK_OK);
     assert(!strcmp(a.installscreen.snapshot.check_message, "ready"));
+    assert(a.installscreen.snapshot.package_parsed &&
+           a.installscreen.snapshot.action_available);
+    assert(f.ir_restore_seen && f.ir_ready_seen);
+    assert(jr_assembly407_install_package_verified(&a) == 1);
     assert(jr_assembly407_install_screen_running(&a));
 
     /* EXPORT REPORT writes the install readiness report from the screen and
@@ -13894,6 +13900,28 @@ static void test_install_screen_and_combo(void)
                JR_EVENTLOG407_EVENT_INSTALL_WRITE_OK &&
            rows[count - 1].code == 0);
 
+    /* Action confirmation is cancelled when media identity or boot state
+     * changes between the two taps. */
+    install_screen_tap(ax, ay);
+    assert(a.installscreen.action_armed &&
+           a.installscreen.action_attempts == 3);
+    a.install_package_crc32 ^= 1u;
+    install_screen_tap(ax, ay);
+    assert(!a.installscreen.action_armed &&
+           a.installscreen.action_attempts == 3 &&
+           f.install_action_calls == 3 &&
+           a.installscreen.feedback == -1 &&
+           f.ir_state_changed_seen);
+    a.install_package_crc32 ^= 1u;
+    install_screen_tap(ax, ay);
+    assert(a.installscreen.action_armed);
+    f.install_boot.boot_attempts++;
+    install_screen_tap(ax, ay);
+    assert(!a.installscreen.action_armed &&
+           a.installscreen.action_attempts == 3 &&
+           f.install_action_calls == 3);
+    f.install_boot.boot_attempts--;
+
     /* OEM key exits the screen without changing OEM state or rear camera. */
     int stage = jr_oem407_stage(&a.oem);
     int rear = f.rear;
@@ -13937,6 +13965,36 @@ static void test_install_screen_and_combo(void)
     assert(f.ir_touch_missing_seen);
     assert(jr_assembly407_install_screen_update(&a) == 1);
     assert(jr_assembly407_install_screen_close(&a) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing boot-info callback or failed boot read disables the write
+     * action and reports it unavailable. */
+    reset_env();
+    setup_install_screen_ops();
+    ops.install_boot_info = NULL;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_install_screen_open(&a) == 1);
+    assert(!a.installscreen.snapshot.action_available);
+    int ax4 = a.installscreen.action_x + a.installscreen.action_w / 2;
+    int ay4 = a.installscreen.action_y + a.installscreen.action_h / 2;
+    install_screen_tap(ax4, ay4);
+    assert(a.installscreen.action_unavailable == 1 &&
+           a.installscreen.action_attempts == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    reset_env();
+    setup_install_screen_ops();
+    f.install_boot_result = 0;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_install_screen_open(&a) == 1);
+    assert(!a.installscreen.snapshot.action_available &&
+           !a.installscreen.snapshot.boot_info_valid);
     assert(jr_assembly407_shutdown(&a) == 0);
 
     reset_env();

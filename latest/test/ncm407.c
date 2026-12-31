@@ -493,6 +493,15 @@ static struct jr_ncm407 ncm;
 static struct jr_net407 net;
 static struct fake link;
 
+static struct jr_ncm407_tcp_conn *conn_for_port(uint16_t remote_port)
+{
+    for (unsigned i = 0; i < JR_NCM407_TCP_CONNECTIONS; i++)
+        if (ncm.conns[i].active &&
+            ncm.conns[i].remote_port == remote_port)
+            return &ncm.conns[i];
+    return NULL;
+}
+
 int main(void)
 {
     struct jr_device_stream stream;
@@ -856,6 +865,113 @@ int main(void)
     parse_sent_tcp(&link, link.sent_count - 1, &t);
     assert((t.flags & 0x10) && t.ack == 3002);
     rhb->tcp_close(rhb->ctx, conn3);
+
+    /* Zero advertised window pauses sending; a window update reopens it. */
+    clear_sent(&link);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40004, 8080, 4000, 0, 0x02, 0, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(rhb->tcp_accept(rhb->ctx, listener, 0) == NULL);
+    parse_sent_tcp(&link, 0, &t);
+    uint32_t iss4 = t.seq;
+    clear_sent(&link);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40004, 8080, 4001, iss4 + 1, 0x10, 0, NULL, 0);
+    queue_frame(&link, frame, flen);
+    void *conn4 = rhb->tcp_accept(rhb->ctx, listener, 10);
+    assert(conn4 && link.sent_count == 0);
+    struct jr_ncm407_tcp_conn *c4 = conn_for_port(40004);
+    assert(c4 && c4->peer_wnd == 0);
+    clear_sent(&link);
+    assert(rhb->tcp_write(rhb->ctx, conn4, (const uint8_t *)"PAUSED", 6) == 1);
+    assert(link.sent_count == 0 && c4->tx_len == 6 && c4->tx_sent == 0);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40004, 8080, 4001, iss4 + 1, 0x10, 4096, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(jr_ncm407_poll(&ncm, 0) >= 0);
+    assert(link.sent_count >= 1 && c4->tx_sent == 6);
+    parse_sent_tcp(&link, link.sent_count - 1, &t);
+    assert(t.seq == iss4 + 1 && t.payload_len == 6 &&
+           !memcmp(t.payload, "PAUSED", 6));
+    rhb->tcp_close(rhb->ctx, conn4);
+
+    /* Partial window send, reject an ACK beyond transmitted bytes, keep
+     * queued data and send it after the valid partial ACK. */
+    clear_sent(&link);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40005, 8080, 5000, 0, 0x02, 3, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(rhb->tcp_accept(rhb->ctx, listener, 0) == NULL);
+    parse_sent_tcp(&link, 0, &t);
+    uint32_t iss5 = t.seq;
+    clear_sent(&link);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40005, 8080, 5001, iss5 + 1, 0x10, 3, NULL, 0);
+    queue_frame(&link, frame, flen);
+    void *conn5 = rhb->tcp_accept(rhb->ctx, listener, 10);
+    assert(conn5);
+    struct jr_ncm407_tcp_conn *c5 = conn_for_port(40005);
+    assert(c5 && c5->peer_wnd == 3);
+    clear_sent(&link);
+    assert(rhb->tcp_write(rhb->ctx, conn5, (const uint8_t *)"ABCDEF", 6) == 1);
+    assert(link.sent_count == 1);
+    parse_sent_tcp(&link, 0, &t);
+    assert(t.seq == iss5 + 1 && t.payload_len == 3 &&
+           !memcmp(t.payload, "ABC", 3));
+    assert(c5->tx_len == 6 && c5->tx_sent == 3);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40005, 8080, 5001, iss5 + 7, 0x10, 3, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(jr_ncm407_poll(&ncm, 0) >= 0);
+    assert(c5->tx_len == 6 && c5->tx_sent == 3);
+    clear_sent(&link);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40005, 8080, 5001, iss5 + 4, 0x10, 3, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(jr_ncm407_poll(&ncm, 0) >= 0);
+    assert(link.sent_count == 1 && c5->tx_len == 3);
+    parse_sent_tcp(&link, 0, &t);
+    assert(t.seq == iss5 + 4 && t.payload_len == 3 &&
+           !memcmp(t.payload, "DEF", 3));
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40005, 8080, 5001, iss5 + 7, 0x10, 4096, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(jr_ncm407_poll(&ncm, 0) >= 0);
+    assert(c5->tx_len == 0 && c5->tx_sent == 0);
+    rhb->tcp_close(rhb->ctx, conn5);
+
+    /* ACK sequence comparison handles 32-bit wraparound. */
+    clear_sent(&link);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40006, 8080, 6000, 0, 0x02, 4096, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(rhb->tcp_accept(rhb->ctx, listener, 0) == NULL);
+    parse_sent_tcp(&link, 0, &t);
+    uint32_t iss6 = t.seq;
+    clear_sent(&link);
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40006, 8080, 6001, iss6 + 1, 0x10, 4096, NULL, 0);
+    queue_frame(&link, frame, flen);
+    void *conn6 = rhb->tcp_accept(rhb->ctx, listener, 10);
+    assert(conn6);
+    struct jr_ncm407_tcp_conn *c6 = conn_for_port(40006);
+    assert(c6);
+    c6->snd_una = 0xfffffffeu;
+    c6->snd_nxt = 0xfffffffeu;
+    c6->tx_len = 0;
+    c6->tx_sent = 0;
+    clear_sent(&link);
+    assert(rhb->tcp_write(rhb->ctx, conn6, (const uint8_t *)"WRAP", 4) == 1);
+    assert(link.sent_count == 1);
+    parse_sent_tcp(&link, 0, &t);
+    assert(t.seq == 0xfffffffeu && t.payload_len == 4 &&
+           !memcmp(t.payload, "WRAP", 4));
+    flen = build_tcp_frame(frame, peer2_mac, ncm.mac, peer2_ip, ncm.ipv6,
+                           40006, 8080, 6001, 2u, 0x10, 4096, NULL, 0);
+    queue_frame(&link, frame, flen);
+    assert(jr_ncm407_poll(&ncm, 0) >= 0);
+    assert(c6->tx_len == 0 && c6->tx_sent == 0 && c6->snd_una == 2u);
+    rhb->tcp_close(rhb->ctx, conn6);
 
     /* Abort wakes a blocked accept instead of waiting for its timeout. */
     int wakes = link.wake_calls;
