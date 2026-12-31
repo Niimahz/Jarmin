@@ -133,6 +133,7 @@ static int touch_read_cb(void *ctx, uint16_t *x, uint16_t *y, int *pressed)
     assert(ctx == &f && x && y && pressed);
     if (!f.touch_available) return 0;
     if (f.touch_fail) return -1;
+    f.touch_available = 0;
     *x = f.touch_x;
     *y = f.touch_y;
     *pressed = f.touch_pressed;
@@ -383,6 +384,7 @@ static void test_refresh_touch_and_timeout(void)
     f.touch_y = (uint16_t)ry;
     f.touch_pressed = 1;
     assert(jr_usbalertscreen407_update(&screen) == 1);
+    f.touch_available = 1;
     f.touch_pressed = 0;
     f.touch_x = 4;
     f.touch_y = 4;
@@ -393,15 +395,19 @@ static void test_refresh_touch_and_timeout(void)
            screen.snapshot.active_alerts == 0);
 
     /* A tap elsewhere does not re-read. */
+    f.touch_available = 1;
     f.touch_x = 4;
     f.touch_y = 4;
     f.touch_pressed = 1;
     f.now = 3000;
     assert(jr_usbalertscreen407_update(&screen) == 1);
+    f.touch_available = 1;
     f.touch_pressed = 0;
+    assert(jr_usbalertscreen407_update(&screen) == 1);
     assert(screen.refreshes == 2);
 
     /* Touch read errors surface as -1 without closing the screen. */
+    f.touch_available = 1;
     f.touch_fail = 1;
     assert(jr_usbalertscreen407_update(&screen) == -1);
     assert(screen.touch_errors == 1 && jr_usbalertscreen407_running(&screen));
