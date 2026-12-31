@@ -187,6 +187,16 @@ static void displaytest_report_event(struct jr_assembly407 *a, int result)
                       result);
 }
 
+static void usbmonitor_report_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_USBMONITORREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBMONITOR_REPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBMONITOR_REPORT_ERROR,
+                      result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -1261,6 +1271,51 @@ static int usbmonitor_collect(
         ev->repeat = records[i].repeat;
     }
     return 1;
+}
+
+static void usbmonitor_report_fill(
+    const struct jr_assembly407 *a,
+    struct jr_usbmonitorreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    const struct jr_usbmonitorscreen407_snapshot *s =
+        &a->usbmonitorscreen.snapshot;
+    out->monitor_enabled = s->monitor_enabled ? 1 : 0;
+    out->log_available = s->log_available ? 1 : 0;
+    out->log_corrupt = s->log_corrupt ? 1 : 0;
+    for (unsigned slot = 0; slot < JR_USBMONITORSCREEN407_PORTS; slot++)
+        out->ports[slot] = s->ports[slot];
+    out->event_count = s->event_count;
+    if (out->event_count > JR_USBMONITORSCREEN407_MAX_EVENTS)
+        out->event_count = JR_USBMONITORSCREEN407_MAX_EVENTS;
+    for (unsigned i = 0; i < out->event_count; i++)
+        out->events[i] = s->events[i];
+    out->checked_ms = a->usbmonitorscreen.last_refresh_ms;
+    out->have_time = a->usbmonitorscreen.have_time;
+}
+
+static int usbmonitor_screen_export(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->usbmonitorscreen_enabled) return -1;
+    if (!a->usbmonitorreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        usbmonitor_report_event(a, JR_USBMONITORREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_USBMONITORREPORT407_PATH_MAX];
+    if (!jr_usbmonitorreport407_path(a->ops->backup_path, path,
+                                     sizeof path)) {
+        usbmonitor_report_event(a, JR_USBMONITORREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_usbmonitorreport407_data data;
+    usbmonitor_report_fill(a, &data);
+    int result = jr_usbmonitorreport407_export(&a->usbmonitorreport, &data,
+                                               path);
+    usbmonitor_report_event(a, result);
+    if (result == JR_USBMONITORREPORT407_OK) return 1;
+    return result == JR_USBMONITORREPORT407_ERR_INPUT ? -1 : 0;
 }
 
 static void usbdiag_report_fill(const struct jr_assembly407 *a,
@@ -3706,6 +3761,7 @@ static int prepare_usbmonitorscreen(struct jr_assembly407 *a,
     o->time_ms = screen_clock_configured(ops) ?
         platform_selftest_time_ms : NULL;
     o->collect = usbmonitor_collect;
+    o->export_report = usbmonitor_screen_export;
     o->timeout_ms = ops->usbmonitor_screen_timeout_ms;
     if (jr_usbmonitorscreen407_init(&a->usbmonitorscreen, o) != 0) return 0;
     a->usbmonitorscreen_enabled = 1;
@@ -3879,6 +3935,20 @@ static int prepare_displaytestreport(struct jr_assembly407 *a,
     o->close_write = platform_backup_close_write;
     if (jr_displaytestreport407_init(&a->displaytestreport, o) == 0)
         a->displaytestreport_enabled = 1;
+    return 1;
+}
+
+static int prepare_usbmonitorreport(struct jr_assembly407 *a,
+                                     const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_usbmonitorreport407_ops *o = &a->usbmonitorreport_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_usbmonitorreport407_init(&a->usbmonitorreport, o) == 0)
+        a->usbmonitorreport_enabled = 1;
     return 1;
 }
 
@@ -4145,6 +4215,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_displaytestreport(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
                     "assembly-displaytest-report");
+    if (!prepare_usbmonitorreport(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-usbmonitor-report");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))

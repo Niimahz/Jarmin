@@ -8,7 +8,8 @@
  * "FRONT (SLOT 1)" each with a coloured status icon and rows for the last
  * result, last check time, probe count, transition count and error count, a
  * "RECENT TRANSITIONS" list of the newest port transition events from the
- * event log, a bottom touch REFRESH button and the OEM exit hint. It only
+ * event log, a report export feedback line, bottom touch "EXPORT REPORT" and
+ * "REFRESH" buttons and the OEM exit hint. It only
  * displays periodic monitor snapshots and read-only event-log data, closes
  * through the assembly API/OEM key or timeout when a platform clock is
  * available and never blocks OEM return. Missing snapshot callbacks, monitor,
@@ -52,6 +53,13 @@ struct jr_usbmonitorscreen407_snapshot {
         events[JR_USBMONITORSCREEN407_MAX_EVENTS];
 };
 
+enum jr_usbmonitorscreen407_feedback {
+    JR_USBMONITORSCREEN407_FEEDBACK_READY = 0,
+    JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_OK = 1,
+    JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_FAILED = 2,
+    JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE = 3
+};
+
 struct jr_usbmonitorscreen407_ops {
     void *ctx;
     unsigned width, height;
@@ -71,6 +79,9 @@ struct jr_usbmonitorscreen407_ops {
     /* Optional snapshot provider: fill both port monitor rows and recent port
      * transition events; returns 1 when filled, 0 unavailable. */
     int (*collect)(void *, struct jr_usbmonitorscreen407_snapshot *out);
+    /* Optional monitor report export: 1 on success, 0 on USB file error,
+     * -1 when the USB path or file callbacks are unavailable. */
+    int (*export_report)(void *);
     uint32_t timeout_ms;
 };
 
@@ -80,10 +91,13 @@ struct jr_usbmonitorscreen407 {
     unsigned width, height;
     uint32_t opened_ms, last_refresh_ms, timeout_ms;
     int have_time, available;
+    int feedback;
     struct jr_usbmonitorscreen407_snapshot snapshot;
     int refresh_x, refresh_y, refresh_w, refresh_h;
+    int export_x, export_y, export_w, export_h;
     unsigned refreshes, renders, present_errors;
     unsigned touch_events, touch_errors, collect_errors, timeouts;
+    unsigned export_attempts, export_ok, export_errors, export_unavailable;
 };
 
 int jr_usbmonitorscreen407_init(struct jr_usbmonitorscreen407 *,
@@ -97,4 +111,5 @@ int jr_usbmonitorscreen407_refresh(struct jr_usbmonitorscreen407 *);
  * timed out, -1 on invalid input or touch-read error. */
 int jr_usbmonitorscreen407_update(struct jr_usbmonitorscreen407 *);
 int jr_usbmonitorscreen407_running(const struct jr_usbmonitorscreen407 *);
+int jr_usbmonitorscreen407_feedback(const struct jr_usbmonitorscreen407 *);
 #endif

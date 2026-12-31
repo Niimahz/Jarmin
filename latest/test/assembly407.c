@@ -128,6 +128,8 @@ struct fake {
     int um_errors0_seen, um_errors1_seen;
     int um_recent_seen, um_event_front_err_seen, um_event_dash_err_seen;
     int um_event_front_ok_seen, um_event_dash_ok_seen;
+    int um_export_label_seen, um_report_saved_seen, um_export_failed_seen;
+    int um_unconfigured_seen;
     unsigned dt_red_clears, dt_green_clears, dt_blue_clears;
     unsigned dt_white_clears, dt_black_clears;
     int ud_green_circles, ud_red_circles, ud_yellow_circles;
@@ -206,6 +208,14 @@ struct fake {
     int backup_displaytest_close_write_calls;
     int backup_displaytest_open_write_fail, backup_displaytest_write_fail;
     int backup_writing_displaytest;
+    uint8_t backup_usbmonitor_data[JR_USBMONITORREPORT407_PACKAGE_SIZE];
+    size_t backup_usbmonitor_length;
+    int backup_usbmonitor_present;
+    int backup_usbmonitor_open_write_calls;
+    int backup_usbmonitor_write_calls;
+    int backup_usbmonitor_close_write_calls;
+    int backup_usbmonitor_open_write_fail, backup_usbmonitor_write_fail;
+    int backup_writing_usbmonitor;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -905,6 +915,10 @@ static void screen_text(void *ctx, int x, int y, const char *text,
         f.um_event_front_ok_seen = 1;
     if (!strcmp(text, "DASHBOARD: ok T=1000ms"))
         f.um_event_dash_ok_seen = 1;
+    if (!strcmp(text, "EXPORT REPORT")) f.um_export_label_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.um_report_saved_seen = 1;
+    if (!strcmp(text, "EXPORT FAILED")) f.um_export_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.um_unconfigured_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -923,6 +937,7 @@ static int backup_path_kind(const char *path)
                     !strcmp(path, "settings.bak.selftest") ||
                     !strcmp(path, "settings.bak.usbdiag") ||
                     !strcmp(path, "settings.bak.displaytest") ||
+                    !strcmp(path, "settings.bak.usbmonitor") ||
                     !strcmp(path, "settings.bak.diag")));
     if (!strcmp(path, "settings.bak.prev")) return 1;
     if (!strcmp(path, "settings.bak.log")) return 2;
@@ -931,6 +946,7 @@ static int backup_path_kind(const char *path)
     if (!strcmp(path, "settings.bak.usbdiag")) return 5;
     if (!strcmp(path, "settings.bak.diag")) return 6;
     if (!strcmp(path, "settings.bak.displaytest")) return 7;
+    if (!strcmp(path, "settings.bak.usbmonitor")) return 8;
     return 0;
 }
 
@@ -945,6 +961,14 @@ static int backup_open_write(void *ctx, const char *path)
     f.backup_writing_usbdiag = kind == 5;
     f.backup_writing_diag = kind == 6;
     f.backup_writing_displaytest = kind == 7;
+    f.backup_writing_usbmonitor = kind == 8;
+    if (kind == 8) {
+        f.backup_usbmonitor_open_write_calls++;
+        if (f.backup_usbmonitor_open_write_fail) return 0;
+        f.backup_usbmonitor_length = 0;
+        f.backup_usbmonitor_present = 0;
+        return 1;
+    }
     if (kind == 7) {
         f.backup_displaytest_open_write_calls++;
         if (f.backup_displaytest_open_write_fail) return 0;
@@ -1005,6 +1029,15 @@ static int backup_open_write(void *ctx, const char *path)
 static int backup_write(void *ctx, const uint8_t *data, size_t length)
 {
     assert(ctx == &f && data);
+    if (f.backup_writing_usbmonitor) {
+        f.backup_usbmonitor_write_calls++;
+        if (f.backup_usbmonitor_write_fail) return 0;
+        assert(length <= sizeof f.backup_usbmonitor_data);
+        memcpy(f.backup_usbmonitor_data, data, length);
+        f.backup_usbmonitor_length = length;
+        f.backup_usbmonitor_present = 1;
+        return 1;
+    }
     if (f.backup_writing_displaytest) {
         f.backup_displaytest_write_calls++;
         if (f.backup_displaytest_write_fail) return 0;
@@ -1079,7 +1112,8 @@ static int backup_write(void *ctx, const uint8_t *data, size_t length)
 static void backup_close_write(void *ctx)
 {
     assert(ctx == &f);
-    if (f.backup_writing_displaytest) f.backup_displaytest_close_write_calls++;
+    if (f.backup_writing_usbmonitor) f.backup_usbmonitor_close_write_calls++;
+    else if (f.backup_writing_displaytest) f.backup_displaytest_close_write_calls++;
     else if (f.backup_writing_diag) f.backup_diag_close_write_calls++;
     else if (f.backup_writing_usbdiag) f.backup_usbdiag_close_write_calls++;
     else if (f.backup_writing_selftest) f.backup_selftest_close_write_calls++;
@@ -9503,6 +9537,281 @@ static void test_usbmonitor_screen(void)
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
+static void test_usbmonitor_report_export(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* EXPORT REPORT writes the live monitor snapshot (both port cards and
+     * the recent transition list) as a versioned CRC32 package next to
+     * backup_path, shows feedback, logs the event and leaves REFRESH,
+     * closing and OEM return working. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.usbmonitor_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usbmonitorscreen_enabled && a.usbmonitorreport_enabled &&
+           a.dashboard_monitor_enabled && a.eventlog_enabled &&
+           a.backup_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[1] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(jr_assembly407_usbmonitor_screen_open(&a) == 1);
+    assert(f.um_export_label_seen);
+    int ex = a.usbmonitorscreen.export_x + a.usbmonitorscreen.export_w / 2;
+    int ey = a.usbmonitorscreen.export_y + a.usbmonitorscreen.export_h / 2;
+    int rx = a.usbmonitorscreen.refresh_x +
+        a.usbmonitorscreen.refresh_w / 2;
+    int ry = a.usbmonitorscreen.refresh_y +
+        a.usbmonitorscreen.refresh_h / 2;
+    assert(ex > 0 && ey > 0 && rx > ex && ry > 0);
+    unsigned events = jr_assembly407_eventlog_count(&a);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    unsigned refreshes = a.usbmonitorscreen.refreshes;
+    int route_calls = f.usb_route_calls;
+    f.usb_cfg_writes = 0;
+    f.usb_pulls = 0;
+    f.usb_drains = 0;
+    f.usb_restores = 0;
+    usbmonitor_screen_tap(ex, ey);
+    assert(a.usbmonitorreport.exports == 1 &&
+           a.usbmonitorreport.errors == 0);
+    assert(jr_usbmonitorscreen407_feedback(&a.usbmonitorscreen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_OK);
+    assert(f.um_report_saved_seen);
+    assert(a.usbmonitorscreen.export_attempts == 1 &&
+           a.usbmonitorscreen.export_ok == 1 &&
+           a.usbmonitorscreen.export_errors == 0 &&
+           a.usbmonitorscreen.export_unavailable == 0);
+    assert(f.backup_usbmonitor_open_write_calls == 1 &&
+           f.backup_usbmonitor_write_calls == 1 &&
+           f.backup_usbmonitor_close_write_calls == 1 &&
+           f.backup_usbmonitor_present);
+    assert(f.backup_usbmonitor_length ==
+           JR_USBMONITORREPORT407_PACKAGE_SIZE);
+    const uint8_t *blob = f.backup_usbmonitor_data;
+    const struct jr_usbmonitorscreen407_snapshot *snap =
+        &a.usbmonitorscreen.snapshot;
+    assert(blob[0] == 'J' && blob[1] == 'U' && blob[2] == 'M' &&
+           blob[3] == '1');
+    assert(blob[4] == JR_USBMONITORREPORT407_VERSION);
+    assert(blob[5] == JR_USBMONITORSCREEN407_PORTS);
+    assert(blob[6] == JR_USBMONITORSCREEN407_MAX_EVENTS);
+    assert(blob[7] == 0x0B);
+    assert(diag_u32(blob + 8) == 2000);
+    const uint8_t *body = blob + JR_USBMONITORREPORT407_HEADER_SIZE;
+    assert(diag_u32(body) == snap->event_count && snap->event_count >= 1);
+    const uint8_t *entry = body + JR_USBMONITORREPORT407_EVENT_COUNT_SIZE;
+    for (unsigned slot = 0; slot < JR_USBMONITORSCREEN407_PORTS; slot++) {
+        const struct jr_usbmonitorscreen407_port *p = &snap->ports[slot];
+        assert(entry[0] == slot &&
+               entry[1] == (p->have_sample ? 1 : 0) &&
+               entry[2] == (uint8_t)p->state);
+        assert(diag_u32(entry + 4) == p->last_ms);
+        assert(diag_u32(entry + 8) == p->probes);
+        assert(diag_u32(entry + 12) == p->transitions);
+        assert(diag_u32(entry + 16) == p->errors);
+        entry += JR_USBMONITORREPORT407_PORT_SIZE;
+    }
+    for (unsigned i = 0; i < snap->event_count; i++) {
+        const struct jr_usbmonitorscreen407_event *ev = &snap->events[i];
+        assert(entry[0] == (uint8_t)ev->port &&
+               entry[1] == (uint8_t)ev->state &&
+               entry[2] == (ev->have_time ? 1 : 0));
+        assert(diag_u32(entry + 4) == ev->timestamp &&
+               diag_u32(entry + 8) == ev->repeat);
+        entry += JR_USBMONITORREPORT407_EVENT_SIZE;
+    }
+    assert(snap->ports[0].state == JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           snap->ports[1].state == JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR &&
+           snap->ports[1].errors == 1);
+    assert(a.usbmonitorscreen.refreshes == refreshes &&
+           f.usb_route_calls == route_calls);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
+    int count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBMONITOR_REPORT_OK &&
+           rows[count - 1].code == 0);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    /* USB open/write failures show the clear feedback, log the error and
+     * do not stop REFRESH. */
+    f.backup_usbmonitor_open_write_fail = 1;
+    usbmonitor_screen_tap(ex, ey);
+    assert(a.usbmonitorreport.exports == 1 &&
+           a.usbmonitorreport.errors == 1);
+    assert(jr_usbmonitorscreen407_feedback(&a.usbmonitorscreen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_FAILED);
+    assert(f.um_export_failed_seen);
+    assert(a.usbmonitorscreen.export_attempts == 2 &&
+           a.usbmonitorscreen.export_errors == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBMONITOR_REPORT_ERROR &&
+           rows[count - 1].code == JR_USBMONITORREPORT407_ERR_FILE &&
+           rows[count - 1].repeat == 1);
+    f.backup_usbmonitor_open_write_fail = 0;
+    f.backup_usbmonitor_write_fail = 1;
+    usbmonitor_screen_tap(ex, ey);
+    assert(a.usbmonitorreport.exports == 1 &&
+           a.usbmonitorreport.errors == 2);
+    assert(jr_usbmonitorscreen407_feedback(&a.usbmonitorscreen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_FAILED);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBMONITOR_REPORT_ERROR &&
+           rows[count - 1].code == JR_USBMONITORREPORT407_ERR_FILE &&
+           rows[count - 1].repeat == 2);
+    f.backup_usbmonitor_write_fail = 0;
+    usbmonitor_screen_tap(ex, ey);
+    assert(a.usbmonitorreport.exports == 2 &&
+           a.usbmonitorreport.errors == 2);
+    assert(jr_usbmonitorscreen407_feedback(&a.usbmonitorscreen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_OK);
+
+    /* REFRESH keeps working after USB errors and OEM exit still closes the
+     * screen without changing OEM/audio state. */
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 3000;
+    usbmonitor_screen_tap(rx, ry);
+    assert(a.usbmonitorscreen.refreshes == refreshes + 1);
+    assert(jr_assembly407_usbmonitor_screen_running(&a));
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_usbmonitor_screen_running(&a) &&
+           !a.display.idle_inhibited);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup path: clear on-screen message, no write, failure
+     * logged, REFRESH and closing still work. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_path = "";
+    ops.dashboard_monitor_ms = 1000;
+    ops.usbmonitor_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usbmonitorscreen_enabled && !a.usbmonitorreport_enabled &&
+           a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_usbmonitor_screen_open(&a) == 1);
+    events = jr_assembly407_eventlog_count(&a);
+    stage = jr_oem407_stage(&a.oem);
+    ex = a.usbmonitorscreen.export_x + a.usbmonitorscreen.export_w / 2;
+    ey = a.usbmonitorscreen.export_y + a.usbmonitorscreen.export_h / 2;
+    rx = a.usbmonitorscreen.refresh_x + a.usbmonitorscreen.refresh_w / 2;
+    ry = a.usbmonitorscreen.refresh_y + a.usbmonitorscreen.refresh_h / 2;
+    f.um_unconfigured_seen = 0;
+    usbmonitor_screen_tap(ex, ey);
+    assert(a.usbmonitorscreen.export_attempts == 1 &&
+           a.usbmonitorscreen.export_unavailable == 1 &&
+           a.usbmonitorscreen.export_ok == 0 &&
+           a.usbmonitorscreen.export_errors == 0);
+    assert(jr_usbmonitorscreen407_feedback(&a.usbmonitorscreen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.um_unconfigured_seen);
+    assert(f.backup_usbmonitor_open_write_calls == 0);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBMONITOR_REPORT_ERROR &&
+           rows[count - 1].code == JR_USBMONITORREPORT407_ERR_INPUT);
+    refreshes = a.usbmonitorscreen.refreshes;
+    usbmonitor_screen_tap(rx, ry);
+    assert(a.usbmonitorscreen.refreshes == refreshes + 1);
+    assert(jr_assembly407_usbmonitor_screen_running(&a));
+    assert(jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing USB file callbacks: clear message, no write, OEM intact. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    ops.backup_path = NULL;
+    ops.dashboard_monitor_ms = 1000;
+    ops.usbmonitor_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.backup_enabled && !a.usbmonitorreport_enabled &&
+           a.usbmonitorscreen_enabled && a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_usbmonitor_screen_open(&a) == 1);
+    events = jr_assembly407_eventlog_count(&a);
+    stage = jr_oem407_stage(&a.oem);
+    ex = a.usbmonitorscreen.export_x + a.usbmonitorscreen.export_w / 2;
+    ey = a.usbmonitorscreen.export_y + a.usbmonitorscreen.export_h / 2;
+    f.um_unconfigured_seen = 0;
+    usbmonitor_screen_tap(ex, ey);
+    assert(a.usbmonitorscreen.export_attempts == 1 &&
+           a.usbmonitorscreen.export_unavailable == 1);
+    assert(jr_usbmonitorscreen407_feedback(&a.usbmonitorscreen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.um_unconfigured_seen);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBMONITOR_REPORT_ERROR &&
+           rows[count - 1].code == JR_USBMONITORREPORT407_ERR_INPUT);
+    assert(jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_dashboard_monitor(void)
 {
     struct jr_boot407_status st;
@@ -9944,6 +10253,7 @@ int main(void)
     test_displaytest_screen();
     test_displaytest_report_export();
     test_usbmonitor_screen();
+    test_usbmonitor_report_export();
     test_dashboard_monitor();
     test_eventlog_integration();
     test_eventlog_backup_restore();

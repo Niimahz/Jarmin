@@ -23,6 +23,9 @@ struct fake {
     int probes4_seen, probes3_seen, trans2_seen, trans1_seen;
     int errors1_seen, errors0_seen, errors3_seen;
     int recent_seen, event_dash_err_seen, event_front_ok_seen;
+    int export_result, export_calls;
+    int export_label_seen, report_saved_seen, export_failed_seen;
+    int unconfigured_seen;
 };
 
 static struct fake f;
@@ -41,6 +44,8 @@ static void clear_seen(void)
     f.probes4_seen = f.probes3_seen = f.trans2_seen = f.trans1_seen = 0;
     f.errors1_seen = f.errors0_seen = f.errors3_seen = 0;
     f.recent_seen = f.event_dash_err_seen = f.event_front_ok_seen = 0;
+    f.export_label_seen = f.report_saved_seen = f.export_failed_seen = 0;
+    f.unconfigured_seen = 0;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -113,6 +118,10 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
         f.event_dash_err_seen = 1;
     if (!strcmp(text, "FRONT: ok x2 T=1000ms"))
         f.event_front_ok_seen = 1;
+    if (!strcmp(text, "EXPORT REPORT")) f.export_label_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
+    if (!strcmp(text, "EXPORT FAILED")) f.export_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.unconfigured_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -148,6 +157,13 @@ static int collect_cb(void *ctx, struct jr_usbmonitorscreen407_snapshot *out)
     if (!f.collect_result) return 0;
     *out = f.snap;
     return 1;
+}
+
+static int export_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.export_calls++;
+    return f.export_result;
 }
 
 static void fill_snapshot(void)
@@ -197,9 +213,11 @@ static void reset_fake(void)
     ops.touch_read = touch_read_cb;
     ops.time_ms = time_cb;
     ops.collect = collect_cb;
+    ops.export_report = export_cb;
     ops.timeout_ms = 5000;
     f.now = 1000;
     f.collect_result = 1;
+    f.export_result = 1;
     fill_snapshot();
 }
 
@@ -394,12 +412,91 @@ static void test_missing_messages_and_timeout(void)
     assert(screen.touch_errors == 1);
 }
 
+static void test_export_report_button(void)
+{
+    /* EXPORT REPORT calls the callback and shows success feedback while the
+     * snapshot, REFRESH and close behaviour stay unchanged. */
+    reset_fake();
+    assert(jr_usbmonitorscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_READY);
+    assert(jr_usbmonitorscreen407_feedback(NULL) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_READY);
+    assert(jr_usbmonitorscreen407_open(&screen) == 1);
+    assert(f.export_label_seen);
+    int ex = screen.export_x + screen.export_w / 2;
+    int ey = screen.export_y + screen.export_h / 2;
+    assert(ex > 0 && ey > 0 && screen.export_w > 0 &&
+           screen.export_h > 0);
+    unsigned collect_before = (unsigned)f.collect_calls;
+    f.export_result = 1;
+    tap(ex, ey);
+    assert(f.export_calls == 1);
+    assert(screen.export_attempts == 1 && screen.export_ok == 1 &&
+           screen.export_errors == 0 && screen.export_unavailable == 0);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_OK);
+    assert(f.report_saved_seen);
+    assert((unsigned)f.collect_calls == collect_before);
+    assert(jr_usbmonitorscreen407_running(&screen));
+
+    /* USB file failure gives the failed feedback and keeps REFRESH working. */
+    f.export_result = 0;
+    tap(ex, ey);
+    assert(f.export_calls == 2);
+    assert(screen.export_attempts == 2 && screen.export_ok == 1 &&
+           screen.export_errors == 1);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_FAILED);
+    assert(f.export_failed_seen);
+    int rx = screen.refresh_x + screen.refresh_w / 2;
+    int ry = screen.refresh_y + screen.refresh_h / 2;
+    assert(rx > ex);
+    tap(rx, ry);
+    assert((unsigned)f.collect_calls == collect_before + 1);
+    assert(jr_usbmonitorscreen407_running(&screen));
+
+    /* Missing USB path/callback result gives the unavailable feedback. */
+    f.export_result = -1;
+    tap(ex, ey);
+    assert(screen.export_attempts == 3 && screen.export_unavailable == 1);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.unconfigured_seen);
+
+    /* Timeout still closes the screen after an export error. */
+    f.now = 6000;
+    assert(jr_usbmonitorscreen407_update(&screen) == 0);
+    assert(screen.timeouts == 1);
+    assert(jr_usbmonitorscreen407_close(&screen) == 0);
+
+    /* Opening again clears the feedback; a missing export callback reports
+     * unavailable without touching the snapshot. */
+    reset_fake();
+    ops.export_report = NULL;
+    assert(jr_usbmonitorscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbmonitorscreen407_open(&screen) == 1);
+    ex = screen.export_x + screen.export_w / 2;
+    ey = screen.export_y + screen.export_h / 2;
+    tap(ex, ey);
+    assert(screen.export_attempts == 1 && screen.export_unavailable == 1 &&
+           screen.export_ok == 0 && screen.export_errors == 0);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.unconfigured_seen);
+    assert(screen.refreshes == 1 && screen.snapshot.event_count == 2);
+    assert(jr_usbmonitorscreen407_running(&screen));
+    assert(jr_usbmonitorscreen407_close(&screen) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
     test_render_cards_events_and_refresh();
     test_missing_messages_and_timeout();
+    test_export_report_button();
     puts("PASS usbmonitorscreen407: both port cards, recent transitions, "
-         "REFRESH, timeout and missing callback/log messages");
+         "REFRESH, EXPORT REPORT feedback, timeout and missing callback/log "
+         "messages");
     return 0;
 }
