@@ -13690,6 +13690,8 @@ static void test_install_screen_and_combo(void)
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(a.installscreen_enabled && a.installreport_enabled &&
            a.installscreen.active);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
     assert(!strcmp(jr_assembly407_install_screen_message(&a), "ready"));
     unsigned events = jr_assembly407_eventlog_count(&a);
     assert(jr_assembly407_install_record(&a,
@@ -13891,6 +13893,8 @@ static void test_install_screen_and_combo(void)
     ops.backup_path = "";
     f.display_now = 1000;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
     assert(jr_assembly407_install_screen_open(&a) == 1);
     assert(f.ir_unconfigured_seen && f.ir_action_unavail_seen);
     assert(!a.installscreen.snapshot.configured &&
