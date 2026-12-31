@@ -312,7 +312,7 @@ struct jr_assembly407_ops {
     /* Optional timeout for the USB Port Alerts screen. A zero timeout uses
      * JR_USBALERTSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock is
      * available. */
-    uint32_t usbalerts_screen_timeout_ms;
+    uint32_t usalerts_screen_timeout_ms;
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -398,8 +398,8 @@ struct jr_assembly407 {
     int usbmonitorscreen_enabled;
     int usbtransitionscreen_enabled;
     int usalertscreen_enabled;
-    int usbalerts_combo_active, usbalerts_combo_suppress;
-    uint32_t usbalerts_combo_since_ms;
+    int usalerts_combo_active, usalerts_combo_suppress;
+    uint32_t usalerts_combo_since_ms;
     int statusreport_enabled;
     int selftestreport_enabled;
     int usbdiagreport_enabled;

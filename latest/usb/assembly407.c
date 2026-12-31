@@ -2152,7 +2152,7 @@ static int usbtransition_screen_running_internal(
         jr_usbtransitionscreen407_running(&a->usbtransitionscreen);
 }
 
-static int usbalerts_screen_running_internal(const struct jr_assembly407 *a)
+static int usalerts_screen_running_internal(const struct jr_assembly407 *a)
 {
     return a && a->usalertscreen_enabled &&
         jr_usbalertscreen407_running(&a->usalertscreen);
@@ -2626,7 +2626,7 @@ static void usbalerts_combo_update(struct jr_assembly407 *a,
             a->usalerts_combo_active = 1;
             a->usalerts_combo_since_ms = now_ms;
         } else if (!a->usalerts_combo_suppress &&
-                   !usbalerts_screen_running_internal(a) &&
+                   !usalerts_screen_running_internal(a) &&
                    !usbtransition_screen_running_internal(a) &&
                    !usbmonitor_screen_running_internal(a) &&
                    !usbdiag_screen_running_internal(a) &&
