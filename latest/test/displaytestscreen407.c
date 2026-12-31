@@ -16,6 +16,9 @@ struct fake {
     int touches_zero_seen, touches_one_seen, touches_two_seen;
     int coord_seen, coord2_seen;
     int next_color_seen, exit_seen;
+    int save_label_seen, report_saved_seen, save_failed_seen;
+    int unconfigured_seen;
+    int save_calls, save_result;
 };
 
 static struct fake f;
@@ -76,6 +79,10 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "X: 200 Y: 150")) f.coord2_seen = 1;
     if (!strcmp(text, "NEXT COLOR")) f.next_color_seen = 1;
     if (!strcmp(text, "OEM KEY: EXIT")) f.exit_seen = 1;
+    if (!strcmp(text, "SAVE REPORT")) f.save_label_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
+    if (!strcmp(text, "SAVE FAILED")) f.save_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.unconfigured_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -104,6 +111,13 @@ static uint32_t time_cb(void *ctx)
     return f.now;
 }
 
+static int save_report_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.save_calls++;
+    return f.save_result;
+}
+
 static void reset_fake(void)
 {
     memset(&f, 0, sizeof f);
@@ -120,8 +134,10 @@ static void reset_fake(void)
     ops.present = present_cb;
     ops.touch_read = touch_read_cb;
     ops.time_ms = time_cb;
+    ops.save_report = save_report_cb;
     ops.timeout_ms = 5000;
     f.now = 1000;
+    f.save_result = 1;
 }
 
 static void tap(int x, int y)
@@ -172,6 +188,10 @@ static void test_init_validation(void)
            jr_displaytest407_running(&screen) == 0);
     assert(jr_displaytest407_color(&screen) == 0 &&
            jr_displaytest407_touches(&screen) == 0);
+    assert(jr_displaytest407_feedback(&screen) ==
+           JR_DISPLAYTEST407_FEEDBACK_READY);
+    assert(jr_displaytest407_feedback(NULL) ==
+           JR_DISPLAYTEST407_FEEDBACK_READY);
     uint16_t x = 0, y = 0;
     assert(jr_displaytest407_last_touch(&screen, &x, &y) == 0);
     assert(jr_displaytest407_last_touch(&screen, NULL, &y) == 0);
@@ -200,7 +220,8 @@ static void test_open_color_cycle_and_touch(void)
     assert(jr_displaytest407_touches(&screen) == 0);
     assert(f.clear_calls == 1 && f.red_clears == 1);
     assert(f.header_seen && f.last_touch_seen && f.no_touch_seen &&
-           f.touches_zero_seen && f.next_color_seen && f.exit_seen);
+           f.touches_zero_seen && f.next_color_seen && f.save_label_seen &&
+           f.exit_seen);
     assert(f.present_calls == 1 && screen.renders == 1);
     assert(f.circle_calls == 0 && f.line_calls == 0);
 
@@ -272,6 +293,84 @@ static void test_open_color_cycle_and_touch(void)
     assert(jr_displaytest407_touches(&screen) == 0);
     assert(jr_displaytest407_last_touch(&screen, &x, &y) == 0);
     assert(f.circle_calls == 6 && f.line_calls == 12);
+    assert(jr_displaytest407_feedback(&screen) ==
+           JR_DISPLAYTEST407_FEEDBACK_READY);
+    assert(jr_displaytest407_close(&screen) == 1);
+}
+
+static void test_save_report_button(void)
+{
+    reset_fake();
+    assert(jr_displaytest407_init(&screen, &ops) == 0);
+    assert(jr_displaytest407_open(&screen) == 1);
+    assert(screen.save_w > 0 && screen.save_h > 0);
+    assert(screen.next_x + screen.next_w <= screen.save_x);
+    tap(100, 120);
+    tap(200, 150);
+    assert(jr_displaytest407_color(&screen) == 2);
+    assert(jr_displaytest407_touches(&screen) == 2);
+    uint16_t x = 0, y = 0;
+    assert(jr_displaytest407_last_touch(&screen, &x, &y) == 1);
+    assert(x == 200 && y == 150);
+    int sx = screen.save_x + screen.save_w / 2;
+    int sy = screen.save_y + screen.save_h / 2;
+
+    /* SAVE REPORT triggers the callback without counting as a test touch or
+     * changing the selected colour. */
+    f.save_result = 1;
+    tap(sx, sy);
+    assert(f.save_calls == 1);
+    assert(screen.save_attempts == 1 && screen.save_ok == 1 &&
+           screen.save_errors == 0 && screen.save_unavailable == 0);
+    assert(jr_displaytest407_feedback(&screen) ==
+           JR_DISPLAYTEST407_FEEDBACK_SAVE_OK);
+    assert(f.report_saved_seen);
+    assert(jr_displaytest407_color(&screen) == 2);
+    assert(jr_displaytest407_touches(&screen) == 2);
+    assert(jr_displaytest407_last_touch(&screen, &x, &y) == 1 &&
+           x == 200 && y == 150);
+
+    f.save_result = 0;
+    tap(sx, sy);
+    assert(f.save_calls == 2);
+    assert(screen.save_attempts == 2 && screen.save_errors == 1);
+    assert(jr_displaytest407_feedback(&screen) ==
+           JR_DISPLAYTEST407_FEEDBACK_SAVE_FAILED);
+    assert(f.save_failed_seen);
+    assert(jr_displaytest407_color(&screen) == 2);
+
+    f.save_result = -1;
+    tap(sx, sy);
+    assert(f.save_calls == 3);
+    assert(screen.save_attempts == 3 && screen.save_unavailable == 1);
+    assert(jr_displaytest407_feedback(&screen) ==
+           JR_DISPLAYTEST407_FEEDBACK_SAVE_UNAVAILABLE);
+    assert(f.unconfigured_seen);
+
+    /* A USB save failure does not stop colour cycling, closing or reopen. */
+    tap(80, 80);
+    assert(jr_displaytest407_color(&screen) == 3);
+    assert(jr_displaytest407_touches(&screen) == 3);
+    assert(jr_displaytest407_running(&screen));
+    assert(jr_displaytest407_close(&screen) == 1);
+    assert(jr_displaytest407_open(&screen) == 1);
+    assert(jr_displaytest407_feedback(&screen) ==
+           JR_DISPLAYTEST407_FEEDBACK_READY);
+    assert(jr_displaytest407_color(&screen) == 0);
+
+    /* Without a save callback the button reports USB not configured. */
+    reset_fake();
+    ops.save_report = NULL;
+    assert(jr_displaytest407_init(&screen, &ops) == 0);
+    assert(jr_displaytest407_open(&screen) == 1);
+    sx = screen.save_x + screen.save_w / 2;
+    sy = screen.save_y + screen.save_h / 2;
+    tap(sx, sy);
+    assert(screen.save_attempts == 1 && screen.save_unavailable == 1 &&
+           screen.save_ok == 0 && screen.save_errors == 0);
+    assert(jr_displaytest407_feedback(&screen) ==
+           JR_DISPLAYTEST407_FEEDBACK_SAVE_UNAVAILABLE);
+    assert(jr_displaytest407_running(&screen));
     assert(jr_displaytest407_close(&screen) == 1);
 }
 
@@ -299,8 +398,11 @@ static void test_timeout_and_missing_touch(void)
     assert(jr_displaytest407_running(&screen));
     f.now = 200;
     assert(jr_displaytest407_update(&screen) == 0);
-    assert(screen.timeouts == 1 && !jr_displaytest407_running(&screen));
+    assert(screen.timeouts == 1 && screen.timed_out &&
+           !jr_displaytest407_running(&screen));
     assert(jr_displaytest407_close(&screen) == 0);
+    assert(jr_displaytest407_open(&screen) == 1);
+    assert(!screen.timed_out);
 
     /* Missing touch callback: screen still opens and shows the message. */
     reset_fake();
@@ -319,8 +421,10 @@ int main(void)
 {
     test_init_validation();
     test_open_color_cycle_and_touch();
+    test_save_report_button();
     test_timeout_and_missing_touch();
     puts("PASS displaytestscreen407: colour cycle, touch marker and count, "
-         "NEXT COLOR, timeout, missing touch callback and OEM exit hint");
+         "NEXT COLOR, SAVE REPORT feedback, timeout, missing touch callback "
+         "and OEM exit hint");
     return 0;
 }

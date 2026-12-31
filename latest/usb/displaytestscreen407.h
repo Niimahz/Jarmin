@@ -5,13 +5,15 @@
 
 /* Production on-LCD display and touch test screen. Full-screen test area
  * painted with the selected colour (red, green, blue, white, black) that
- * advances on every touch or on the touch button "NEXT COLOR". A circular and
- * cross marker is drawn at the last touch position and a "LAST TOUCH" summary
- * card shows the coordinates and touch count. The dark header reads
- * "Display & Touch Test" and the bottom hint reads "OEM KEY: EXIT". The screen
- * closes through the assembly API/OEM key or timeout when a platform clock is
- * available; without a touch callback it shows "TOUCH CALLBACK MISSING"
- * instead of failing and needs no external dependency. */
+ * advances on every touch. The dark header reads "Display & Touch Test" and
+ * the bottom hint reads "OEM KEY: EXIT". A circular and cross marker is drawn
+ * at the last touch position and a "LAST TOUCH" summary card shows the
+ * coordinates and touch count. Touch buttons "NEXT COLOR" and "SAVE REPORT"
+ * cycle the colour and write the test result through the optional report
+ * callback with a visible feedback line. The screen closes through the
+ * assembly API/OEM key or timeout when a platform clock is available; without
+ * a touch callback it shows "TOUCH CALLBACK MISSING" instead of failing and
+ * needs no external dependency. */
 enum {
     JR_DISPLAYTESTSCREEN407_BG = 0x0841,
     JR_DISPLAYTESTSCREEN407_CARD = 0x18E3,
@@ -25,6 +27,13 @@ enum {
     JR_DISPLAYTESTSCREEN407_GRAY = 0x8410,
     JR_DISPLAYTESTSCREEN407_DEFAULT_TIMEOUT_MS = 15000,
     JR_DISPLAYTESTSCREEN407_COLORS = 5
+};
+
+enum jr_displaytest407_feedback {
+    JR_DISPLAYTEST407_FEEDBACK_READY = 0,
+    JR_DISPLAYTEST407_FEEDBACK_SAVE_OK = 1,
+    JR_DISPLAYTEST407_FEEDBACK_SAVE_FAILED = 2,
+    JR_DISPLAYTEST407_FEEDBACK_SAVE_UNAVAILABLE = 3
 };
 
 struct jr_displaytest407_ops {
@@ -44,6 +53,9 @@ struct jr_displaytest407_ops {
     int (*touch_read)(void *, uint16_t *x, uint16_t *y, int *pressed);
     /* Optional monotonic clock; without it timeout is not enforced. */
     uint32_t (*time_ms)(void *);
+    /* Optional test report save: 1 on success, 0 on USB file error,
+     * -1 when the USB path or file callbacks are unavailable. */
+    int (*save_report)(void *);
     uint32_t timeout_ms;
 };
 
@@ -53,13 +65,17 @@ struct jr_displaytest407 {
     unsigned width, height;
     uint32_t opened_ms, timeout_ms;
     int have_time;
+    int timed_out;
     int color;
     unsigned touches, color_changes;
     uint16_t last_x, last_y;
     int have_touch;
+    int feedback;
     int next_x, next_y, next_w, next_h;
+    int save_x, save_y, save_w, save_h;
     unsigned renders, present_errors;
     unsigned touch_events, touch_errors, timeouts;
+    unsigned save_attempts, save_ok, save_errors, save_unavailable;
 };
 
 int jr_displaytest407_init(struct jr_displaytest407 *,
@@ -74,4 +90,5 @@ int jr_displaytest407_color(const struct jr_displaytest407 *);
 unsigned jr_displaytest407_touches(const struct jr_displaytest407 *);
 int jr_displaytest407_last_touch(const struct jr_displaytest407 *,
                                  uint16_t *x, uint16_t *y);
+int jr_displaytest407_feedback(const struct jr_displaytest407 *);
 #endif

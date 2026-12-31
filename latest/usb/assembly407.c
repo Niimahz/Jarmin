@@ -177,6 +177,16 @@ static void diag_bundle_event(struct jr_assembly407 *a, int result)
         eventlog_note(a, JR_EVENTLOG407_EVENT_DIAG_BUNDLE_ERROR, result);
 }
 
+static void displaytest_report_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_DISPLAYTESTREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_DISPLAYTEST_REPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_DISPLAYTEST_REPORT_ERROR,
+                      result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -3202,6 +3212,51 @@ static int selftest_save_report(void *ctx)
     return result == JR_SELFTESTREPORT407_ERR_INPUT ? -1 : 0;
 }
 
+static void displaytest_report_fill(
+    const struct jr_assembly407 *a,
+    struct jr_displaytestreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    const struct jr_displaytest407 *s = &a->displaytestscreen;
+    out->color = s->color;
+    out->have_touch = s->have_touch ? 1 : 0;
+    out->last_x = s->last_x;
+    out->last_y = s->last_y;
+    out->touches = s->touches;
+    out->timed_out = s->timed_out ? 1 : 0;
+    out->timeout_ready = (s->have_time && s->timeout_ms) ? 1 : 0;
+    out->timeout_ms = s->timeout_ms;
+    out->have_time = screen_clock_configured(a->ops) ? 1 : 0;
+    uint32_t now = out->have_time ? platform_selftest_time_ms(a) : 0;
+    out->updated_ms = out->have_time ? now : 0;
+    out->elapsed_ms = out->have_time ?
+        (uint32_t)(now - s->opened_ms) : 0;
+}
+
+static int displaytest_save_report(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->displaytestscreen_enabled) return -1;
+    if (!a->displaytestreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        displaytest_report_event(a, JR_DISPLAYTESTREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_DISPLAYTESTREPORT407_PATH_MAX];
+    if (!jr_displaytestreport407_path(a->ops->backup_path, path,
+                                      sizeof path)) {
+        displaytest_report_event(a, JR_DISPLAYTESTREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_displaytestreport407_data data;
+    displaytest_report_fill(a, &data);
+    int result = jr_displaytestreport407_export(&a->displaytestreport,
+                                                &data, path);
+    displaytest_report_event(a, result);
+    if (result == JR_DISPLAYTESTREPORT407_OK) return 1;
+    return result == JR_DISPLAYTESTREPORT407_ERR_INPUT ? -1 : 0;
+}
+
 static int prepare_eventlog(struct jr_assembly407 *a,
                             const struct jr_assembly407_ops *ops)
 {
@@ -3443,6 +3498,7 @@ static int prepare_displaytestscreen(struct jr_assembly407 *a,
     o->touch_read = ops->touch_read ? platform_selftest_touch_read : NULL;
     o->time_ms = screen_clock_configured(ops) ?
         platform_selftest_time_ms : NULL;
+    o->save_report = displaytest_save_report;
     o->timeout_ms = ops->displaytest_screen_timeout_ms;
     if (jr_displaytest407_init(&a->displaytestscreen, o) != 0) return 0;
     a->displaytestscreen_enabled = 1;
@@ -3602,6 +3658,20 @@ static int prepare_diagbundle(struct jr_assembly407 *a,
     o->close_write = platform_backup_close_write;
     if (jr_diagbundle407_init(&a->diagbundle, o) == 0)
         a->diagbundle_enabled = 1;
+    return 1;
+}
+
+static int prepare_displaytestreport(struct jr_assembly407 *a,
+                                     const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_displaytestreport407_ops *o = &a->displaytestreport_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_displaytestreport407_init(&a->displaytestreport, o) == 0)
+        a->displaytestreport_enabled = 1;
     return 1;
 }
 
@@ -3865,6 +3935,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_diagbundle(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
                     "assembly-diag-bundle");
+    if (!prepare_displaytestreport(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-displaytest-report");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))

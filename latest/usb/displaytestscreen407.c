@@ -72,6 +72,28 @@ static void draw_centered(struct jr_displaytest407 *s, const char *text,
     o->draw_text(o->ctx, x, y, text, color, scale);
 }
 
+static const char *feedback_text(int feedback)
+{
+    switch (feedback) {
+    case JR_DISPLAYTEST407_FEEDBACK_SAVE_OK: return "REPORT SAVED";
+    case JR_DISPLAYTEST407_FEEDBACK_SAVE_FAILED: return "SAVE FAILED";
+    case JR_DISPLAYTEST407_FEEDBACK_SAVE_UNAVAILABLE:
+        return "USB NOT CONFIGURED";
+    default: return "";
+    }
+}
+
+static uint32_t feedback_color(int feedback)
+{
+    if (feedback == JR_DISPLAYTEST407_FEEDBACK_SAVE_OK)
+        return JR_DISPLAYTESTSCREEN407_GREEN;
+    if (feedback == JR_DISPLAYTEST407_FEEDBACK_SAVE_FAILED)
+        return JR_DISPLAYTESTSCREEN407_RED;
+    if (feedback == JR_DISPLAYTEST407_FEEDBACK_SAVE_UNAVAILABLE)
+        return JR_DISPLAYTESTSCREEN407_YELLOW;
+    return JR_DISPLAYTESTSCREEN407_GRAY;
+}
+
 static void render(struct jr_displaytest407 *s)
 {
     if (!s || !s->active || !s->ops) return;
@@ -158,33 +180,61 @@ static void render(struct jr_displaytest407 *s)
                      marker);
     }
 
-    int button_scale = actions_h >= 20 && width >= 420 ? 2 : 1;
-    const char *label = "NEXT COLOR";
-    int label_w = text_length(label) * 6 * button_scale;
-    int button_w = label_w + 32;
-    if (button_w > width - margin * 2)
-        button_w = width - margin * 2;
-    if (button_w < label_w + 8) {
-        button_scale = 1;
-        label_w = text_length(label) * 6;
-        button_w = label_w + 16;
-        if (button_w > width - margin * 2)
-            button_w = width - margin * 2;
+    int button_gap = margin;
+    if (button_gap < 4) button_gap = 4;
+    int total_w = width - margin * 2;
+    int button_w = (total_w - button_gap) / 2;
+    if (button_w < 20) button_w = 20;
+    int next_x = margin;
+    int save_x = margin + button_w + button_gap;
+    if (save_x + button_w > width - margin) {
+        button_w = width - margin - save_x;
+        if (button_w < 20) button_w = 20;
     }
-    int button_x = (width - button_w) / 2;
-    if (button_x < margin) button_x = margin;
-    s->next_x = button_x;
+    s->next_x = next_x;
     s->next_y = actions_y;
     s->next_w = button_w;
     s->next_h = actions_h;
-    o->fill_rect(o->ctx, button_x, actions_y, button_w, actions_h,
+    s->save_x = save_x;
+    s->save_y = actions_y;
+    s->save_w = button_w;
+    s->save_h = actions_h;
+    o->fill_rect(o->ctx, s->next_x, s->next_y, s->next_w, s->next_h,
                  JR_DISPLAYTESTSCREEN407_BUTTON);
-    int label_x = button_x + (button_w - label_w) / 2;
-    if (label_x < 0) label_x = 0;
+    o->fill_rect(o->ctx, s->save_x, s->save_y, s->save_w, s->save_h,
+                 JR_DISPLAYTESTSCREEN407_BUTTON);
+    int button_scale = actions_h >= 20 && width >= 420 ? 2 : 1;
+    const char *label = "NEXT COLOR";
+    int label_w = text_length(label) * 6 * button_scale;
+    if (label_w > s->next_w - 4) {
+        button_scale = 1;
+        label_w = text_length(label) * 6;
+    }
     int label_y = actions_y + (actions_h - 8 * button_scale) / 2;
     if (label_y < actions_y + 1) label_y = actions_y + 1;
+    int label_x = s->next_x + (s->next_w - label_w) / 2;
+    if (label_x < 0) label_x = 0;
     o->draw_text(o->ctx, label_x, label_y, label,
                  JR_DISPLAYTESTSCREEN407_WHITE, button_scale);
+    const char *save_label = "SAVE REPORT";
+    int save_scale = button_scale;
+    int save_label_w = text_length(save_label) * 6 * save_scale;
+    if (save_label_w > s->save_w - 4) {
+        save_scale = 1;
+        save_label_w = text_length(save_label) * 6;
+    }
+    int save_text_x = s->save_x + (s->save_w - save_label_w) / 2;
+    if (save_text_x < 0) save_text_x = 0;
+    o->draw_text(o->ctx, save_text_x, label_y, save_label,
+                 JR_DISPLAYTESTSCREEN407_WHITE, save_scale);
+
+    if (s->feedback != JR_DISPLAYTEST407_FEEDBACK_READY) {
+        int feedback_y = summary_y + summary_h + 2;
+        if (feedback_y + 8 > actions_y)
+            feedback_y = actions_y > 8 ? actions_y - 8 : 0;
+        draw_centered(s, feedback_text(s->feedback), feedback_y,
+                      feedback_color(s->feedback), 1);
+    }
 
     o->fill_rect(o->ctx, margin, footer_y, width - margin * 2, footer_h,
                  JR_DISPLAYTESTSCREEN407_CARD);
@@ -237,11 +287,19 @@ int jr_displaytest407_last_touch(const struct jr_displaytest407 *s,
     return 1;
 }
 
+int jr_displaytest407_feedback(const struct jr_displaytest407 *s)
+{
+    return s && s->active ? s->feedback :
+        JR_DISPLAYTEST407_FEEDBACK_READY;
+}
+
 int jr_displaytest407_open(struct jr_displaytest407 *s)
 {
     if (!s || !s->active || !s->ops) return 0;
     s->open = 1;
     s->touch_down = 0;
+    s->timed_out = 0;
+    s->feedback = JR_DISPLAYTEST407_FEEDBACK_READY;
     s->color = 0;
     s->touches = 0;
     s->color_changes = 0;
@@ -271,6 +329,7 @@ int jr_displaytest407_update(struct jr_displaytest407 *s)
         uint32_t now = s->ops->time_ms(s->ops->ctx);
         if ((uint32_t)(now - s->opened_ms) >= s->timeout_ms) {
             s->timeouts++;
+            s->timed_out = 1;
             (void)jr_displaytest407_close(s);
             return 0;
         }
@@ -292,6 +351,26 @@ int jr_displaytest407_update(struct jr_displaytest407 *s)
         }
         if (s->touch_down) continue;
         s->touch_down = 1;
+        if ((int)x >= s->save_x && (int)y >= s->save_y &&
+            (int)x < s->save_x + s->save_w &&
+            (int)y < s->save_y + s->save_h) {
+            s->save_attempts++;
+            int result = s->ops->save_report ?
+                s->ops->save_report(s->ops->ctx) : -1;
+            if (result == 1) {
+                s->save_ok++;
+                s->feedback = JR_DISPLAYTEST407_FEEDBACK_SAVE_OK;
+            } else if (result < 0) {
+                s->save_unavailable++;
+                s->feedback =
+                    JR_DISPLAYTEST407_FEEDBACK_SAVE_UNAVAILABLE;
+            } else {
+                s->save_errors++;
+                s->feedback = JR_DISPLAYTEST407_FEEDBACK_SAVE_FAILED;
+            }
+            render(s);
+            continue;
+        }
         s->last_x = x;
         s->last_y = y;
         s->have_touch = 1;
