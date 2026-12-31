@@ -124,9 +124,9 @@ static void test_path_and_init(void)
     assert(jr_diagbundle407_path(NULL, path, sizeof path) == 0);
     assert(jr_diagbundle407_path("", path, sizeof path) == 0);
     assert(jr_diagbundle407_path("settings.bak", NULL, 10) == 0);
-    char small[11];
-    assert(jr_diagbundle407_path("abc", small, 10) == 0);
-    assert(jr_diagbundle407_path("abc", small, 11) == 1);
+    char small[9];
+    assert(jr_diagbundle407_path("abc", small, 8) == 0);
+    assert(jr_diagbundle407_path("abc", small, 9) == 1);
     assert(!strcmp(small, "abc.diag"));
 
     reset_fake();
