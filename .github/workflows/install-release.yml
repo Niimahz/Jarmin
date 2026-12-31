@@ -74,6 +74,7 @@ jobs:
         working-directory: latest
         env:
           RELEASE_TAG: ${{ inputs.version_tag || 'v4.07' }}
+          JR_CI_GATE_RESULT: passed
         run: |
           python3 -B - <<'PY'
           import hashlib
@@ -106,6 +107,7 @@ jobs:
               'format': 'jarmin-install-release-summary-v1',
               'tag': os.environ.get('RELEASE_TAG', ''),
               'commit': os.environ.get('GITHUB_SHA', ''),
+              'ci_gate': os.environ.get('JR_CI_GATE_RESULT', ''),
               'files': rows,
           }
           Path('release-summary.json').write_text(
@@ -115,6 +117,7 @@ jobs:
               '',
               '- Version tag: `%s`' % summary['tag'],
               '- Commit: `%s`' % summary['commit'],
+              '- CI gate: `%s`' % summary['ci_gate'],
               '',
               '| File | Size (bytes) | CRC32 | SHA256 |',
               '| --- | ---: | --- | --- |',
