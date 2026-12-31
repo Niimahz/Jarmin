@@ -495,7 +495,7 @@ static void test_install_confirm_trial(void)
     assert(jr_install407_boot_select(&dev, &slot) == 0);
     assert(jr_install407_confirm(&dev) == 0);
     assert(jr_install407_install(&dev) == 0); /* trial again */
-    fake.fail_write_offset = REC_OFF + ERASE_SIZE;
+    fake.fail_write_offset = REC_OFF;
     fake.fail_write_offset_remaining = 1;
     assert(jr_install407_install(&dev) == JR_INSTALL407_ERR_IO);
     restart_dev();
