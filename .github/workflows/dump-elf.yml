@@ -1,0 +1,26 @@
+name: Dump ELF headers
+
+on:
+  push:
+    branches: [tx-event-source]
+    paths:
+      - '.github/workflows/dump-elf.yml'
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi
+      - working-directory: latest
+        env:
+          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
+          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
+          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
+          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
+        run: python3 -B test/private_inputs.py
+      - working-directory: latest
+        run: |
+          sh build.sh
+          arm-none-eabi-readelf -h -l -S receiver-407-usb.LAB.elf
+          exit 1
