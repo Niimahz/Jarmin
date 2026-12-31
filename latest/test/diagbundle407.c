@@ -198,12 +198,12 @@ static void test_encode_and_validate(void)
     assert(get_u32(blob + 8) == 0x11223344u);
     const uint8_t *expected_data[JR_DIAGBUNDLE407_SECTIONS] = {
         status_payload, selftest_payload, usbdiag_payload,
-        transitions_payload, eventlog_payload
+        eventlog_payload, transitions_payload
     };
     size_t expected_sizes[JR_DIAGBUNDLE407_SECTIONS] = {
         sizeof status_payload, sizeof selftest_payload,
-        sizeof usbdiag_payload, sizeof transitions_payload,
-        sizeof eventlog_payload
+        sizeof usbdiag_payload, sizeof eventlog_payload,
+        sizeof transitions_payload
     };
     size_t offset = JR_DIAGBUNDLE407_HEADER_SIZE +
         JR_DIAGBUNDLE407_SECTIONS * JR_DIAGBUNDLE407_SECTION_DESC_SIZE;
