@@ -325,11 +325,19 @@ static int region_span_ok(const struct jr_install407_layout *l,
     return blob_size && span && span <= region_size;
 }
 
+static void clear_runtime_evidence(struct jr_install407 *d)
+{
+    if (!d) return;
+    clear_bytes(&d->runtime_evidence, sizeof d->runtime_evidence);
+    d->runtime_valid = 0;
+}
+
 int jr_install407_load_package(struct jr_install407 *d,
                                uint32_t package_limit)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
     d->package_loaded = 0;
+    clear_runtime_evidence(d);
     uint8_t raw[JR_INSTALL407_HEADER_SIZE];
     if (!d->ops->package_read(d->ops->ctx, 0, raw, sizeof raw))
         return JR_INSTALL407_ERR_IO;
@@ -631,6 +639,7 @@ int jr_install407_install(struct jr_install407 *d)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
     if (!d->package_loaded) return JR_INSTALL407_ERR_STATE;
+    clear_runtime_evidence(d);
     int rc = verify_payloads(d);
     if (rc != JR_INSTALL407_OK) return rc;
     rc = jr_install407_validate_stock(d);
@@ -685,20 +694,49 @@ static int fallback_selection(struct jr_install407 *d,
     return rc;
 }
 
+static int stock_valid_from_header(struct jr_install407 *d)
+{
+    if (!d || !d->package_loaded) return 0;
+    return stock_blobs_valid(d, d->header.stock_cpu0_size,
+                             d->header.stock_cpu0_crc32,
+                             d->header.stock_gcd_size,
+                             d->header.stock_gcd_crc32);
+}
+
+static int select_without_record(struct jr_install407 *d, uint32_t *slot,
+                                 int read_rc)
+{
+    d->record_loaded = 0;
+    *slot = JR_INSTALL407_SLOT_RESCUE;
+    if (stock_valid_from_header(d)) {
+        *slot = JR_INSTALL407_SLOT_STOCK;
+        return read_rc == JR_INSTALL407_ERR_IO ?
+            JR_INSTALL407_ERR_IO : JR_INSTALL407_OK;
+    }
+    if (!d->package_loaded) return read_rc;
+    struct jr_install407_record rescue;
+    make_stock_from_header(d, JR_INSTALL407_STATE_RESCUE, &rescue);
+    int rc = write_record(d, &rescue);
+    if (rc == JR_INSTALL407_OK) {
+        d->record = rescue;
+        d->record_loaded = 1;
+        *slot = JR_INSTALL407_SLOT_RESCUE;
+        return read_rc == JR_INSTALL407_ERR_IO ?
+            JR_INSTALL407_ERR_IO : JR_INSTALL407_OK;
+    }
+    *slot = JR_INSTALL407_SLOT_RESCUE;
+    return rc;
+}
+
 int jr_install407_boot_select(struct jr_install407 *d, uint32_t *slot)
 {
     if (!d || !d->active || !slot) return JR_INSTALL407_ERR_INPUT;
-    *slot = JR_INSTALL407_SLOT_STOCK;
+    clear_runtime_evidence(d);
+    *slot = JR_INSTALL407_SLOT_RESCUE;
     struct jr_install407_record rec;
     int rc = read_record(d, &rec);
-    if (rc != JR_INSTALL407_OK) {
-        d->record_loaded = 0;
-        if (rc == JR_INSTALL407_ERR_IO) {
-            *slot = JR_INSTALL407_SLOT_STOCK;
-            return rc;
-        }
-        return JR_INSTALL407_OK;
-    }
+    if (rc != JR_INSTALL407_OK)
+        return select_without_record(d, slot, rc);
     d->record = rec;
     d->record_loaded = 1;
     if (rec.state == JR_INSTALL407_STATE_RESCUE) {
@@ -707,9 +745,11 @@ int jr_install407_boot_select(struct jr_install407 *d, uint32_t *slot)
     }
     if (rec.active_slot != JR_INSTALL407_SLOT_JARMIN ||
         rec.state == JR_INSTALL407_STATE_STOCK) {
-        *slot = stock_valid_for_record(d, &rec) ?
-            JR_INSTALL407_SLOT_STOCK : JR_INSTALL407_SLOT_RESCUE;
-        return JR_INSTALL407_OK;
+        if (stock_valid_for_record(d, &rec)) {
+            *slot = JR_INSTALL407_SLOT_STOCK;
+            return JR_INSTALL407_OK;
+        }
+        return fallback_selection(d, &rec, slot);
     }
     if (rec.garmin_version != d->device.garmin_version ||
         rec.radio_release != d->device.radio_release ||
@@ -742,11 +782,11 @@ int jr_install407_boot_select(struct jr_install407 *d, uint32_t *slot)
     return JR_INSTALL407_OK;
 }
 
-int jr_install407_confirm_evidence(struct jr_install407 *d,
-                                   uint32_t observed_jarmin_crc32,
-                                   uint32_t observed_header_crc32)
+static int runtime_evidence_check(
+    struct jr_install407 *d, const struct jr_install407_runtime_evidence *ev,
+    int commit)
 {
-    if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
+    if (!d || !d->active || !ev) return JR_INSTALL407_ERR_STATE;
     struct jr_install407_record rec;
     if (read_record(d, &rec) != JR_INSTALL407_OK)
         return JR_INSTALL407_ERR_STATE;
@@ -759,9 +799,18 @@ int jr_install407_confirm_evidence(struct jr_install407 *d,
     if (rec.garmin_version != d->device.garmin_version ||
         rec.radio_release != d->device.radio_release)
         return JR_INSTALL407_ERR_VERSION;
-    if (observed_jarmin_crc32 != rec.jarmin_crc32 ||
-        observed_header_crc32 != rec.package_crc32)
+    if (!ev->initialized || ev->health_result != 0)
+        return JR_INSTALL407_ERR_STATE;
+    if (ev->jarmin_crc32 != rec.jarmin_crc32 ||
+        ev->jarmin_size != rec.jarmin_size ||
+        ev->jarmin_load_address != rec.jarmin_load_address ||
+        ev->jarmin_entry != rec.jarmin_entry ||
+        ev->header_crc32 != rec.package_crc32)
         return JR_INSTALL407_ERR_VERIFY;
+    if (rec.state == JR_INSTALL407_STATE_TRIAL &&
+        (ev->record_sequence != rec.sequence ||
+         ev->boot_attempts != rec.boot_attempts))
+        return JR_INSTALL407_ERR_STATE;
     if (d->package_loaded) {
         if (d->header.garmin_version != rec.garmin_version ||
             d->header.radio_release != rec.radio_release)
@@ -782,6 +831,7 @@ int jr_install407_confirm_evidence(struct jr_install407 *d,
         d->record_loaded = 1;
         return JR_INSTALL407_OK;
     }
+    if (!commit) return JR_INSTALL407_OK;
     rec.state = JR_INSTALL407_STATE_CONFIRMED;
     rec.boot_attempts = 0;
     int rc = write_record(d, &rec);
@@ -791,25 +841,67 @@ int jr_install407_confirm_evidence(struct jr_install407 *d,
     return JR_INSTALL407_OK;
 }
 
+int jr_install407_report_runtime(
+    struct jr_install407 *d,
+    const struct jr_install407_runtime_evidence *evidence)
+{
+    if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
+    clear_runtime_evidence(d);
+    if (!evidence) return JR_INSTALL407_ERR_STATE;
+    int rc = runtime_evidence_check(d, evidence, 0);
+    if (rc != JR_INSTALL407_OK) return rc;
+    d->runtime_evidence = *evidence;
+    d->runtime_valid = 1;
+    return JR_INSTALL407_OK;
+}
+
+int jr_install407_confirm_runtime(
+    struct jr_install407 *d,
+    const struct jr_install407_runtime_evidence *evidence)
+{
+    if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
+    clear_runtime_evidence(d);
+    int rc = runtime_evidence_check(d, evidence, 1);
+    if (rc != JR_INSTALL407_OK) return rc;
+    d->runtime_evidence = *evidence;
+    d->runtime_valid = 1;
+    return JR_INSTALL407_OK;
+}
+
 int jr_install407_confirm(struct jr_install407 *d)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
-    struct jr_install407_record rec;
-    if (read_record(d, &rec) != JR_INSTALL407_OK)
-        return JR_INSTALL407_ERR_STATE;
-    uint32_t jarmin_crc = rec.jarmin_crc32;
-    uint32_t header_crc = rec.package_crc32;
-    if (d->package_loaded) {
-        jarmin_crc = d->header.jarmin_crc32;
-        header_crc = d->header.header_crc32;
-    }
-    return jr_install407_confirm_evidence(d, jarmin_crc, header_crc);
+    if (!d->runtime_valid) return JR_INSTALL407_ERR_STATE;
+    return jr_install407_confirm_runtime(d, &d->runtime_evidence);
+}
+
+int jr_install407_confirm_evidence(struct jr_install407 *d,
+                                   uint32_t observed_jarmin_crc32,
+                                   uint32_t observed_header_crc32)
+{
+    if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
+    if (!d->runtime_valid) return JR_INSTALL407_ERR_STATE;
+    if (d->runtime_evidence.jarmin_crc32 != observed_jarmin_crc32 ||
+        d->runtime_evidence.header_crc32 != observed_header_crc32)
+        return JR_INSTALL407_ERR_VERIFY;
+    return jr_install407_confirm_runtime(d, &d->runtime_evidence);
+}
+
+int jr_install407_record_identity(const struct jr_install407 *d,
+                                  uint32_t *sequence,
+                                  uint32_t *boot_attempts)
+{
+    if (!d || !d->record_loaded) return 0;
+    if (sequence) *sequence = d->record.sequence;
+    if (boot_attempts) *boot_attempts = d->record.boot_attempts;
+    return 1;
 }
 
 int jr_install407_recover_stock(struct jr_install407 *d, int restore_images)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
     if (!d->package_loaded) return JR_INSTALL407_ERR_STATE;
+    clear_runtime_evidence(d);
     int rc = verify_payloads(d);
     if (rc != JR_INSTALL407_OK) return rc;
     struct jr_install407_record rescue;

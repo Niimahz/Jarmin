@@ -234,6 +234,51 @@ static void install_trial(void)
     assert(jr_install407_install(&dev) == 0);
 }
 
+static void init_407_without_package(void)
+{
+    static struct jr_install407_ops ops;
+    static struct jr_install407_layout layout;
+    fill_ops_layout(&ops, &layout);
+    struct jr_install407_device device = {1420, 407, 500007};
+    memset(&dev, 0, sizeof dev);
+    assert(jr_install407_init(&dev, &ops, &layout, &device) == 0);
+}
+
+static void erase_records(void)
+{
+    memset(fake.flash + REC_OFF, 0xff, REC_SIZE);
+}
+
+static void make_runtime_evidence(struct jr_install407_runtime_evidence *ev)
+{
+    memset(ev, 0, sizeof *ev);
+    ev->record_sequence = dev.record.sequence;
+    ev->boot_attempts = dev.record.boot_attempts;
+    ev->jarmin_crc32 = dev.record.jarmin_crc32;
+    ev->jarmin_size = dev.record.jarmin_size;
+    ev->jarmin_load_address = dev.record.jarmin_load_address;
+    ev->jarmin_entry = dev.record.jarmin_entry;
+    ev->header_crc32 = dev.record.package_crc32;
+    ev->initialized = 1;
+    ev->health_result = 0;
+}
+
+static int confirm_current_trial(void)
+{
+    struct jr_install407_runtime_evidence ev;
+    make_runtime_evidence(&ev);
+    return jr_install407_confirm_runtime(&dev, &ev);
+}
+
+static int report_and_confirm_current_trial(void)
+{
+    struct jr_install407_runtime_evidence ev;
+    make_runtime_evidence(&ev);
+    int rc = jr_install407_report_runtime(&dev, &ev);
+    if (rc != JR_INSTALL407_OK) return rc;
+    return jr_install407_confirm(&dev);
+}
+
 static void test_init_and_package_validation(void)
 {
     reset_fake();
@@ -396,7 +441,13 @@ static void test_install_confirm_trial(void)
            slot == JR_INSTALL407_SLOT_JARMIN);
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_JARMIN);
-    assert(jr_install407_confirm(&dev) == 0);
+
+    /* P0-F: confirmation without genuine runtime health evidence must reject
+     * even after boot_select has executed. */
+    assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_STATE);
+    struct jr_install407_runtime_evidence ev;
+    make_runtime_evidence(&ev);
+    assert(jr_install407_report_runtime(&dev, &ev) == 0);
     assert(jr_install407_confirm_evidence(
         &dev, dev.header.jarmin_crc32 ^ 1u,
         dev.header.header_crc32) == JR_INSTALL407_ERR_VERIFY);
@@ -493,7 +544,7 @@ static void test_install_confirm_trial(void)
     install_trial();
     assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_STATE);
     assert(jr_install407_boot_select(&dev, &slot) == 0);
-    assert(jr_install407_confirm(&dev) == 0);
+    assert(report_and_confirm_current_trial() == 0);
     assert(jr_install407_install(&dev) == 0); /* trial again */
     fake.fail_write_offset = REC_OFF;
     fake.fail_write_offset_remaining = 1;
@@ -507,7 +558,7 @@ static void test_install_confirm_trial(void)
      * instead of reporting stale Jarmin. */
     install_trial();
     assert(jr_install407_boot_select(&dev, &slot) == 0);
-    assert(jr_install407_confirm(&dev) == 0);
+    assert(confirm_current_trial() == 0);
     jarm_bytes[0] ^= 0x5a;
     make_package(407, 500007, 0x80100000u, 0x80100010u);
     assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
@@ -523,7 +574,7 @@ static void test_install_confirm_trial(void)
      * surfaced with a safe temporary selection. */
     install_trial();
     assert(jr_install407_boot_select(&dev, &slot) == 0);
-    assert(jr_install407_confirm(&dev) == 0);
+    assert(report_and_confirm_current_trial() == 0);
     fake.flash[REC_OFF + 10] ^= 1;
     restart_dev();
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
@@ -531,7 +582,7 @@ static void test_install_confirm_trial(void)
     fake.flash_read_fail = 1;
     assert(jr_install407_boot_select(&dev, &slot) ==
            JR_INSTALL407_ERR_IO);
-    assert(slot == JR_INSTALL407_SLOT_STOCK && !dev.record_loaded);
+    assert(slot == JR_INSTALL407_SLOT_RESCUE && !dev.record_loaded);
     fake.flash_read_fail = 0;
 
     /* Failed trial-record write surfaces the persistence error but safely
@@ -624,7 +675,216 @@ static void test_recover_stock(void)
     install_trial();
     assert(jr_install407_boot_select(&dev, &slot) == 0);
     fake.flash[SLOT_OFF] ^= 1;
-    assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_VERIFY);
+    assert(confirm_current_trial() == JR_INSTALL407_ERR_VERIFY);
+}
+
+static void test_invalid_and_missing_records(void)
+{
+    uint32_t slot = 99;
+
+    /* P0-E reproduction: invalid records plus corrupted stock must not report
+     * unverified stock as a successful selection; rescue is persisted. */
+    install_trial();
+    fake.flash[CPU0_OFF + 3] ^= 1;
+    fake.flash[SLOT_OFF] ^= 1;
+    erase_records();
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(dev.record_loaded &&
+           dev.record.state == JR_INSTALL407_STATE_RESCUE);
+    assert(jr_install407_validate_stock(&dev) ==
+           JR_INSTALL407_ERR_CHECKSUM);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(jr_install407_recover_stock(&dev, 1) == 0);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_STOCK);
+    assert(jr_install407_validate_stock(&dev) == 0);
+
+    /* Missing (erased) records: stock is selected only after it validates
+     * against the loaded package header. */
+    install_trial();
+    erase_records();
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_STOCK);
+    assert(jr_install407_validate_stock(&dev) == 0);
+
+    /* Both records present but invalid (bad magic/CRC). */
+    install_trial();
+    memset(fake.flash + REC_OFF, 0x00, REC_SIZE);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_STOCK);
+    assert(jr_install407_validate_stock(&dev) == 0);
+
+    /* Missing records with corrupted stock persist rescue, never stock. */
+    install_trial();
+    fake.flash[GCD_OFF + 7] ^= 1;
+    erase_records();
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(dev.record_loaded &&
+           dev.record.state == JR_INSTALL407_STATE_RESCUE);
+    assert(jr_install407_validate_stock(&dev) ==
+           JR_INSTALL407_ERR_CHECKSUM);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+
+    /* Without a loaded package there is no trusted stock digest: missing
+     * records cannot select stock even when the bytes happen to be healthy. */
+    reset_fake();
+    init_407_without_package();
+    erase_records();
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_CHECKSUM);
+    assert(slot == JR_INSTALL407_SLOT_RESCUE && !dev.record_loaded);
+    fake.flash[CPU0_OFF] ^= 1;
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_CHECKSUM);
+    assert(slot == JR_INSTALL407_SLOT_RESCUE && !dev.record_loaded);
+
+    /* Read failure makes both record and stock validation impossible. */
+    install_trial();
+    fake.flash_read_fail = 1;
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_IO);
+    assert(slot == JR_INSTALL407_SLOT_RESCUE && !dev.record_loaded);
+    fake.flash_read_fail = 0;
+
+    /* A valid stock record whose stock later corrupts persists rescue. */
+    install_trial();
+    assert(jr_install407_recover_stock(&dev, 0) == 0);
+    fake.flash[CPU0_OFF] ^= 1;
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(dev.record_loaded &&
+           dev.record.state == JR_INSTALL407_STATE_RESCUE);
+    assert(jr_install407_validate_stock(&dev) ==
+           JR_INSTALL407_ERR_CHECKSUM);
+}
+
+static void test_runtime_confirmation(void)
+{
+    uint32_t slot = 99;
+    struct jr_install407_runtime_evidence ev, bad, stale;
+    struct jr_install407_runtime_evidence confirmed_evidence;
+
+    /* Premature runtime report/confirmation before any trial selection. */
+    install_trial();
+    make_runtime_evidence(&ev);
+    assert(ev.boot_attempts == 0 && ev.initialized == 1);
+    assert(jr_install407_report_runtime(&dev, &ev) ==
+           JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_confirm_runtime(&dev, &ev) ==
+           JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_confirm_evidence(
+        &dev, ev.jarmin_crc32, ev.header_crc32) ==
+        JR_INSTALL407_ERR_STATE);
+
+    /* P0-F reproduction: boot_select alone is not runtime evidence. */
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(dev.record.state == JR_INSTALL407_STATE_TRIAL &&
+           dev.record.boot_attempts == 1);
+    assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_confirm_evidence(
+        &dev, dev.record.jarmin_crc32, dev.record.package_crc32) ==
+        JR_INSTALL407_ERR_STATE);
+
+    /* Failed initialization or health rejects confirmation. */
+    make_runtime_evidence(&ev);
+    assert(ev.record_sequence == dev.record.sequence &&
+           ev.boot_attempts == dev.record.boot_attempts);
+    bad = ev;
+    bad.initialized = 0;
+    assert(jr_install407_confirm_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_STATE);
+    bad = ev;
+    bad.health_result = -1;
+    assert(jr_install407_confirm_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_report_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_STATE);
+    assert(dev.record.state == JR_INSTALL407_STATE_TRIAL);
+
+    /* Evidence bound to another select/attempt or another build is stale. */
+    stale = ev;
+    stale.record_sequence ^= 1u;
+    assert(jr_install407_confirm_runtime(&dev, &stale) ==
+           JR_INSTALL407_ERR_STATE);
+    stale = ev;
+    stale.boot_attempts = 0;
+    assert(jr_install407_confirm_runtime(&dev, &stale) ==
+           JR_INSTALL407_ERR_STATE);
+    bad = ev;
+    bad.jarmin_crc32 ^= 1u;
+    assert(jr_install407_confirm_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_VERIFY);
+    bad = ev;
+    bad.jarmin_size ^= 1u;
+    assert(jr_install407_confirm_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_VERIFY);
+    bad = ev;
+    bad.jarmin_load_address ^= 1u;
+    assert(jr_install407_confirm_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_VERIFY);
+    bad = ev;
+    bad.jarmin_entry ^= 1u;
+    assert(jr_install407_confirm_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_VERIFY);
+    bad = ev;
+    bad.header_crc32 ^= 1u;
+    assert(jr_install407_confirm_runtime(&dev, &bad) ==
+           JR_INSTALL407_ERR_VERIFY);
+    assert(dev.record.state == JR_INSTALL407_STATE_TRIAL);
+
+    /* A second boot_select advances the trial; previous evidence is stale. */
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(dev.record.boot_attempts == 2);
+    assert(jr_install407_confirm_runtime(&dev, &ev) ==
+           JR_INSTALL407_ERR_STATE);
+    make_runtime_evidence(&ev);
+    assert(ev.boot_attempts == 2 &&
+           ev.record_sequence == dev.record.sequence);
+
+    /* Genuine runtime health report is required by the confirm wrapper. */
+    assert(jr_install407_report_runtime(&dev, &ev) == 0);
+    assert(jr_install407_confirm(&dev) == 0);
+    assert(dev.record.state == JR_INSTALL407_STATE_CONFIRMED);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(dev.record.state == JR_INSTALL407_STATE_CONFIRMED);
+
+    /* Stale evidence from the previous trial is rejected after reinstall. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    make_runtime_evidence(&ev);
+    confirmed_evidence = ev;
+    assert(jr_install407_confirm_runtime(&dev, &ev) == 0);
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    assert(jr_install407_confirm_runtime(&dev, &confirmed_evidence) ==
+           JR_INSTALL407_ERR_STATE);
+
+    /* Corrupt running slot is rejected even with matching metadata. */
+    make_runtime_evidence(&ev);
+    fake.flash[SLOT_OFF] ^= 1;
+    assert(jr_install407_confirm_runtime(&dev, &ev) ==
+           JR_INSTALL407_ERR_VERIFY);
+    fake.flash[SLOT_OFF] ^= 1;
+    assert(jr_install407_confirm_runtime(&dev, &ev) == 0);
+    assert(dev.record.state == JR_INSTALL407_STATE_CONFIRMED);
 }
 
 static void test_fault_points_and_restart(void)
@@ -716,11 +976,13 @@ int main(void)
 {
     test_init_and_package_validation();
     test_install_confirm_trial();
+    test_invalid_and_missing_records();
+    test_runtime_confirmation();
     test_recover_stock();
     test_fault_points_and_restart();
     test_install_fault_points();
     puts("PASS install407: package checksum/version, redundant records, "
-         "geometry-aligned flash, trial/confirm evidence, rescue recovery and "
-         "fault-point restarts");
+         "geometry-aligned flash, invalid-record rescue, runtime-bound "
+         "confirmation evidence, rescue recovery and fault-point restarts");
     return 0;
 }

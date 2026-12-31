@@ -78,6 +78,21 @@ struct jr_install407_device {
     uint32_t hwid, garmin_version, radio_release;
 };
 
+/* Runtime health evidence captured by the actually running trial build.
+ * record_sequence and boot_attempts bind the report to the current trial
+ * selection; the image identity fields bind it to the running build and the
+ * loaded package. initialized must be 1 and health_result 0 only after the
+ * application's runtime initialization and health checks succeeded. */
+struct jr_install407_runtime_evidence {
+    uint32_t record_sequence;
+    uint32_t boot_attempts;
+    uint32_t jarmin_crc32, jarmin_size;
+    uint32_t jarmin_load_address, jarmin_entry;
+    uint32_t header_crc32;
+    int initialized;
+    int health_result;
+};
+
 struct jr_install407_layout {
     uint32_t jarmin_slot_offset, jarmin_slot_size;
     uint32_t boot_record_offset, boot_record_size;
@@ -109,7 +124,9 @@ struct jr_install407 {
     struct jr_install407_device device;
     struct jr_install407_header header;
     struct jr_install407_record record;
+    struct jr_install407_runtime_evidence runtime_evidence;
     int package_loaded, record_loaded, active;
+    int runtime_valid;
 };
 
 int jr_install407_init(struct jr_install407 *,
@@ -135,14 +152,28 @@ int jr_install407_install(struct jr_install407 *);
  * validates, *slot is JR_INSTALL407_SLOT_RESCUE (never unverified stock). */
 int jr_install407_boot_select(struct jr_install407 *, uint32_t *slot);
 /* Confirm a trial Jarmin boot as healthy. Rejects confirmation before an
- * actual trial selection (boot_attempts == 0). */
+ * actual trial selection (boot_attempts == 0). Unlike the old metadata-only
+ * wrapper, confirmation requires genuine runtime health evidence reported by
+ * the running build for the current trial and build. */
 int jr_install407_confirm(struct jr_install407 *);
-/* Confirm a trial with evidence from the running image: the observed Jarmin
- * image CRC32 and package header CRC32 must match the boot record and, when
- * the package is loaded, the validated package. */
+/* Report runtime health evidence from the running trial build without changing
+ * the boot record. Validates the trial sequence/attempt binding, running image
+ * identity, loaded package (when loaded) and initialized/health_result. */
+int jr_install407_report_runtime(struct jr_install407 *,
+                                 const struct jr_install407_runtime_evidence *);
+/* Validate runtime evidence and confirm the current trial in one call. */
+int jr_install407_confirm_runtime(
+    struct jr_install407 *, const struct jr_install407_runtime_evidence *);
+/* Legacy evidence wrapper: operates only on runtime health evidence previously
+ * reported with jr_install407_report_runtime; the observed CRCs must match
+ * that report. It never derives evidence from stored metadata. */
 int jr_install407_confirm_evidence(struct jr_install407 *,
                                    uint32_t observed_jarmin_crc32,
                                    uint32_t observed_header_crc32);
+/* Return the currently loaded boot record identity for runtime reporting:
+ * 1 when a valid record is loaded, 0 otherwise. */
+int jr_install407_record_identity(const struct jr_install407 *,
+                                  uint32_t *sequence, uint32_t *boot_attempts);
 /* Validate stock and commit it as bootable, or persist a rescue state when
  * stock is invalid. With restore_images=1, first persist the rescue state,
  * rewrite and verify both stock blobs, then commit stock only after complete
