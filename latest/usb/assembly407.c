@@ -25,6 +25,9 @@ static int text_same(const char *a, const char *b)
 
 static int backup_clock_configured(const struct jr_assembly407_ops *ops);
 static uint32_t platform_backup_time_ms(void *ctx);
+static uint32_t platform_dashboard_time_ms(void *ctx);
+static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
+                                         unsigned port, uint32_t now_ms);
 static uint32_t selftest_norm_coord(uint16_t raw, uint16_t lo, uint16_t hi,
                                     int invert);
 
@@ -670,9 +673,93 @@ static void status_card_records(struct jr_statusscreen407_snapshot *out,
     status_card_set(out, card, level, detail);
 }
 
-static void status_usb_dashboard_card(
-    const struct jr_assembly407 *a, struct jr_statusscreen407_snapshot *out)
+static void status_append_text(char *buf, size_t cap, size_t *used,
+                               const char *text)
 {
+    if (!buf || !used || *used + 1 >= cap || !text) return;
+    while (*text && *used + 1 < cap) buf[(*used)++] = *text++;
+    buf[*used] = 0;
+}
+
+static void status_append_uint(char *buf, size_t cap, size_t *used,
+                               unsigned value)
+{
+    char digits[12];
+    unsigned count = 0;
+    if (!buf || !used) return;
+    if (!value) {
+        digits[count++] = '0';
+    } else {
+        while (value && count < sizeof digits) {
+            digits[count++] = (char)('0' + value % 10u);
+            value /= 10u;
+        }
+    }
+    while (count && *used + 1 < cap) buf[(*used)++] = digits[--count];
+    buf[*used] = 0;
+}
+
+static const char *status_dashboard_state_name(int state)
+{
+    switch (state) {
+    case JR_ASSEMBLY407_DASHBOARD_HEALTHY: return "ok";
+    case JR_ASSEMBLY407_DASHBOARD_PENDING: return "pending";
+    case JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR: return "route error";
+    case JR_ASSEMBLY407_DASHBOARD_MISMATCH: return "gen mismatch";
+    case JR_ASSEMBLY407_DASHBOARD_NOT_READY: return "not ready";
+    case JR_ASSEMBLY407_DASHBOARD_IO_ERROR: return "io error";
+    case JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE: return "unavailable";
+    default: return "waiting";
+    }
+}
+
+static int status_dashboard_state_level(int state)
+{
+    switch (state) {
+    case JR_ASSEMBLY407_DASHBOARD_HEALTHY:
+        return JR_STATUSSCREEN407_OK;
+    case JR_ASSEMBLY407_DASHBOARD_PENDING:
+    case JR_ASSEMBLY407_DASHBOARD_NOT_READY:
+        return JR_STATUSSCREEN407_WARN;
+    case JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR:
+    case JR_ASSEMBLY407_DASHBOARD_MISMATCH:
+    case JR_ASSEMBLY407_DASHBOARD_IO_ERROR:
+        return JR_STATUSSCREEN407_ERROR;
+    default:
+        return JR_STATUSSCREEN407_UNKNOWN;
+    }
+}
+
+static void status_usb_dashboard_card(
+    struct jr_assembly407 *a, struct jr_statusscreen407_snapshot *out)
+{
+    if (a && a->active && a->dashboard_monitor_enabled) {
+        uint32_t now = platform_dashboard_time_ms(a);
+        dashboard_monitor_probe_port(a, 0, now);
+        const struct jr_assembly407_port_monitor *m = &a->port_monitor[0];
+        char detail[JR_STATUSSCREEN407_DETAIL_MAX];
+        detail[0] = 0;
+        size_t used = 0;
+        status_append_text(detail, sizeof detail, &used,
+                           status_dashboard_state_name(m->state));
+        status_append_text(detail, sizeof detail, &used, " T=");
+        if (m->have_sample) {
+            status_append_uint(detail, sizeof detail, &used,
+                               (unsigned)m->last_ms);
+            status_append_text(detail, sizeof detail, &used, "ms");
+        } else {
+            status_append_text(detail, sizeof detail, &used, "--");
+        }
+        status_append_text(detail, sizeof detail, &used, " tr=");
+        status_append_uint(detail, sizeof detail, &used, m->transitions);
+        unsigned errors = m->route_errors + m->generation_mismatches +
+            m->not_ready + m->io_errors + m->unavailable;
+        status_append_text(detail, sizeof detail, &used, " e=");
+        status_append_uint(detail, sizeof detail, &used, errors);
+        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                        status_dashboard_state_level(m->state), detail);
+        return;
+    }
     if (!a || !a->ops || !a->ops->usb_board) {
         status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
                         JR_STATUSSCREEN407_UNKNOWN,
@@ -3675,6 +3762,8 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
         m->state = JR_ASSEMBLY407_DASHBOARD_DISABLED;
         m->last_result = -1;
+        m->have_sample = 0;
+        m->last_ms = 0;
         usbdiag_copy_text(m->reason, sizeof m->reason,
                           a->dashboard_monitor_enabled ? "waiting" :
                                                          "disabled");
@@ -4145,6 +4234,38 @@ static void port_monitor_apply(struct jr_assembly407 *a, unsigned port,
     eventlog_note(a, port_monitor_event_type(port), state);
 }
 
+static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
+                                         unsigned port, uint32_t now_ms)
+{
+    if (!a || port >= JR_USBDIAGSCREEN407_PORTS) return;
+    struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
+    m->probes++;
+    m->have_sample = 1;
+    m->last_ms = now_ms;
+    int state;
+    int last_result;
+    const char *reason;
+    if (!a->ops || !a->ops->usb_board) {
+        last_result = JR_R8_BOARD_PROBE_UNAVAILABLE;
+        state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
+        reason = port == 0 ? "dashboard unavailable" : "front unavailable";
+    } else {
+        struct jr_r8_board_probe probe;
+        if (jr_r8_board_probe_readonly(a->ops->usb_board, port,
+                                       a->ops->usb_generation, &probe) < 0) {
+            last_result = -1;
+            state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
+            reason = "probe error";
+        } else {
+            last_result = probe.state;
+            state = dashboard_state_for_probe(probe.state);
+            reason = probe.reason && probe.reason[0] ? probe.reason :
+                "unavailable";
+        }
+    }
+    port_monitor_apply(a, port, last_result, state, reason);
+}
+
 int jr_assembly407_dashboard_update(struct jr_assembly407 *a)
 {
     if (!a || !a->active) return -1;
@@ -4157,33 +4278,8 @@ int jr_assembly407_dashboard_update(struct jr_assembly407 *a)
         return 0;
     a->dashboard_have_sample = 1;
     a->dashboard_last_ms = now;
-    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
-        a->port_monitor[port].probes++;
-        int state;
-        int last_result;
-        const char *reason;
-        if (!a->ops->usb_board) {
-            last_result = JR_R8_BOARD_PROBE_UNAVAILABLE;
-            state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
-            reason = port == 0 ? "dashboard unavailable" :
-                "front unavailable";
-        } else {
-            struct jr_r8_board_probe probe;
-            if (jr_r8_board_probe_readonly(a->ops->usb_board, port,
-                                           a->ops->usb_generation,
-                                           &probe) < 0) {
-                last_result = -1;
-                state = JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE;
-                reason = "probe error";
-            } else {
-                last_result = probe.state;
-                state = dashboard_state_for_probe(probe.state);
-                reason = probe.reason && probe.reason[0] ? probe.reason :
-                    "unavailable";
-            }
-        }
-        port_monitor_apply(a, port, last_result, state, reason);
-    }
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++)
+        dashboard_monitor_probe_port(a, port, now);
     return 1;
 }
 

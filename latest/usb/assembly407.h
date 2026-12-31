@@ -113,6 +113,8 @@ enum jr_assembly407_dashboard_state {
 struct jr_assembly407_port_monitor {
     int state;
     int last_result;
+    int have_sample;
+    uint32_t last_ms;
     unsigned probes, transitions;
     unsigned healthy, pending, route_errors;
     unsigned generation_mismatches, not_ready;
