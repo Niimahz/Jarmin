@@ -3213,7 +3213,7 @@ static int selftest_save_report(void *ctx)
 }
 
 static void displaytest_report_fill(
-    const struct jr_assembly407 *a,
+    struct jr_assembly407 *a,
     struct jr_displaytestreport407_data *out)
 {
     clear_bytes(out, sizeof *out);
