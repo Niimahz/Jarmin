@@ -203,8 +203,8 @@ static void test_export_package(void)
 
     /* Flags without time/corrupt log and no events. */
     memset(&data, 0, sizeof data);
-    data->monitor_enabled = 1;
-    data->log_corrupt = 1;
+    data.monitor_enabled = 1;
+    data.log_corrupt = 1;
     assert(jr_usbmonitorreport407_export(&report, &data,
                                          "settings.bak.usbmonitor") ==
            JR_USBMONITORREPORT407_OK);
