@@ -256,6 +256,14 @@ struct fake {
     int backup_transition_open_read_fail, backup_transition_read_fail;
     size_t backup_transition_read_pos;
     int backup_reading_transition;
+    uint8_t backup_install_data[2048];
+    size_t backup_install_length;
+    int backup_install_present;
+    int backup_install_open_read_calls, backup_install_read_calls;
+    int backup_install_close_read_calls;
+    int backup_install_open_read_fail, backup_install_read_fail;
+    size_t backup_install_read_pos;
+    int backup_reading_install;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -1070,6 +1078,7 @@ static int backup_path_kind(const char *path)
                     !strcmp(path, "settings.bak.displaytest") ||
                     !strcmp(path, "settings.bak.usbmonitor") ||
                     !strcmp(path, "settings.bak.usbtransitions") ||
+                    !strcmp(path, "settings.bak.jrm") ||
                     !strcmp(path, "settings.bak.diag")));
     if (!strcmp(path, "settings.bak.prev")) return 1;
     if (!strcmp(path, "settings.bak.log")) return 2;
@@ -1080,6 +1089,7 @@ static int backup_path_kind(const char *path)
     if (!strcmp(path, "settings.bak.displaytest")) return 7;
     if (!strcmp(path, "settings.bak.usbmonitor")) return 8;
     if (!strcmp(path, "settings.bak.usbtransitions")) return 9;
+    if (!strcmp(path, "settings.bak.jrm")) return 10;
     return 0;
 }
 
@@ -1281,6 +1291,16 @@ static int backup_open_read(void *ctx, const char *path, size_t *size)
     f.backup_reading_prev = kind == 1;
     f.backup_reading_log = kind == 2;
     f.backup_reading_transition = kind == 9;
+    f.backup_reading_install = kind == 10;
+    if (kind == 10) {
+        f.backup_install_open_read_calls++;
+        if (f.backup_install_open_read_fail ||
+            !f.backup_install_present)
+            return 0;
+        f.backup_install_read_pos = 0;
+        *size = f.backup_install_length;
+        return 1;
+    }
     if (kind == 9) {
         f.backup_transition_open_read_calls++;
         if (f.backup_transition_open_read_fail ||
@@ -1316,6 +1336,23 @@ static int backup_open_read(void *ctx, const char *path, size_t *size)
 static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 {
     assert(ctx == &f && buffer && length && cap > 0);
+    if (f.backup_reading_install) {
+        f.backup_install_read_calls++;
+        if (f.backup_install_read_fail) return 0;
+        if (f.backup_install_read_pos >= f.backup_install_length) {
+            *length = 0;
+            return 1;
+        }
+        size_t remaining = f.backup_install_length -
+            f.backup_install_read_pos;
+        size_t take = remaining < cap ? remaining : cap;
+        memcpy(buffer,
+               f.backup_install_data + f.backup_install_read_pos,
+               take);
+        f.backup_install_read_pos += take;
+        *length = take;
+        return 1;
+    }
     if (f.backup_reading_transition) {
         f.backup_transition_read_calls++;
         if (f.backup_transition_read_fail) return 0;
@@ -1378,7 +1415,9 @@ static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 static void backup_close_read(void *ctx)
 {
     assert(ctx == &f);
-    if (f.backup_reading_transition)
+    if (f.backup_reading_install)
+        f.backup_install_close_read_calls++;
+    else if (f.backup_reading_transition)
         f.backup_transition_close_read_calls++;
     else if (f.backup_reading_log) f.backup_log_close_read_calls++;
     else if (f.backup_reading_prev) f.backup_prev_close_read_calls++;
@@ -12649,6 +12688,346 @@ static void test_usbtransitions_restore(void)
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
+enum {
+    INSTALL_TEST_JARM_SIZE = 300,
+    INSTALL_TEST_CPU0_SIZE = 256,
+    INSTALL_TEST_GCD_SIZE = 512,
+    INSTALL_TEST_PACKAGE_MAX = 2048
+};
+
+static uint8_t install_test_pkg[INSTALL_TEST_PACKAGE_MAX];
+
+static uint32_t install_test_crc32(const uint8_t *p, size_t n)
+{
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= p[i];
+        for (unsigned bit = 0; bit < 8; bit++)
+            crc = (crc & 1u) ? ((crc >> 1) ^ 0xedb88320u) : (crc >> 1);
+    }
+    return crc ^ 0xffffffffu;
+}
+
+static void install_test_put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void install_test_put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static size_t make_install_check_package(uint32_t garmin, uint32_t radio)
+{
+    uint8_t jarm[INSTALL_TEST_JARM_SIZE];
+    uint8_t cpu0[INSTALL_TEST_CPU0_SIZE];
+    uint8_t gcd[INSTALL_TEST_GCD_SIZE];
+    for (size_t i = 0; i < sizeof jarm; i++)
+        jarm[i] = (uint8_t)(i * 7u + 3u);
+    for (size_t i = 0; i < sizeof cpu0; i++)
+        cpu0[i] = (uint8_t)(i * 3u + 1u);
+    for (size_t i = 0; i < sizeof gcd; i++)
+        gcd[i] = (uint8_t)(i * 5u + 7u);
+    size_t jarm_off = JR_INSTALL407_HEADER_SIZE;
+    size_t cpu0_off = (jarm_off + sizeof jarm + 3u) & ~(size_t)3u;
+    size_t gcd_off = (cpu0_off + sizeof cpu0 + 3u) & ~(size_t)3u;
+    size_t total = gcd_off + sizeof gcd;
+    assert(total <= sizeof install_test_pkg);
+    memset(install_test_pkg, 0, total);
+    uint8_t *h = install_test_pkg;
+    install_test_put_le32(h + 0, JR_INSTALL407_MAGIC);
+    install_test_put_le16(h + 4, 1);
+    install_test_put_le16(h + 6, (uint16_t)JR_INSTALL407_HEADER_SIZE);
+    install_test_put_le32(h + 8, 1420);
+    install_test_put_le32(h + 12, garmin);
+    install_test_put_le32(h + 16, radio);
+    install_test_put_le32(h + 20, 7);
+    install_test_put_le32(h + 24, 0x80100000u);
+    install_test_put_le32(h + 28, 0x80100010u);
+    install_test_put_le32(h + 32, (uint32_t)sizeof jarm);
+    install_test_put_le32(h + 36,
+                          install_test_crc32(jarm, sizeof jarm));
+    install_test_put_le32(h + 40, (uint32_t)jarm_off);
+    install_test_put_le32(h + 44, (uint32_t)sizeof cpu0);
+    install_test_put_le32(h + 48,
+                          install_test_crc32(cpu0, sizeof cpu0));
+    install_test_put_le32(h + 52, (uint32_t)cpu0_off);
+    install_test_put_le32(h + 56, (uint32_t)sizeof gcd);
+    install_test_put_le32(h + 60, install_test_crc32(gcd, sizeof gcd));
+    install_test_put_le32(h + 64, (uint32_t)gcd_off);
+    install_test_put_le32(h + 68, (uint32_t)total);
+    install_test_put_le32(h + 72, 0);
+    install_test_put_le32(h + 72,
+        install_test_crc32(h, JR_INSTALL407_HEADER_SIZE));
+    memcpy(install_test_pkg + jarm_off, jarm, sizeof jarm);
+    memcpy(install_test_pkg + cpu0_off, cpu0, sizeof cpu0);
+    memcpy(install_test_pkg + gcd_off, gcd, sizeof gcd);
+    return total;
+}
+
+static void fake_set_install_package(const uint8_t *blob, size_t length)
+{
+    assert(length <= sizeof f.backup_install_data);
+    memcpy(f.backup_install_data, blob, length);
+    f.backup_install_length = length;
+    f.backup_install_present = 1;
+    f.backup_install_read_pos = 0;
+}
+
+static void setup_install_check_ops(void)
+{
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "settings.bak";
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+}
+
+static void test_install_check(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
+
+    /* Headless pre-install check reads "<backup_path>.jrm" through the USB
+     * read callbacks, validates the package without flashing and records the
+     * ready result in status and the event log without touching USB role or
+     * OEM state. */
+    reset_env();
+    setup_install_check_ops();
+    setup_usb_board_ops(11);
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.eventlog_enabled && !a.statusscreen_enabled &&
+           !a.eventlogscreen_enabled && !a.usbdiagscreen_enabled &&
+           !a.displaytestscreen_enabled && !a.usbmonitorscreen_enabled &&
+           !a.usbtransitionscreen_enabled && !a.usalertscreen_enabled &&
+           !a.backupscreen_enabled);
+    assert(jr_assembly407_install_check_result(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_NOT_RUN);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "not-checked"));
+    unsigned events = jr_assembly407_eventlog_count(&a);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int backup_writes = f.backup_write_calls;
+    size_t len = make_install_check_package(407, 500007);
+    fake_set_install_package(install_test_pkg, len);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_OK);
+    assert(jr_assembly407_install_check_result(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_OK);
+    assert(!strcmp(jr_assembly407_install_check_message(&a), "ready"));
+    assert(f.backup_install_open_read_calls == 1 &&
+           f.backup_install_read_calls >= 1 &&
+           f.backup_install_close_read_calls == 1);
+    assert(f.backup_write_calls == backup_writes);
+    int count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_CHECK_OK &&
+           rows[count - 1].code == 0);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    /* Version pair mismatch, payload CRC mismatch, corrupt header CRC, bad
+     * magic, incomplete or truncated package and extra trailing bytes each
+     * report their specific result and message. */
+    len = make_install_check_package(511, 500101);
+    fake_set_install_package(install_test_pkg, len);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_VERSION);
+    assert(jr_assembly407_install_check_result(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_VERSION);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "version-mismatch"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_INSTALL_CHECK_ERR_VERSION);
+
+    len = make_install_check_package(407, 500007);
+    install_test_pkg[JR_INSTALL407_HEADER_SIZE + 5] ^= 0x01;
+    fake_set_install_package(install_test_pkg, len);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_CHECKSUM);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "checksum-mismatch"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_INSTALL_CHECK_ERR_CHECKSUM);
+
+    len = make_install_check_package(407, 500007);
+    install_test_pkg[8] ^= 0x01;
+    fake_set_install_package(install_test_pkg, len);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_PACKAGE);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "invalid-package"));
+
+    len = make_install_check_package(407, 500007);
+    install_test_pkg[0] = 'K';
+    fake_set_install_package(install_test_pkg, len);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_PACKAGE);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "invalid-package"));
+
+    len = make_install_check_package(407, 500007);
+    fake_set_install_package(install_test_pkg, len - 10);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "incomplete-package"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE);
+
+    fake_set_install_package(install_test_pkg, 100);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE);
+    fake_set_install_package(install_test_pkg, len + 4);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_PACKAGE);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "invalid-package"));
+
+    /* USB file errors and a missing package file report the USB error result
+     * without changing USB or OEM state; a later valid package passes. */
+    fake_set_install_package(install_test_pkg, len);
+    f.backup_install_read_fail = 1;
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "usb-file-error"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB);
+    f.backup_install_read_fail = 0;
+    f.backup_install_open_read_fail = 1;
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB);
+    f.backup_install_open_read_fail = 0;
+    f.backup_install_present = 0;
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB);
+    fake_set_install_package(install_test_pkg, len);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_OK);
+    assert(!strcmp(jr_assembly407_install_check_message(&a), "ready"));
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Empty backup path reports "usb not configured", logs the result and
+     * performs no file read. */
+    reset_env();
+    setup_install_check_ops();
+    ops.backup_path = "";
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(jr_assembly407_install_check_result(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "usb not configured"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(f.backup_install_open_read_calls == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing USB read callbacks report the same clear message and log. */
+    reset_env();
+    setup_install_check_ops();
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "usb not configured"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(f.backup_install_open_read_calls == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing event log reports that explicitly; inactive and NULL calls are
+     * safe. */
+    reset_env();
+    setup_install_check_ops();
+    ops.eventlog_read = NULL;
+    ops.eventlog_write = NULL;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.eventlog_enabled);
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(jr_assembly407_install_check_result(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_install_check_message(&a),
+                   "event log unavailable"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_install_check(NULL) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(jr_assembly407_install_check_result(NULL) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_install_check_message(NULL),
+                   "disabled"));
+    assert(jr_assembly407_install_check(&a) ==
+           JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_install_check_message(&a), "disabled"));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_dashboard_monitor(void)
 {
     struct jr_boot407_status st;
@@ -13101,6 +13480,7 @@ int main(void)
     test_usbtransition_clear();
     test_usbtransition_auto_export();
     test_usbtransitions_restore();
+    test_install_check();
     test_dashboard_monitor();
     test_eventlog_integration();
     test_eventlog_backup_restore();

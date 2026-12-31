@@ -237,6 +237,15 @@ static void usbtransition_restore_event(struct jr_assembly407 *a, int result)
                       result);
 }
 
+static void install_check_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_ASSEMBLY407_INSTALL_CHECK_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_INSTALL_CHECK_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR, result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -4847,6 +4856,7 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     clear_bytes(a, sizeof *a);
     a->ops = ops;
     a->transition_restore_result = JR_USBTRANSITIONREPORT407_ERR_INPUT;
+    a->install_check_result = JR_ASSEMBLY407_INSTALL_CHECK_NOT_RUN;
     a->dashboard_monitor_enabled = ops->dashboard_monitor_ms &&
         dashboard_clock_configured(ops);
     for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
@@ -6470,6 +6480,349 @@ const char *jr_assembly407_usbtransitions_restore_message(
     if (!a->eventlog_enabled) return "event log unavailable";
     return jr_usbtransitionreport407_result_name(
         a->transition_restore_result);
+}
+
+enum { INSTALL_CHECK_PATH_MAX = 160 };
+
+static uint32_t install_check_get_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t install_check_crc32(const uint8_t *p, size_t n)
+{
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= p[i];
+        for (unsigned bit = 0; bit < 8; bit++)
+            crc = (crc & 1u) ? ((crc >> 1) ^ 0xedb88320u) : (crc >> 1);
+    }
+    return crc ^ 0xffffffffu;
+}
+
+static int install_check_header_valid(
+    const uint8_t raw[JR_INSTALL407_HEADER_SIZE])
+{
+    if (install_check_get_le32(raw) != JR_INSTALL407_MAGIC ||
+        raw[4] != 1 || raw[5] != 0 ||
+        raw[6] != (uint8_t)JR_INSTALL407_HEADER_SIZE || raw[7] != 0)
+        return 0;
+    uint8_t copy[JR_INSTALL407_HEADER_SIZE];
+    for (unsigned i = 0; i < sizeof copy; i++) copy[i] = raw[i];
+    for (unsigned i = 0; i < 4; i++) copy[72 + i] = 0;
+    return install_check_crc32(copy, sizeof copy) ==
+        install_check_get_le32(raw + 72);
+}
+
+static int install_check_path(const char *backup_path, char *out,
+                              size_t cap)
+{
+    if (!text_present(backup_path) || !out || cap < 2) return 0;
+    size_t used = 0;
+    while (backup_path[used]) {
+        if (used + 1 >= cap) return 0;
+        out[used] = backup_path[used];
+        used++;
+    }
+    const char *suffix = ".jrm";
+    for (size_t i = 0; suffix[i]; i++) {
+        if (used + 1 >= cap) return 0;
+        out[used++] = suffix[i];
+    }
+    out[used] = 0;
+    return 1;
+}
+
+static const char *install_check_result_name(int result)
+{
+    switch (result) {
+    case JR_ASSEMBLY407_INSTALL_CHECK_OK: return "ready";
+    case JR_ASSEMBLY407_INSTALL_CHECK_NOT_RUN: return "not-checked";
+    case JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT: return "invalid-input";
+    case JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB: return "usb-file-error";
+    case JR_ASSEMBLY407_INSTALL_CHECK_ERR_PACKAGE:
+        return "invalid-package";
+    case JR_ASSEMBLY407_INSTALL_CHECK_ERR_VERSION:
+        return "version-mismatch";
+    case JR_ASSEMBLY407_INSTALL_CHECK_ERR_CHECKSUM:
+        return "checksum-mismatch";
+    case JR_ASSEMBLY407_INSTALL_CHECK_ERR_LAYOUT: return "layout-mismatch";
+    case JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE:
+        return "incomplete-package";
+    default: return "unknown";
+    }
+}
+
+static uint32_t install_check_layout_size(uint32_t size)
+{
+    if (!size || size > 0x0fffffffu) return 1;
+    return size;
+}
+
+static int install_check_flash_read(void *ctx, uint32_t offset,
+                                    uint8_t *buffer, size_t len)
+{
+    (void)ctx;
+    (void)offset;
+    (void)buffer;
+    (void)len;
+    return 0;
+}
+
+static int install_check_flash_erase(void *ctx, uint32_t offset, size_t len)
+{
+    (void)ctx;
+    (void)offset;
+    (void)len;
+    return 0;
+}
+
+static int install_check_flash_write(void *ctx, uint32_t offset,
+                                     const uint8_t *buffer, size_t len)
+{
+    (void)ctx;
+    (void)offset;
+    (void)buffer;
+    (void)len;
+    return 0;
+}
+
+struct install_check_reader {
+    struct jr_assembly407 *a;
+    const char *path;
+    size_t declared, pos;
+    int have_header, handle_open;
+    uint8_t header[JR_INSTALL407_HEADER_SIZE];
+    int truncated, io_error, open_failed;
+};
+
+static int install_reader_reopen(struct install_check_reader *r)
+{
+    if (r->handle_open) {
+        platform_backup_close_read(r->a);
+        r->handle_open = 0;
+    }
+    size_t size = 0;
+    if (!platform_backup_open_read(r->a, r->path, &size)) {
+        r->open_failed = 1;
+        return 0;
+    }
+    r->handle_open = 1;
+    if (size != r->declared) {
+        r->io_error = 1;
+        return 0;
+    }
+    r->pos = 0;
+    return 1;
+}
+
+static int install_reader_read(void *ctx, uint32_t offset, uint8_t *buffer,
+                               size_t len)
+{
+    struct install_check_reader *r = ctx;
+    if (!r || !r->a || !buffer || !len) return 0;
+    size_t off = offset;
+    if (off > r->declared || len > r->declared - off) {
+        r->truncated = 1;
+        return 0;
+    }
+    if (off == 0 && r->have_header && len <= JR_INSTALL407_HEADER_SIZE) {
+        for (size_t i = 0; i < len; i++) buffer[i] = r->header[i];
+        return 1;
+    }
+    if (off < r->pos && !install_reader_reopen(r)) return 0;
+    uint8_t discard[64];
+    while (r->pos < off) {
+        size_t want = off - r->pos;
+        if (want > sizeof discard) want = sizeof discard;
+        size_t got = 0;
+        if (!platform_backup_read(r->a, discard, want, &got)) {
+            r->io_error = 1;
+            return 0;
+        }
+        if (!got) {
+            r->truncated = 1;
+            return 0;
+        }
+        if (got > want) {
+            r->io_error = 1;
+            return 0;
+        }
+        r->pos += got;
+    }
+    size_t done = 0;
+    while (done < len) {
+        size_t got = 0;
+        if (!platform_backup_read(r->a, buffer + done, len - done,
+                                  &got)) {
+            r->io_error = 1;
+            return 0;
+        }
+        if (!got) {
+            r->truncated = 1;
+            return 0;
+        }
+        if (got > len - done) {
+            r->io_error = 1;
+            return 0;
+        }
+        done += got;
+    }
+    r->pos = off + len;
+    return 1;
+}
+
+static int install_check_done(struct jr_assembly407 *a, int result)
+{
+    if (a) a->install_check_result = result;
+    install_check_event(a, result);
+    return result;
+}
+
+static int install_check_internal(struct jr_assembly407 *a)
+{
+    if (!a || !a->active)
+        return JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT;
+    if (!a->ops || !text_present(a->ops->backup_path) ||
+        !a->ops->backup_open_read || !a->ops->backup_read ||
+        !a->ops->backup_close_read || !a->eventlog_enabled)
+        return install_check_done(a, JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    char path[INSTALL_CHECK_PATH_MAX];
+    if (!install_check_path(a->ops->backup_path, path, sizeof path))
+        return install_check_done(a, JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT);
+    size_t declared = 0;
+    if (!platform_backup_open_read(a, path, &declared))
+        return install_check_done(a, JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB);
+    if (declared < JR_INSTALL407_HEADER_SIZE) {
+        platform_backup_close_read(a);
+        return install_check_done(a,
+            JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE);
+    }
+    uint8_t raw[JR_INSTALL407_HEADER_SIZE];
+    size_t total = 0;
+    int read_ok = 1;
+    while (total < sizeof raw) {
+        size_t got = 0;
+        size_t remaining = sizeof raw - total;
+        if (!platform_backup_read(a, raw + total, remaining, &got)) {
+            read_ok = 0;
+            break;
+        }
+        if (!got) break;
+        if (got > remaining) {
+            read_ok = 0;
+            break;
+        }
+        total += got;
+    }
+    if (!read_ok) {
+        platform_backup_close_read(a);
+        return install_check_done(a, JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB);
+    }
+    if (total < sizeof raw) {
+        platform_backup_close_read(a);
+        return install_check_done(a,
+            JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE);
+    }
+    struct jr_install407_layout layout;
+    clear_bytes(&layout, sizeof layout);
+    layout.jarmin_slot_offset = 0x20000000u;
+    layout.jarmin_slot_size =
+        install_check_layout_size(install_check_get_le32(raw + 32));
+    layout.boot_record_offset = 0x30000000u;
+    layout.boot_record_size = JR_INSTALL407_RECORD_SIZE;
+    layout.stock_cpu0_offset = 0x40000000u;
+    layout.stock_cpu0_size =
+        install_check_layout_size(install_check_get_le32(raw + 44));
+    layout.stock_gcd_offset = 0x50000000u;
+    layout.stock_gcd_size =
+        install_check_layout_size(install_check_get_le32(raw + 56));
+    struct install_check_reader r;
+    clear_bytes(&r, sizeof r);
+    r.a = a;
+    r.path = path;
+    r.declared = declared;
+    r.pos = JR_INSTALL407_HEADER_SIZE;
+    r.have_header = 1;
+    r.handle_open = 1;
+    for (unsigned i = 0; i < sizeof r.header; i++)
+        r.header[i] = raw[i];
+    struct jr_install407_ops iops;
+    clear_bytes(&iops, sizeof iops);
+    iops.ctx = &r;
+    iops.package_read = install_reader_read;
+    iops.flash_read = install_check_flash_read;
+    iops.flash_erase = install_check_flash_erase;
+    iops.flash_write = install_check_flash_write;
+    struct jr_install407_device device;
+    device.hwid = JR_INSTALL407_HWID;
+    device.garmin_version = JR_INSTALL407_GARMIN_407;
+    device.radio_release = JR_INSTALL407_RADIO_500007;
+    struct jr_install407 install;
+    int rc = jr_install407_init(&install, &iops, &layout, &device);
+    if (rc == JR_INSTALL407_OK) {
+        uint32_t limit = declared > (size_t)0xffffffffu ?
+            0xffffffffu : (uint32_t)declared;
+        rc = jr_install407_load_package(&install, limit);
+    }
+    if (r.handle_open) platform_backup_close_read(a);
+    int result;
+    if (rc == JR_INSTALL407_OK) {
+        if ((size_t)install.header.package_size != declared)
+            result = declared < (size_t)install.header.package_size ?
+                JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE :
+                JR_ASSEMBLY407_INSTALL_CHECK_ERR_PACKAGE;
+        else
+            result = JR_ASSEMBLY407_INSTALL_CHECK_OK;
+    } else if (rc == JR_INSTALL407_ERR_VERSION) {
+        result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_VERSION;
+    } else if (rc == JR_INSTALL407_ERR_CHECKSUM) {
+        result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_CHECKSUM;
+    } else if (rc == JR_INSTALL407_ERR_LAYOUT) {
+        result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_LAYOUT;
+    } else if (rc == JR_INSTALL407_ERR_IO) {
+        result = r.truncated ?
+            JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE :
+            JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB;
+    } else if (rc == JR_INSTALL407_ERR_PACKAGE) {
+        if (r.truncated)
+            result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE;
+        else if (install_check_header_valid(raw) &&
+                 declared < (size_t)install_check_get_le32(raw + 68))
+            result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE;
+        else
+            result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_PACKAGE;
+    } else {
+        result = JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT;
+    }
+    return install_check_done(a, result);
+}
+
+int jr_assembly407_install_check(struct jr_assembly407 *a)
+{
+    if (!a || !a->active)
+        return JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT;
+    return install_check_internal(a);
+}
+
+int jr_assembly407_install_check_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active)
+        return JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT;
+    return a->install_check_result;
+}
+
+const char *jr_assembly407_install_check_message(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    if (!a->ops || !text_present(a->ops->backup_path) ||
+        !a->ops->backup_open_read || !a->ops->backup_read ||
+        !a->ops->backup_close_read)
+        return "usb not configured";
+    if (!a->eventlog_enabled) return "event log unavailable";
+    return install_check_result_name(a->install_check_result);
 }
 
 int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,

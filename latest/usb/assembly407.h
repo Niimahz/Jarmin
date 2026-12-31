@@ -37,6 +37,7 @@
 #include "usbtransitionreport407.h"
 #include "usbalertscreen407.h"
 #include "diagbundle407.h"
+#include "install407.h"
 #include "target407.h"
 
 struct jr_chain_health;
@@ -76,6 +77,18 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_USBMONITOR_SCREEN = -35,
     JR_ASSEMBLY407_ERR_USBTRANSITION_SCREEN = -36,
     JR_ASSEMBLY407_ERR_USBALERTS_SCREEN = -37
+};
+
+enum jr_assembly407_install_check_result {
+    JR_ASSEMBLY407_INSTALL_CHECK_OK = 0,
+    JR_ASSEMBLY407_INSTALL_CHECK_NOT_RUN = 1,
+    JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT = -1,
+    JR_ASSEMBLY407_INSTALL_CHECK_ERR_USB = -2,
+    JR_ASSEMBLY407_INSTALL_CHECK_ERR_PACKAGE = -3,
+    JR_ASSEMBLY407_INSTALL_CHECK_ERR_VERSION = -4,
+    JR_ASSEMBLY407_INSTALL_CHECK_ERR_CHECKSUM = -5,
+    JR_ASSEMBLY407_INSTALL_CHECK_ERR_LAYOUT = -6,
+    JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE = -7
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -419,6 +432,7 @@ struct jr_assembly407 {
     unsigned transition_auto_exports, transition_auto_errors;
     unsigned transition_auto_suppressed;
     int transition_restore_result;
+    int install_check_result;
     struct jr_assembly407_port_monitor
         port_monitor[JR_USBDIAGSCREEN407_PORTS];
     int idle_enabled;
@@ -720,6 +734,21 @@ int jr_assembly407_usbtransitions_restore_result(
 /* Clear restore status message: "disabled", "usb not configured",
  * "event log unavailable", "ok" or a specific package/file error name. */
 const char *jr_assembly407_usbtransitions_restore_message(
+    const struct jr_assembly407 *);
+/* Pre-install check of the 4.07 install package next to backup_path
+ * ("<backup_path>.jrm") through the existing USB file read callbacks. Reads and
+ * validates the package header (magic, version, size, header CRC32), the
+ * version pair against the 4.07/50.00.07 device target, every payload CRC32
+ * and the package bounds without writing flash or changing the USB role or
+ * OEM return. Works headless, records the result and clear message in status
+ * and the event log, and returns a jr_assembly407_install_check_result. */
+int jr_assembly407_install_check(struct jr_assembly407 *);
+int jr_assembly407_install_check_result(const struct jr_assembly407 *);
+/* Clear check message: "disabled", "usb not configured", "event log
+ * unavailable", "not-checked", "ready", "usb-file-error", "invalid-package",
+ * "version-mismatch", "checksum-mismatch", "layout-mismatch",
+ * "incomplete-package" or "invalid-input". */
+const char *jr_assembly407_install_check_message(
     const struct jr_assembly407 *);
 int jr_assembly407_eventlog_record(struct jr_assembly407 *, unsigned type,
                                    int code);
