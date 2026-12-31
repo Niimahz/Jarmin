@@ -277,6 +277,24 @@ def _extract_release(release, stock_iso, firmware_zip):
     return cpu0, gcd
 
 
+def load_stock_inputs(stock_iso, firmware_zip, release, refs=None):
+    """Extract and verify the stock CPU0/GCD blobs for one release."""
+    if release not in RELEASES:
+        raise ValueError('unknown release ' + release)
+    refs = refs or _load_refs(__file__)
+    cpu0, gcd = _extract_release(release, stock_iso, firmware_zip)
+    expected_cpu = refs.get('MAIN_APL_CPU0.mbi', {}).get(release)
+    expected_gcd = refs.get('Garmin/gupdate.gcd', {}).get(release)
+    if expected_cpu and sha256(cpu0) != expected_cpu:
+        raise SystemExit('CPU0 reference hash mismatch for ' + release)
+    if expected_gcd and sha256(gcd) != expected_gcd:
+        raise SystemExit('GCD reference hash mismatch for ' + release)
+    if release == '50.00.07' and \
+            sha256(garmin_image(gcd)) != GARMIN407_SHA256:
+        raise SystemExit('Garmin 4.07 image hash mismatch')
+    return cpu0, gcd
+
+
 def build_from_inputs(stock_iso, firmware_zip, jarmin_elf, out_dir,
                       releases=None, refs=None):
     stock_iso = Path(stock_iso)
@@ -291,17 +309,7 @@ def build_from_inputs(stock_iso, firmware_zip, jarmin_elf, out_dir,
     for release in selected:
         if release not in RELEASES:
             raise ValueError('unknown release ' + release)
-        info = RELEASES[release]
-        cpu0, gcd = _extract_release(release, stock_iso, firmware_zip)
-        expected_cpu = refs.get('MAIN_APL_CPU0.mbi', {}).get(release)
-        expected_gcd = refs.get('Garmin/gupdate.gcd', {}).get(release)
-        if expected_cpu and sha256(cpu0) != expected_cpu:
-            raise SystemExit('CPU0 reference hash mismatch for ' + release)
-        if expected_gcd and sha256(gcd) != expected_gcd:
-            raise SystemExit('GCD reference hash mismatch for ' + release)
-        if release == '50.00.07' and \
-                sha256(garmin_image(gcd)) != GARMIN407_SHA256:
-            raise SystemExit('Garmin 4.07 image hash mismatch')
+        cpu0, gcd = load_stock_inputs(stock_iso, firmware_zip, release, refs)
         package, manifest = build_package(release, jarmin, cpu0, gcd)
         package_path = out_dir / ('jarmin-install-%s.jrm' % release)
         manifest_path = out_dir / ('jarmin-install-%s.json' % release)
