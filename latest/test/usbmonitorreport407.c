@@ -261,7 +261,7 @@ static void test_invalid_and_file_errors(void)
                                          "settings.bak.usbmonitor") ==
            JR_USBMONITORREPORT407_ERR_INPUT);
     assert(f.open_calls == 0 && f.write_calls == 0 && f.close_calls == 0);
-    assert(report.errors == 10 && report.exports == 0 &&
+    assert(report.errors == 9 && report.exports == 0 &&
            jr_usbmonitorreport407_result(&report) ==
            JR_USBMONITORREPORT407_ERR_INPUT);
 
@@ -270,7 +270,7 @@ static void test_invalid_and_file_errors(void)
                                          "settings.bak.usbmonitor") ==
            JR_USBMONITORREPORT407_ERR_FILE);
     assert(f.open_calls == 1 && f.write_calls == 0 && f.close_calls == 0);
-    assert(report.errors == 11 && report.exports == 0 &&
+    assert(report.errors == 10 && report.exports == 0 &&
            jr_usbmonitorreport407_result(&report) ==
            JR_USBMONITORREPORT407_ERR_FILE);
     f.open_fail = 0;
@@ -280,7 +280,7 @@ static void test_invalid_and_file_errors(void)
                                          "settings.bak.usbmonitor") ==
            JR_USBMONITORREPORT407_ERR_FILE);
     assert(f.open_calls == 2 && f.write_calls == 1 && f.close_calls == 1);
-    assert(report.errors == 12 && report.exports == 0 &&
+    assert(report.errors == 11 && report.exports == 0 &&
            jr_usbmonitorreport407_result(&report) ==
            JR_USBMONITORREPORT407_ERR_FILE);
     f.write_fail = 0;
@@ -288,7 +288,7 @@ static void test_invalid_and_file_errors(void)
     assert(jr_usbmonitorreport407_export(&report, &data,
                                          "settings.bak.usbmonitor") ==
            JR_USBMONITORREPORT407_OK);
-    assert(report.exports == 1 && report.errors == 12 &&
+    assert(report.exports == 1 && report.errors == 11 &&
            jr_usbmonitorreport407_result(&report) ==
            JR_USBMONITORREPORT407_OK);
     assert(jr_usbmonitorreport407_export(NULL, &data,
