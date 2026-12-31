@@ -224,16 +224,19 @@ def build_report(release_dir, guide_path, ci_result, tag='', commit=''):
     package_ok = package['matches_manifest'] and all(
         section['status'] == 'verified' for section in sections)
     if not package_ok:
-        overall = 'NOT READY: package hash or section mismatch'
+        overall = 'LAB BUILD - NOT READY: package hash or section mismatch'
     elif ci_result == 'failed':
-        overall = 'NOT READY: CI gate failed'
+        overall = 'LAB BUILD - NOT READY: CI gate failed'
     elif pending:
         if ci_result == 'not-recorded':
-            overall = 'HOST VERIFIED / CI NOT RECORDED - PHYSICAL TEST PENDING'
+            overall = ('LAB BUILD - HOST VERIFIED / CI NOT RECORDED - '
+                       'PHYSICAL TEST PENDING')
         else:
-            overall = 'HOST AND CI VERIFIED - PHYSICAL TEST PENDING'
+            overall = ('LAB BUILD - HOST AND CI VERIFIED - '
+                       'PHYSICAL TEST PENDING - NOT INSTALL-READY')
     else:
-        overall = 'HOST AND CI VERIFIED - PHYSICAL CHECKLIST COMPLETE'
+        overall = ('LAB BUILD - HOST AND CI VERIFIED - '
+                   'PHYSICAL CHECKLIST COMPLETE')
     bundle = manifest.get('bundle') if isinstance(manifest.get('bundle'),
                                                    dict) else {}
     report = {

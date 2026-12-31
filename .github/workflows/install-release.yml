@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: Version tag for the GitHub Release (for example v4.07)
+        description: Immutable tag for the lab GitHub Release (for example v4.07-lab-1); an existing tag is never overwritten
         required: true
-        default: v4.07
+        default: v4.07-lab
+      publish:
+        description: Publish the lab release to a (possibly private) GitHub destination after manual approval
+        type: boolean
+        required: true
+        default: false
       stock_media:
         description: Path passed to check.sh and make-release.sh as the stock media image (default stock.iso in latest/)
         required: false
@@ -15,17 +20,13 @@ on:
         description: Path passed to check.sh and make-release.sh as the newer CPU0 firmware ZIP (default firmware.zip)
         required: false
         default: ''
-  push:
-    branches: [tx-event-source]
-    paths:
-      - 'latest/release-trigger.txt'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Build and publish install release
+  build:
+    name: Build lab install bundle
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -65,15 +66,15 @@ jobs:
           STOCK_MEDIA: ${{ inputs.stock_media || vars.JR_STOCK_MEDIA }}
           FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
           JR_CI_GATE_RESULT: passed
-          JR_RELEASE_TAG: ${{ inputs.version_tag || 'v4.07' }}
+          JR_RELEASE_TAG: ${{ inputs.version_tag }}
         run: |
           sh make-release.sh "${STOCK_MEDIA:-stock.iso}" \
             "${FIRMWARE_ZIP:-firmware.zip}" \
             receiver-407-usb.LAB.elf release
-      - name: Generate release summary
+      - name: Generate lab release provenance and summary
         working-directory: latest
         env:
-          RELEASE_TAG: ${{ inputs.version_tag || 'v4.07' }}
+          RELEASE_TAG: ${{ inputs.version_tag }}
           JR_CI_GATE_RESULT: passed
         run: |
           python3 -B - <<'PY'
@@ -84,40 +85,70 @@ jobs:
           from pathlib import Path
 
           root = Path('release')
-          required = (
+          allowlist = (
               'jarmin-install-50.00.07.jrm',
               'manifest.json',
               'SHA256SUMS',
+              'VERSION',
+              'jarmin-4.07-release.zip',
+              'jarmin-407.bin',
+              'install-readiness.html',
+              'install-readiness.md',
+              'Jarmin-Install-Guide-FA.md',
+              'Jarmin-Apple-Auth-Files-FA.md',
           )
-          missing = [name for name in required if not (root / name).is_file()]
+          missing = [name for name in allowlist if not (root / name).is_file()]
           if missing:
               raise SystemExit('missing release files: ' + ', '.join(missing))
-          files = sorted(path for path in root.iterdir()
-                         if path.is_file())
           rows = []
-          for path in files:
+          for name in allowlist:
+              path = root / name
               data = path.read_bytes()
               rows.append({
-                  'name': path.name,
+                  'name': name,
                   'size': len(data),
                   'crc32': '%08x' % (zlib.crc32(data) & 0xffffffff),
                   'sha256': hashlib.sha256(data).hexdigest(),
               })
+          manifest = json.loads((root / 'manifest.json').read_text(
+              encoding='utf-8'))
+          commit = os.environ.get('GITHUB_SHA', '')
+          tag = os.environ.get('RELEASE_TAG', '')
+          if manifest.get('bundle', {}).get('commit') != commit:
+              raise SystemExit('manifest bundle commit does not match build SHA')
           summary = {
               'format': 'jarmin-install-release-summary-v1',
-              'tag': os.environ.get('RELEASE_TAG', ''),
-              'commit': os.environ.get('GITHUB_SHA', ''),
+              'tag': tag,
+              'commit': commit,
               'ci_gate': os.environ.get('JR_CI_GATE_RESULT', ''),
+              'channel': 'lab',
+              'install_ready': False,
+              'physical_test_pending': True,
               'files': rows,
           }
-          Path('release-summary.json').write_text(
+          (root / 'release-summary.json').write_text(
               json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+          provenance = {
+              'format': 'jarmin-install-release-provenance-v1',
+              'channel': 'lab',
+              'tag': tag,
+              'commit': commit,
+              'run_id': os.environ.get('GITHUB_RUN_ID', ''),
+              'ci_gate': os.environ.get('JR_CI_GATE_RESULT', ''),
+              'manifest_bundle_commit': manifest.get('bundle', {}).get(
+                  'commit', ''),
+              'package_sha256': manifest.get('package_sha256', ''),
+              'files': rows,
+          }
+          (root / 'release-provenance.json').write_text(
+              json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
           lines = [
-              '## Install Release Bundle',
+              '## Lab Install Release Bundle',
               '',
-              '- Version tag: `%s`' % summary['tag'],
-              '- Commit: `%s`' % summary['commit'],
+              '- Version tag: `%s`' % tag,
+              '- Commit: `%s`' % commit,
               '- CI gate: `%s`' % summary['ci_gate'],
+              '- Channel: `lab` (not install-ready; physical checklist pending)',
               '',
               '| File | Size (bytes) | CRC32 | SHA256 |',
               '| --- | ---: | --- | --- |',
@@ -132,42 +163,104 @@ jobs:
                   handle.write('\n'.join(lines) + '\n\n')
           print('\n'.join(lines))
           PY
-      - name: Upload install release artifact
+      - name: Upload lab release artifact
         uses: actions/upload-artifact@v4
         with:
           name: jarmin-install-release
-          path: |
-            latest/release/jarmin-install-50.00.07.jrm
-            latest/release/manifest.json
-            latest/release/SHA256SUMS
-            latest/release/jarmin-4.07-release.zip
-            latest/release/jarmin-407.bin
-            latest/release/VERSION
-            latest/release/install-readiness.html
-            latest/release/install-readiness.md
-            latest/release/Jarmin-Install-Guide-FA.md
-            latest/release/Jarmin-Apple-Auth-Files-FA.md
-            latest/release-summary.json
+          path: latest/release
           if-no-files-found: error
-      - name: Publish GitHub Release
-        working-directory: latest
+
+  publish:
+    name: Publish lab release (manual approval)
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true
+    runs-on: ubuntu-latest
+    environment: lab-release
+    permissions:
+      contents: write
+    steps:
+      - name: Download lab release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: jarmin-install-release
+          path: staging
+      - name: Verify allowlist, hashes and provenance
+        working-directory: staging
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.version_tag }}
+        run: |
+          set -euo pipefail
+          allowlist=(
+            jarmin-install-50.00.07.jrm
+            manifest.json
+            SHA256SUMS
+            VERSION
+            jarmin-4.07-release.zip
+            jarmin-407.bin
+            install-readiness.html
+            install-readiness.md
+            Jarmin-Install-Guide-FA.md
+            Jarmin-Apple-Auth-Files-FA.md
+            release-summary.json
+            release-provenance.json
+          )
+          for name in "${allowlist[@]}"; do
+            test -f "$name" || { echo "missing release asset: $name" >&2; exit 1; }
+          done
+          sha256sum -c SHA256SUMS
+          grep -Fx "commit=${GITHUB_SHA}" VERSION
+          python3 -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          manifest = json.loads(Path('manifest.json').read_text(encoding='utf-8'))
+          summary = json.loads(Path('release-summary.json').read_text(encoding='utf-8'))
+          provenance = json.loads(Path('release-provenance.json').read_text(encoding='utf-8'))
+          package = Path('jarmin-install-50.00.07.jrm')
+          data = package.read_bytes()
+          if manifest['package_size'] != len(data):
+              raise SystemExit('manifest package_size mismatch')
+          if manifest['package_sha256'] != hashlib.sha256(data).hexdigest():
+              raise SystemExit('manifest package_sha256 mismatch')
+          for doc in (summary, provenance):
+              if doc.get('commit') != os.environ['GITHUB_SHA']:
+                  raise SystemExit('provenance commit mismatch')
+              if doc.get('tag') != os.environ['RELEASE_TAG']:
+                  raise SystemExit('provenance tag mismatch')
+              if doc.get('ci_gate') != 'passed':
+                  raise SystemExit('provenance CI gate mismatch')
+          if manifest.get('bundle', {}).get('commit') != os.environ['GITHUB_SHA']:
+              raise SystemExit('manifest bundle commit mismatch')
+          PY
+      - name: Publish immutable lab GitHub Release
+        working-directory: staging
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.version_tag || 'v4.07' }}
+          RELEASE_TAG: ${{ inputs.version_tag }}
         run: |
           set -euo pipefail
-          mapfile -t assets < <(find release -maxdepth 1 -type f | sort)
-          if [ "${#assets[@]}" -eq 0 ]; then
-            echo "No release files found" >&2
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release tag already exists: $RELEASE_TAG; use a new immutable tag" >&2
             exit 1
           fi
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-          else
-            gh release create "$RELEASE_TAG" "${assets[@]}" \
-              --title "$RELEASE_TAG" \
-              --target "$GITHUB_SHA" \
-              --notes "Jarmin 4.07 install package built from commit $GITHUB_SHA (workflow run $GITHUB_RUN_ID)." \
-              || gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-          fi
+          assets=(
+            jarmin-install-50.00.07.jrm
+            manifest.json
+            SHA256SUMS
+            VERSION
+            jarmin-4.07-release.zip
+            jarmin-407.bin
+            install-readiness.html
+            install-readiness.md
+            Jarmin-Install-Guide-FA.md
+            Jarmin-Apple-Auth-Files-FA.md
+            release-summary.json
+            release-provenance.json
+          )
+          gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --title "$RELEASE_TAG (lab build)" \
+            --target "$GITHUB_SHA" \
+            --notes "LAB BUILD — not install-ready; physical checklist pending. Constructed from commit $GITHUB_SHA (workflow run $GITHUB_RUN_ID). Contains restore blobs extracted from private stock inputs; distribution authorization must be confirmed before publishing to a public destination."

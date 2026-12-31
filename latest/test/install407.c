@@ -597,14 +597,26 @@ static void test_recover_stock(void)
            slot == JR_INSTALL407_SLOT_STOCK);
     assert(jr_install407_validate_stock(&dev) == 0);
 
-    /* Recovery write failure leaves rescue selected; retry succeeds. */
+    /* Recovery image write failure leaves rescue selected; retry succeeds. */
+    install_trial();
+    fake.fail_write_offset = CPU0_OFF;
+    fake.fail_write_offset_remaining = 1;
+    assert(jr_install407_recover_stock(&dev, 1) ==
+           JR_INSTALL407_ERR_IO);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(jr_install407_recover_stock(&dev, 1) == 0);
+    assert(jr_install407_validate_stock(&dev) == 0);
+
+    /* A failed rescue-record write leaves the intact trial record in place. */
     install_trial();
     fake.flash_write_fail_remaining = 1;
     assert(jr_install407_recover_stock(&dev, 1) ==
            JR_INSTALL407_ERR_RECOVERY);
     restart_dev();
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
-           slot == JR_INSTALL407_SLOT_RESCUE);
+           slot == JR_INSTALL407_SLOT_JARMIN);
     assert(jr_install407_recover_stock(&dev, 1) == 0);
     assert(jr_install407_validate_stock(&dev) == 0);
 
