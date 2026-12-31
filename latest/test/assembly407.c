@@ -13307,6 +13307,8 @@ static void test_install_record_and_status_card(void)
      * reports no time; NULL calls are safe. */
     reset_env();
     setup_install_check_ops();
+    ops.eventlog_read = NULL;
+    ops.eventlog_write = NULL;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(!a.eventlog_enabled);
     assert(jr_assembly407_install_record(&a,
@@ -13623,6 +13625,8 @@ static void test_install_report_export(void)
     reset_env();
     setup_install_check_ops();
     ops.display_time_ms = display_time_ms;
+    ops.eventlog_read = NULL;
+    ops.eventlog_write = NULL;
     f.display_now = 1000;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(!a.eventlog_enabled && a.installreport_enabled);
