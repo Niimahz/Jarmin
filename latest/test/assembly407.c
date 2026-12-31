@@ -13691,6 +13691,7 @@ static void test_install_screen_and_combo(void)
     assert(a.installscreen_enabled && a.installreport_enabled &&
            a.installscreen.active);
     assert(!strcmp(jr_assembly407_install_screen_message(&a), "ready"));
+    unsigned events = jr_assembly407_eventlog_count(&a);
     assert(jr_assembly407_install_record(&a,
         JR_ASSEMBLY407_INSTALL_STAGE_INIT, JR_INSTALL407_OK) == 1);
     size_t len = make_install_check_package(407, 500007);
@@ -13711,7 +13712,7 @@ static void test_install_screen_and_combo(void)
            a.installscreen.snapshot.boot_limit == 3);
     assert(a.installscreen.snapshot.action_available);
     assert(a.installscreen.snapshot.log_available &&
-           a.installscreen.snapshot.event_count == 1);
+           a.installscreen.snapshot.event_count == events + 1);
     assert(a.installscreen.snapshot.op_valid &&
            a.installscreen.snapshot.op_stage ==
                JR_ASSEMBLY407_INSTALL_STAGE_INIT &&
