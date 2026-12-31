@@ -284,6 +284,8 @@ struct fake {
     int ir_touch_missing_seen, ir_ready_seen;
     int ir_boot_trial_seen, ir_trial_seen, ir_last_op_seen;
     int ir_check_failed_seen, ir_action_failed_seen;
+    int ir_export_seen, ir_report_saved_seen, ir_export_failed_seen;
+    int ir_export_unavailable_seen;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -1118,6 +1120,11 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (strstr(text, "LAST OP: init: ok")) f.ir_last_op_seen = 1;
     if (!strcmp(text, "CHECK FAILED")) f.ir_check_failed_seen = 1;
     if (!strcmp(text, "ACTION FAILED")) f.ir_action_failed_seen = 1;
+    if (!strcmp(text, "EXPORT REPORT")) f.ir_export_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.ir_report_saved_seen = 1;
+    if (!strcmp(text, "EXPORT FAILED")) f.ir_export_failed_seen = 1;
+    if (!strcmp(text, "EXPORT UNAVAILABLE"))
+        f.ir_export_unavailable_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -13702,7 +13709,7 @@ static void test_install_screen_and_combo(void)
     assert(jr_assembly407_install_screen_running(&a) &&
            a.display.idle_inhibited);
     assert(f.ir_header_seen && f.ir_verify_seen && f.ir_restore_seen &&
-           f.ir_exit_seen && f.ir_refresh_seen);
+           f.ir_exit_seen && f.ir_refresh_seen && f.ir_export_seen);
     assert(f.ir_last_op_seen && f.ir_boot_trial_seen && f.ir_trial_seen);
     assert(f.ir_no_package_seen);
     assert(a.installscreen.snapshot.configured);
@@ -13727,6 +13734,8 @@ static void test_install_screen_and_combo(void)
     int ay = a.installscreen.action_y + a.installscreen.action_h / 2;
     int rx = a.installscreen.refresh_x + a.installscreen.refresh_w / 2;
     int ry = a.installscreen.refresh_y + a.installscreen.refresh_h / 2;
+    int ex = a.installscreen.export_x + a.installscreen.export_w / 2;
+    int ey = a.installscreen.export_y + a.installscreen.export_h / 2;
     install_screen_tap(vx, vy);
     assert(a.installscreen.verify_attempts == 1 &&
            a.installscreen.verify_ok == 1 &&
@@ -13742,6 +13751,50 @@ static void test_install_screen_and_combo(void)
            JR_ASSEMBLY407_INSTALL_CHECK_OK);
     assert(!strcmp(a.installscreen.snapshot.check_message, "ready"));
     assert(jr_assembly407_install_screen_running(&a));
+
+    /* EXPORT REPORT writes the install readiness report from the screen and
+     * shows saved/failed feedback without leaving the screen or touching USB
+     * role/OEM state. */
+    f.usb_cfg_writes = f.usb_pulls = f.usb_drains = f.usb_restores = 0;
+    unsigned export_attempts = a.installscreen.export_attempts;
+    install_screen_tap(ex, ey);
+    assert(a.installscreen.export_attempts == export_attempts + 1 &&
+           a.installscreen.export_ok == 1 &&
+           a.installscreen.export_errors == 0 &&
+           a.installscreen.export_unavailable == 0 &&
+           a.installscreen.feedback == 1 &&
+           f.backup_install_report_present &&
+           f.backup_install_report_length ==
+               JR_INSTALLREPORT407_PACKAGE_SIZE &&
+           f.ir_report_saved_seen);
+    assert(jr_assembly407_install_export_result(&a) ==
+           JR_INSTALLREPORT407_OK);
+    assert(jr_assembly407_install_screen_running(&a));
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    int export_count = jr_assembly407_eventlog_snapshot(
+        &a, rows, JR_EVENTLOG407_MAX_RECORDS);
+    assert(export_count > 0 &&
+           rows[export_count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_REPORT_OK);
+    f.backup_install_report_write_fail = 1;
+    install_screen_tap(ex, ey);
+    assert(a.installscreen.export_attempts == export_attempts + 2 &&
+           a.installscreen.export_ok == 1 &&
+           a.installscreen.export_errors == 1 &&
+           a.installscreen.export_unavailable == 0 &&
+           a.installscreen.feedback == -1 &&
+           f.ir_export_failed_seen);
+    assert(jr_assembly407_install_export_result(&a) ==
+           JR_INSTALLREPORT407_ERR_FILE);
+    assert(jr_assembly407_install_screen_running(&a));
+    export_count = jr_assembly407_eventlog_snapshot(
+        &a, rows, JR_EVENTLOG407_MAX_RECORDS);
+    assert(export_count > 0 &&
+           rows[export_count - 1].type ==
+               JR_EVENTLOG407_EVENT_INSTALL_REPORT_ERROR);
+    f.backup_install_report_write_fail = 0;
 
     len = make_install_check_package(407, 500007);
     install_test_pkg[JR_INSTALL407_HEADER_SIZE + 1] ^= 0x01;
@@ -13903,6 +13956,36 @@ static void test_install_screen_and_combo(void)
     int ay2 = a.installscreen.action_y + a.installscreen.action_h / 2;
     install_screen_tap(ax2, ay2);
     assert(a.installscreen.action_unavailable == 1);
+    assert(jr_assembly407_install_screen_running(&a));
+    int ex2 = a.installscreen.export_x + a.installscreen.export_w / 2;
+    int ey2 = a.installscreen.export_y + a.installscreen.export_h / 2;
+    install_screen_tap(ex2, ey2);
+    assert(a.installscreen.export_attempts == 1 &&
+           a.installscreen.export_unavailable == 1 &&
+           a.installscreen.export_errors == 0 &&
+           a.installscreen.feedback == -1);
+    assert(jr_assembly407_install_export_result(&a) ==
+           JR_INSTALLREPORT407_ERR_INPUT);
+    assert(jr_assembly407_install_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing export callback reports EXPORT UNAVAILABLE and keeps the
+     * screen open. */
+    reset_env();
+    setup_install_screen_ops();
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_install_screen_open(&a) == 1);
+    a.installscreen_ops.export_report = NULL;
+    int ex3 = a.installscreen.export_x + a.installscreen.export_w / 2;
+    int ey3 = a.installscreen.export_y + a.installscreen.export_h / 2;
+    install_screen_tap(ex3, ey3);
+    assert(a.installscreen.export_attempts == 1 &&
+           a.installscreen.export_unavailable == 1 &&
+           a.installscreen.feedback == -1 &&
+           f.ir_export_unavailable_seen);
     assert(jr_assembly407_install_screen_running(&a));
     assert(jr_assembly407_shutdown(&a) == 0);
 

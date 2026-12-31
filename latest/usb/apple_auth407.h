@@ -9,17 +9,19 @@
  * The real Apple certificate and P-256 private key are supplied as files; no
  * key material is generated or embedded in code. Default paths relative to the
  * provider's configured root/storage callback are:
- *   jarmin/identity/apple-cert.der
- *   jarmin/identity/apple-key.bin
+ *   jarmin/identity/certificate.p7b
+ *   jarmin/identity/identity.pk8
  * Both paths can be overridden; the platform file callback receives the exact
  * path and may resolve it in the project, device storage or USB storage.
  *
- * Supported certificate forms: X.509 DER, PEM CERTIFICATE (decoded to DER), or
+ * Supported certificate forms: PKCS#7/CMS .p7b (the first X.509 certificate is
+ * extracted and validated), X.509 DER, PEM CERTIFICATE (decoded to DER), or
  * hex-encoded DER text. Supported key forms: raw 32-byte big-endian P-256
- * scalar, 64 hex digits, or PEM SEC1 EC PRIVATE KEY / PKCS#8 PRIVATE KEY with
- * prime256v1 parameters. A missing or invalid file leaves the provider
- * inactive and reports a distinct negative error; certificate/sign callbacks
- * are not exposed until both files pass validation. */
+ * scalar, 64 hex digits, binary DER SEC1/PKCS#8, or PEM SEC1 EC PRIVATE KEY /
+ * PKCS#8 PRIVATE KEY with prime256v1 parameters. A missing or invalid file
+ * leaves the provider inactive and reports a distinct negative error;
+ * certificate/sign callbacks are not exposed until both files pass
+ * validation. */
 enum {
     JR_APPLE_AUTH407_CERT_MIN = 32,
     JR_APPLE_AUTH407_CERT_MAX = 4096,
@@ -27,9 +29,9 @@ enum {
 };
 
 #define JR_APPLE_AUTH407_DEFAULT_CERTIFICATE_PATH \
-    "jarmin/identity/apple-cert.der"
+    "jarmin/identity/certificate.p7b"
 #define JR_APPLE_AUTH407_DEFAULT_KEY_PATH \
-    "jarmin/identity/apple-key.bin"
+    "jarmin/identity/identity.pk8"
 
 enum jr_apple_auth407_error {
     JR_APPLE_AUTH407_OK = 0,

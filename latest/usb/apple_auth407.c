@@ -236,12 +236,81 @@ static const uint8_t OID_EC_PUBLIC_KEY[7] = {
 static const uint8_t OID_PRIME256V1[8] = {
     0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07
 };
+static const uint8_t OID_PKCS7_SIGNED_DATA[9] = {
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02
+};
 
 static int bytes_equal(const uint8_t *a, const uint8_t *b, size_t n)
 {
     for (size_t i = 0; i < n; i++)
         if (a[i] != b[i]) return 0;
     return 1;
+}
+
+/* Extract the first X.509 certificate from a PKCS#7/CMS SignedData (.p7b)
+ * ContentInfo. Only the certificate DER slice is returned; callers still
+ * validate it as an X.509 certificate. */
+static int p7b_extract_certificate(const uint8_t *p, size_t len,
+                                   const uint8_t **cert, size_t *cert_len)
+{
+    if (!p || !cert || !cert_len) return 0;
+    size_t pos = 0;
+    uint8_t tag = 0;
+    const uint8_t *ci = NULL;
+    size_t ci_len = 0;
+    if (!der_read_tlv(p, len, &pos, &tag, &ci, &ci_len) ||
+        tag != 0x30 || pos != len)
+        return 0;
+    size_t cp = 0;
+    const uint8_t *oid = NULL;
+    size_t oid_len = 0;
+    if (!der_read_tlv(ci, ci_len, &cp, &tag, &oid, &oid_len) ||
+        tag != 0x06 || oid_len != sizeof OID_PKCS7_SIGNED_DATA ||
+        !bytes_equal(oid, OID_PKCS7_SIGNED_DATA,
+                     sizeof OID_PKCS7_SIGNED_DATA))
+        return 0;
+    const uint8_t *content = NULL;
+    size_t content_len = 0;
+    if (!der_read_tlv(ci, ci_len, &cp, &tag, &content, &content_len) ||
+        tag != 0xA0 || cp != ci_len)
+        return 0;
+    size_t ep = 0;
+    const uint8_t *sd = NULL;
+    size_t sd_len = 0;
+    if (!der_read_tlv(content, content_len, &ep, &tag, &sd, &sd_len) ||
+        tag != 0x30 || ep != content_len)
+        return 0;
+    size_t sp = 0;
+    const uint8_t *field = NULL;
+    size_t field_len = 0;
+    if (!der_read_tlv(sd, sd_len, &sp, &tag, &field, &field_len) ||
+        tag != 0x02 || field_len == 0)
+        return 0;
+    if (!der_read_tlv(sd, sd_len, &sp, &tag, &field, &field_len) ||
+        tag != 0x31)
+        return 0;
+    if (!der_read_tlv(sd, sd_len, &sp, &tag, &field, &field_len) ||
+        tag != 0x30)
+        return 0;
+    if (!der_read_tlv(sd, sd_len, &sp, &tag, &field, &field_len) ||
+        tag != 0xA0)
+        return 0;
+    size_t certs_pos = 0;
+    while (certs_pos < field_len) {
+        size_t start = certs_pos;
+        uint8_t ctag = 0;
+        const uint8_t *c = NULL;
+        size_t clen = 0;
+        if (!der_read_tlv(field, field_len, &certs_pos, &ctag, &c, &clen))
+            return 0;
+        if (ctag != 0x30) continue;
+        size_t raw_len = certs_pos - start;
+        if (!validate_certificate_der(field + start, raw_len)) return 0;
+        *cert = field + start;
+        *cert_len = raw_len;
+        return 1;
+    }
+    return 0;
 }
 
 static int parse_sec1_key(const uint8_t *der, size_t len, uint8_t out[32])
@@ -924,6 +993,17 @@ static int load_certificate(struct jr_apple_auth407 *a,
         used = decoded;
     } else if (pem < 0) {
         return JR_APPLE_AUTH407_ERR_CERT_FORMAT;
+    } else if (a->certificate[0] == 0x30) {
+        if (!validate_certificate_der(a->certificate, len)) {
+            const uint8_t *cert = NULL;
+            size_t cert_len = 0;
+            if (!p7b_extract_certificate(a->certificate, len, &cert,
+                                         &cert_len))
+                return JR_APPLE_AUTH407_ERR_CERT_FORMAT;
+            for (size_t i = 0; i < cert_len; i++)
+                a->certificate[i] = cert[i];
+            used = cert_len;
+        }
     } else if (!validate_certificate_der(a->certificate, len)) {
         if (!hex_decode_inplace(a->certificate, len, a->certificate,
                                 sizeof a->certificate, &decoded))
@@ -982,6 +1062,13 @@ static int load_private_key(struct jr_apple_auth407 *a,
         return validate_key_range(a->private_key);
     }
     if (pem < 0) return JR_APPLE_AUTH407_ERR_KEY_FORMAT;
+    if (raw[0] == 0x30 && !is_printable_text(raw, len)) {
+        if (parse_pkcs8_key(raw, len, a->private_key))
+            return validate_key_range(a->private_key);
+        if (parse_sec1_key(raw, len, a->private_key))
+            return validate_key_range(a->private_key);
+        return JR_APPLE_AUTH407_ERR_KEY_FORMAT;
+    }
     if (!hex_decode_inplace(raw, len, raw, sizeof raw, &decoded))
         return is_printable_text(raw, len) ? JR_APPLE_AUTH407_ERR_KEY_FORMAT :
             JR_APPLE_AUTH407_ERR_KEY_SIZE;

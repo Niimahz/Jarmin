@@ -183,8 +183,8 @@ static void render(struct jr_installrecoveryscreen407 *s)
     int gap = margin;
     if (gap < 4) gap = 4;
     if (gap > 12) gap = 12;
-    int button_w = (width - margin * 2 - gap) / 2;
-    if (button_w < 40) button_w = 40;
+    int button_w = (width - margin * 2 - gap * 2) / 3;
+    if (button_w < 20) button_w = 20;
 
     o->clear(o->ctx, JR_INSTALLRECOVERYSCREEN407_BG);
     draw_centered(s, "Install & Recovery", header_y,
@@ -311,12 +311,18 @@ static void render(struct jr_installrecoveryscreen407 *s)
     s->verify_h = actions_h;
     s->action_x = margin + button_w + gap;
     s->action_y = actions_y;
-    s->action_w = width - margin - s->action_x;
-    if (s->action_w < 20) s->action_w = 20;
+    s->action_w = button_w;
     s->action_h = actions_h;
+    s->export_x = s->action_x + button_w + gap;
+    s->export_y = actions_y;
+    s->export_w = width - margin - s->export_x;
+    if (s->export_w < 20) s->export_w = 20;
+    s->export_h = actions_h;
     o->fill_rect(o->ctx, s->verify_x, s->verify_y, s->verify_w, s->verify_h,
                  JR_INSTALLRECOVERYSCREEN407_BUTTON);
     o->fill_rect(o->ctx, s->action_x, s->action_y, s->action_w, s->action_h,
+                 JR_INSTALLRECOVERYSCREEN407_BUTTON);
+    o->fill_rect(o->ctx, s->export_x, s->export_y, s->export_w, s->export_h,
                  JR_INSTALLRECOVERYSCREEN407_BUTTON);
     int button_scale = actions_h >= 20 && width >= 420 ? 2 : 1;
     if (text_length("VERIFY PACKAGE") * 6 * button_scale >
@@ -335,6 +341,15 @@ static void render(struct jr_installrecoveryscreen407 *s)
     if (action_label_y < actions_y + 1) action_label_y = actions_y + 1;
     draw_button_label(s, s->action_x, action_label_y, s->action_w,
                       action_label(s), action_scale);
+    int export_scale = actions_h >= 20 && width >= 420 ? 2 : 1;
+    if (text_length("EXPORT REPORT") * 6 * export_scale >
+        s->export_w - 4)
+        export_scale = 1;
+    int export_label_y = actions_y +
+        (actions_h - 8 * export_scale) / 2;
+    if (export_label_y < actions_y + 1) export_label_y = actions_y + 1;
+    draw_button_label(s, s->export_x, export_label_y, s->export_w,
+                      "EXPORT REPORT", export_scale);
 
     o->fill_rect(o->ctx, margin, footer_y, width - margin * 2, footer_h,
                  JR_INSTALLRECOVERYSCREEN407_CARD);
@@ -465,6 +480,10 @@ int jr_installrecoveryscreen407_update(struct jr_installrecoveryscreen407 *s)
             (int)y >= s->action_y &&
             (int)x < s->action_x + s->action_w &&
             (int)y < s->action_y + s->action_h;
+        int in_export = (int)x >= s->export_x &&
+            (int)y >= s->export_y &&
+            (int)x < s->export_x + s->export_w &&
+            (int)y < s->export_y + s->export_h;
         if (in_refresh) {
             s->action_armed = 0;
             s->message[0] = 0;
@@ -531,6 +550,28 @@ int jr_installrecoveryscreen407_update(struct jr_installrecoveryscreen407 *s)
                 (void)jr_installrecoveryscreen407_refresh(s);
                 render(s);
             }
+        } else if (in_export) {
+            s->action_armed = 0;
+            s->export_attempts++;
+            int result = s->ops->export_report ?
+                s->ops->export_report(s->ops->ctx) : -1;
+            if (result == 1) {
+                s->export_ok++;
+                s->feedback = 1;
+                copy_text(s->message, sizeof s->message, "REPORT SAVED");
+            } else if (result < 0) {
+                s->export_unavailable++;
+                s->feedback = -1;
+                copy_text(s->message, sizeof s->message,
+                          s->snapshot.configured ?
+                          "EXPORT UNAVAILABLE" : "USB NOT CONFIGURED");
+            } else {
+                s->export_errors++;
+                s->feedback = -1;
+                copy_text(s->message, sizeof s->message, "EXPORT FAILED");
+            }
+            (void)jr_installrecoveryscreen407_refresh(s);
+            render(s);
         }
     }
     return 1;

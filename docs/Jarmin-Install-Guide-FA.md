@@ -91,6 +91,14 @@
 5. نام فایل و SHA-256/کامیت را یادداشت کنید، USB را امن خارج کنید و به
    پورت USB پشتیبانی‌شده توسط provider وصل کنید (پروفایل برد slot 0 یعنی
    داشبورد را پیش‌فرض می‌گیرد؛ داده‌پذیری پورت جلو جداگانه ثبت شود).
+6. فایل‌های احراز هویت Apple یعنی `certificate.p7b` و `identity.pk8` را بدون
+   تبدیل و با همان نام‌ها در پوشهٔ `jarmin/identity/` روی همان حجم/ریشه‌ای که
+   callback فایل provider می‌بیند قرار دهید (مسیرهای پیش‌فرض:
+   `jarmin/identity/certificate.p7b` و `jarmin/identity/identity.pk8`). اگر
+   مسیر دیگری مدنظر است، `identity_certificate_path` و `identity_key_path` را
+   در provider تنظیم کنید. قالب `.p7b` (PKCS#7/CMS) و `.pk8` (PKCS#8 DER)
+   مستقیماً پشتیبانی می‌شوند و به تبدیل نیاز ندارند؛ `identity.pk8` محرمانه
+   است و در بستهٔ عمومی `jarmin-4.07-release.zip` قرار داده نمی‌شود.
 
 ## ۳. بررسی پیش از نصب
 
@@ -119,6 +127,15 @@ assembly اجرا کنید. این بررسی بدون نمایشگر و بدو�
 
 اگر نتیجه `ready` نبود، نصب را شروع نکنید و علت را در رویدادنامه/گزارش
 ثبت کنید. بررسی پیش از نصب هیچ فلشی انجام نمی‌دهد و فقط خواندن است.
+
+روی نمایشگر **Install & Recovery** (با نگه‌داشتن هم‌زمان ولوم‌بالا و بی‌صدا
+بدون کلید OEM) دکمه‌های لمسی `VERIFY PACKAGE`، `INSTALL / RESTORE STOCK`
+(با تأیید دو مرحله‌ای)، `EXPORT REPORT` و `REFRESH` و راهنمای `OEM KEY: EXIT`
+هستند. دکمهٔ `EXPORT REPORT` همان گزارش آمادگی را با
+`jr_assembly407_install_export` در مسیر `<backup_path>.install` می‌نویسد و
+نتیجه/خطا (`REPORT SAVED`، `EXPORT FAILED`، `USB NOT CONFIGURED` یا
+`EXPORT UNAVAILABLE`) را روی صفحه نشان می‌دهد و در رویدادنامه ثبت می‌کند،
+بدون تغییر نقش USB یا بازگشت OEM.
 
 ## ۴. نصب آزمایشی
 
@@ -240,6 +257,14 @@ assembly اجرا کنید. این بررسی بدون نمایشگر و بدو�
       عقب/USB سالم بودند. اجرای دوبارهٔ بازیابی بی‌اثر/تکرارپذیر بود.
 - [ ] آزمون قطع برق/ریست در میانهٔ trial یا پیش از confirm انجام شد و
       دستگاه پس از سقف ۳ تلاش یا در خطای بعدی به stock برگشت.
+- [ ] فایل‌های احراز هویت Apple (`certificate.p7b` و `identity.pk8`) در
+      `jarmin/identity/` روی حجم/ریشهٔ provider قرار گرفتند و provider با
+      `identity_files`/مسیرهای تنظیم‌شده آن‌ها را خواند؛ بارگذاری گواهی P7B و
+      کلید PKCS#8 موفق بود و امضای ECDSA در جلسهٔ واقعی آیفون پذیرفته شد.
+- [ ] دکمهٔ `EXPORT REPORT` روی صفحهٔ Install & Recovery گزارش
+      `<backup_path>.install` را نوشت و پیام/رویداد نتیجه روی صفحه و در
+      رویدادنامه ثبت شد؛ VERIFY/INSTALL/RESTORE/REFRESH/OEM و نقش USB تغییر
+      نکردند.
 - [ ] بستهٔ شاهد نهایی ثبت شد: عکس‌ها/لاگ‌ها، `SHA256SUMS`، CRC32/SHA-256
       بسته و بلاب‌ها، `manifest.json`، `VERSION` (شامل commit)، نسخهٔ نهایی
       دستگاه و نتیجهٔ هر مورد این چک‌لیست.

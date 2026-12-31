@@ -1736,6 +1736,16 @@ static int installscreen_action(void *ctx)
     return result == JR_INSTALL407_OK ? 1 : 0;
 }
 
+static int installscreen_export(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active) return -1;
+    int result = jr_assembly407_install_export(a);
+    if (result == 1) return 1;
+    if (result < 0) return -1;
+    return 0;
+}
+
 static void usbmonitor_report_fill(
     const struct jr_assembly407 *a,
     struct jr_usbmonitorreport407_data *out)
@@ -4785,6 +4795,7 @@ static int prepare_installscreen(struct jr_assembly407 *a,
     o->collect = installscreen_collect;
     o->verify = installscreen_verify;
     o->action = installscreen_action;
+    o->export_report = installscreen_export;
     o->timeout_ms = ops->install_screen_timeout_ms;
     if (jr_installrecoveryscreen407_init(&a->installscreen, o) != 0)
         return 0;

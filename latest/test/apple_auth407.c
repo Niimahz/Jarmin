@@ -137,6 +137,38 @@ static size_t build_pkcs8_key(uint8_t *out, const uint8_t key[32],
     return put_tlv(out, 0x30, content, c);
 }
 
+static size_t build_p7b_cert(uint8_t *out, const uint8_t *cert,
+                             size_t cert_len, int bad_oid)
+{
+    static const uint8_t oid_data[9] = {
+        0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01
+    };
+    static const uint8_t oid_signed[9] = {
+        0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02
+    };
+    uint8_t certs_tlv[768];
+    size_t certs_len = put_tlv(certs_tlv, 0xA0, cert, cert_len);
+    uint8_t encap_content[32];
+    size_t ec = put_tlv(encap_content, 0x06, oid_data, 9);
+    uint8_t encap[64];
+    size_t encap_len = put_tlv(encap, 0x30, encap_content, ec);
+    uint8_t sd_content[1024];
+    size_t sc = 0;
+    static const uint8_t version[3] = {0x02, 0x01, 0x01};
+    for (size_t i = 0; i < sizeof version; i++) sd_content[sc++] = version[i];
+    sc += put_tlv(sd_content + sc, 0x31, NULL, 0);
+    for (size_t i = 0; i < encap_len; i++) sd_content[sc++] = encap[i];
+    for (size_t i = 0; i < certs_len; i++) sd_content[sc++] = certs_tlv[i];
+    uint8_t sd[1200];
+    size_t sd_len = put_tlv(sd, 0x30, sd_content, sc);
+    uint8_t explicit_content[1200];
+    size_t ex_len = put_tlv(explicit_content, 0xA0, sd, sd_len);
+    uint8_t ci_content[1300];
+    size_t cc = put_tlv(ci_content, 0x06, bad_oid ? oid_data : oid_signed, 9);
+    for (size_t i = 0; i < ex_len; i++) ci_content[cc++] = explicit_content[i];
+    return put_tlv(out, 0x30, ci_content, cc);
+}
+
 struct memory_files {
     const uint8_t *cert;
     size_t cert_len;
@@ -344,6 +376,29 @@ static void test_pem_and_binary_formats(void)
     mem.key = key_pem;
     mem.key_len = key_pem_len;
     assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
+    assert_known_signature(jr_apple_auth407_identity(&auth));
+
+    /* Raw binary DER PKCS#8 (Apple identity.pk8, 67 bytes) and SEC1 keys. */
+    mem.key = pkcs8;
+    mem.key_len = pkcs8_len;
+    assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
+    assert_known_signature(jr_apple_auth407_identity(&auth));
+    mem.key = sec1;
+    mem.key_len = sec1_len;
+    assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
+    assert_known_signature(jr_apple_auth407_identity(&auth));
+
+    /* PKCS#7/CMS .p7b certificate wrapper extracts its X.509 certificate. */
+    uint8_t p7b[1024];
+    size_t p7b_len = build_p7b_cert(p7b, sample_cert, sample_cert_len, 0);
+    mem.cert = p7b;
+    mem.cert_len = p7b_len;
+    mem.key = pkcs8;
+    mem.key_len = pkcs8_len;
+    assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
+    n = jr_apple_auth407_identity(&auth)->certificate(
+        jr_apple_auth407_identity(&auth)->ctx, out, sizeof out);
+    assert(n == sample_cert_len && memcmp(out, sample_cert, n) == 0);
     assert_known_signature(jr_apple_auth407_identity(&auth));
 
     /* Raw DER certificate and raw 32-byte key. */
@@ -567,6 +622,41 @@ static void test_missing_and_corrupt(void)
     ops.ctx = &mem;
     assert(jr_apple_auth407_init(&auth, &cfg) ==
            JR_APPLE_AUTH407_ERR_KEY_FORMAT);
+
+    /* Corrupt binary DER keys and P7B wrappers are rejected cleanly. */
+    uint8_t bad_der[512];
+    memset(bad_der, 0x11, sizeof bad_der);
+    bad_der[0] = 0x30;
+    bad_der[1] = 0x40;
+    init_memory(&mem, cert_store, sizeof cert_store, key_store);
+    mem.key = bad_der;
+    mem.key_len = 66;
+    ops.ctx = &mem;
+    assert(jr_apple_auth407_init(&auth, &cfg) ==
+           JR_APPLE_AUTH407_ERR_KEY_FORMAT);
+    init_memory(&mem, cert_store, sizeof cert_store, key_store);
+    size_t bad_p7b_len = build_p7b_cert(bad_der, sample_cert, sample_cert_len,
+                                        1);
+    mem.cert = bad_der;
+    mem.cert_len = bad_p7b_len;
+    ops.ctx = &mem;
+    assert(jr_apple_auth407_init(&auth, &cfg) ==
+           JR_APPLE_AUTH407_ERR_CERT_FORMAT);
+    init_memory(&mem, cert_store, sizeof cert_store, key_store);
+    bad_p7b_len = build_p7b_cert(bad_der, sample_cert, sample_cert_len, 0);
+    mem.cert = bad_der;
+    mem.cert_len = bad_p7b_len - 3;
+    ops.ctx = &mem;
+    assert(jr_apple_auth407_init(&auth, &cfg) ==
+           JR_APPLE_AUTH407_ERR_CERT_FORMAT);
+    init_memory(&mem, cert_store, sizeof cert_store, key_store);
+    bad_p7b_len = build_p7b_cert(bad_der, sample_cert, sample_cert_len, 0);
+    bad_der[2] = 0x00;
+    mem.cert = bad_der;
+    mem.cert_len = bad_p7b_len;
+    ops.ctx = &mem;
+    assert(jr_apple_auth407_init(&auth, &cfg) ==
+           JR_APPLE_AUTH407_ERR_CERT_FORMAT);
 }
 
 static void test_callback_edges(void)
@@ -594,6 +684,30 @@ static void test_callback_edges(void)
     assert(jr_apple_auth407_identity(NULL) == NULL);
 }
 
+static void test_docs_apple_files_if_present(void)
+{
+    FILE *cert = fopen("../docs/certificate.p7b", "rb");
+    if (!cert) return;
+    fclose(cert);
+    struct jr_apple_auth407 auth;
+    struct jr_apple_auth407_ops ops = {NULL, host_file_read};
+    FILE *key = fopen("../docs/identity.pk8", "rb");
+    const char *key_path = key ? "../docs/identity.pk8"
+                               : "test/identity/apple-key.hex";
+    if (key) fclose(key);
+    struct jr_apple_auth407_config cfg = {
+        &ops, "../docs/certificate.p7b", key_path
+    };
+    assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
+    const struct rhb_identity *id = jr_apple_auth407_identity(&auth);
+    assert(id && id->certificate);
+    uint8_t cert_out[2048];
+    size_t n = id->certificate(id->ctx, cert_out, sizeof cert_out);
+    assert(n > 100 && n <= sizeof cert_out);
+    uint8_t sig[64];
+    assert(id->sign_digest(id->ctx, sample_digest, sig) == 1);
+}
+
 int main(void)
 {
     parse_hex(SAMPLE_CERT_HEX, sample_cert, 36);
@@ -606,7 +720,9 @@ int main(void)
     test_pem_and_binary_formats();
     test_missing_and_corrupt();
     test_callback_edges();
-    puts("PASS apple_auth407: manual cert/key files, DER/PEM/hex validation, "
-         "real P-256 RFC6979 signing and distinct missing/corrupt errors");
+    test_docs_apple_files_if_present();
+    puts("PASS apple_auth407: manual cert/key files, P7B/DER/PEM/hex "
+         "validation, real P-256 RFC6979 signing and distinct missing/corrupt "
+         "errors");
     return 0;
 }

@@ -18,8 +18,15 @@
 
 | نقش | نام پیش‌فرض | قابل تنظیم با |
 |---|---|---|
-| گواهی | `jarmin/identity/apple-cert.der` | `certificate_path` |
-| کلید خصوصی | `jarmin/identity/apple-key.bin` | `key_path` |
+| گواهی | `jarmin/identity/certificate.p7b` | `certificate_path` |
+| کلید خصوصی | `jarmin/identity/identity.pk8` | `key_path` |
+
+فایل‌های واقعی Apple را می‌توان بدون تبدیل و با همان نام‌های
+`certificate.p7b` و `identity.pk8` در پوشهٔ `jarmin/identity/` روی همان
+حجم/ریشه‌ای که callback فایل می‌بیند (مثلاً USB) قرار داد؛ یا با
+`identity_certificate_path`/`identity_key_path` به مسیر دیگری اشاره کرد.
+کلید خصوصی `identity.pk8` محرمانه است و نباید در مخزن عمومی یا بستهٔ انتشار
+عمومی قرار گیرد.
 
 callback `read_file(ctx, path, buffer, cap, length)` مسیر را دقیقاً همان‌طور که
 تنظیم شده دریافت می‌کند؛ بنابراین می‌توان فایل‌ها را در پروژه (مسیر نسبی)، حافظهٔ
@@ -28,12 +35,16 @@ callback `read_file(ctx, path, buffer, cap, length)` مسیر را دقیقاً 
 
 ## ۲. فرمت و اعتبارسنجی
 
-- **گواهی:** X.509 DER با ساختار TLV معتبر (سقف ۴۰۹۶ و کف ۳۲ بایت)، یا PEM
-  `BEGIN CERTIFICATE` که به DER تبدیل می‌شود، یا متن hex از DER. ساختار DER
-  بازگشتی و سه فرزند ریشه (tbsCertificate، signatureAlgorithm، signatureValue)
-  بررسی می‌شوند؛ طول نادرست، داده اضافه، تگ نامعتبر یا base64 خراب رد می‌شود.
-- **کلید خصوصی:** مقدار ۳۲ بایتی big-endian P-256 (فایل ۳۲ بایتی خام)، ۶۴ رقم hex،
-  یا PEM `EC PRIVATE KEY` (SEC1) / `PRIVATE KEY` (PKCS#8) با OID دقیق
+- **گواهی:** PKCS#7/CMS با پسوند `.p7b` (ContentInfo با OID
+  `1.2.840.113549.1.7.2`، استخراج اولین گواهی X.509 از
+  `SignedData.certificates`)، X.509 DER خام، PEM `BEGIN CERTIFICATE` که به
+  DER تبدیل می‌شود، یا متن hex از DER. ساختار DER گواهی (سقف ۴۰۹۶ و کف ۳۲
+  بایت) و سه فرزند ریشه (tbsCertificate، signatureAlgorithm،
+  signatureValue) بررسی می‌شوند؛ طول نادرست، داده اضافه، تگ نامعتبر،
+  PKCS#7 ناقص یا base64 خراب رد می‌شود.
+- **کلید خصوصی:** مقدار ۳۲ بایتی big-endian P-256 (فایل ۳۲ بایتی خام)، ۶۴ رقم
+  hex، DER خام PKCS#8 (فایل `.pk8` استاندارد ۶۷ بایتی) یا SEC1، یا PEM
+  `EC PRIVATE KEY` (SEC1) / `PRIVATE KEY` (PKCS#8) با OID دقیق
   `prime256v1`. طول، ساختار DER، OID منحنی و بازهٔ `1 <= d < n` بررسی می‌شود.
 - **امضا:** callback `sign_digest` یک ECDSA P-256 روی digest ۳۲ بایتی با nonce
   قطعی RFC 6979 (HMAC-SHA256) تولید و امضای خام ۶۴ بایتی `r || s` را برمی‌گرداند.
@@ -51,11 +62,16 @@ callback `read_file(ctx, path, buffer, cap, length)` مسیر را دقیقاً 
 - بردار رسمی RFC 6979 P-256/SHA-256 (پیام `sample`): امضای تولیدشده بایت‌به‌بایت با
   `r` و `s` مرجع برابر است؛ این صحت SHA-256، HMAC، P-256 و RFC 6979 را کنار هم
   می‌سنجد.
-- فرمت‌های DER و hex و PEM (گواهی، SEC1 و PKCS#8) و کلید خام ۳۲ بایتی؛ تغییر فقط
-  فایل کلید امضای متفاوت می‌دهد (کلید در کد هاردکد نیست).
+- فرمت‌های P7B/PKCS#7 و DER خام PKCS#8 (۶۷ بایتی)/SEC1 و DER و hex و PEM
+  (گواهی، SEC1 و PKCS#8) و کلید خام ۳۲ بایتی؛ تغییر فقط فایل کلید امضای
+  متفاوت می‌دهد (کلید در کد هاردکد نیست).
+- فایل‌های واقعی `docs/certificate.p7b` و `docs/identity.pk8` در صورت وجود در
+  تست میزبان خوانده و با provider فایل‌محور راه‌اندازی می‌شوند؛ خود فایل‌ها
+  بخشی از بستهٔ انتشار عمومی نیستند.
 - مسیرهای پیش‌فرض و مسیرهای سفارشی پروژه/USB؛ نبود فایل، خطای I/O، حجم بیش‌ازحد،
-  گواهی خراب/ناقص، PEM خراب، کلید کوتاه/بلند، hex نامعتبر، OID اشتباه و بازهٔ
-  نامعتبر (`0` و `>= n`) با کد خطای مجزا.
+  گواهی خراب/ناقص، PEM خراب، PKCS#7 با OID یا طول خراب، کلید DER خراب، کلید
+  کوتاه/بلند، hex نامعتبر، OID اشتباه و بازهٔ نامعتبر (`0` و `>= n`) با کد
+  خطای مجزا.
 - اتصال به `assembly407`: بوت با provider فایل‌محور، استفاده از certificate/sign
   همان فایل‌ها و شکست `assembly-identity` در نبود کلید.
 

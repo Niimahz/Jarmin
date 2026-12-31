@@ -6,8 +6,9 @@
 /* Production on-LCD install & recovery screen. Full-screen dark panel with
  * header "Install & Recovery", a summary card showing package version/check
  * state, rows for pre-install check, boot record (stock/trial/confirmed) and
- * trial attempts, two large touch buttons "VERIFY PACKAGE" and
- * "INSTALL / RESTORE" with two-step confirmation, a bottom "REFRESH" button
+ * trial attempts, three large touch buttons "VERIFY PACKAGE",
+ * "INSTALL / RESTORE" (with two-step confirmation) and "EXPORT REPORT"
+ * (writes the on-device install readiness report), a bottom "REFRESH" button
  * and the OEM exit hint. Missing callbacks, package or boot information show
  * explicit messages; the screen never changes USB role or OEM return. */
 enum {
@@ -70,6 +71,8 @@ struct jr_installrecoveryscreen407_ops {
     int (*verify)(void *);
     /* Run install or restore-stock action: 1 ok, 0 error, -1 unavailable. */
     int (*action)(void *);
+    /* Export the install readiness report: 1 ok, 0 error, -1 unavailable. */
+    int (*export_report)(void *);
     uint32_t timeout_ms;
 };
 
@@ -85,10 +88,12 @@ struct jr_installrecoveryscreen407 {
     int refresh_x, refresh_y, refresh_w, refresh_h;
     int verify_x, verify_y, verify_w, verify_h;
     int action_x, action_y, action_w, action_h;
+    int export_x, export_y, export_w, export_h;
     unsigned refreshes, renders, present_errors;
     unsigned touch_events, touch_errors, collect_errors, timeouts;
     unsigned verify_attempts, verify_ok, verify_errors;
     unsigned action_attempts, action_ok, action_errors, action_unavailable;
+    unsigned export_attempts, export_ok, export_errors, export_unavailable;
 };
 
 int jr_installrecoveryscreen407_init(

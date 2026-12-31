@@ -831,9 +831,9 @@ int jr_assembly407_install_export(struct jr_assembly407 *);
 int jr_assembly407_install_export_result(const struct jr_assembly407 *);
 const char *jr_assembly407_install_export_message(
     const struct jr_assembly407 *);
-/* Install & Recovery LCD screen: package/check/boot state, VERIFY PACKAGE
- * and INSTALL/RESTORE STOCK touch actions with two-step confirmation,
- * REFRESH and OEM/timeout exit. */
+/* Install & Recovery LCD screen: package/check/boot state, VERIFY PACKAGE,
+ * INSTALL/RESTORE STOCK (two-step confirmation) and EXPORT REPORT touch
+ * actions, REFRESH and OEM/timeout exit. */
 int jr_assembly407_install_screen_open(struct jr_assembly407 *);
 int jr_assembly407_install_screen_close(struct jr_assembly407 *);
 int jr_assembly407_install_screen_update(struct jr_assembly407 *);
