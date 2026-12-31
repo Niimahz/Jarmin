@@ -59,10 +59,10 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb test/net407.c usb/net407.c -o "$build/ne
 "$build/net407"
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/ncm407.c usb/ncm407.c usb/net407.c -o "$build/ncm407"
 "$build/ncm407"
-cc -std=c11 -Wall -Wextra -Werror -Iusb test/install407.c usb/install407.c -o "$build/install407"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/install407.c usb/install407.c usb/target407.c -o "$build/install407"
 "$build/install407"
 python -B test/install_package407.py
-cc -std=c11 -Wall -Wextra -Werror -Iusb test/install_validate407.c usb/install407.c -o "$build/install_validate407"
+cc -std=c11 -Wall -Wextra -Werror -Iusb test/install_validate407.c usb/install407.c usb/target407.c -o "$build/install_validate407"
 python -B test/release_package407.py "$build/install_validate407"
 python -B test/install_guide407.py
 python -B test/install_readiness_test.py

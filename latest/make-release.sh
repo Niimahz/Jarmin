@@ -24,7 +24,7 @@ python3 -B test/make_release.py --release 50.00.07 --out "$out_dir" \
     "$stock_iso" "$firmware_zip" "$jarmin_elf"
 
 cc -std=c11 -Wall -Wextra -Werror -Iusb test/install_validate407.c \
-    usb/install407.c -o "$out_dir/validation/install_validate407"
+    usb/install407.c usb/target407.c -o "$out_dir/validation/install_validate407"
 "$out_dir/validation/install_validate407" \
     "$out_dir/jarmin-install-50.00.07.jrm" \
     "$out_dir/validation/stock_cpu0.bin" \

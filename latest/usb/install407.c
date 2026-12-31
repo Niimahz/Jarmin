@@ -1,4 +1,5 @@
 #include "install407.h"
+#include "target407.h"
 
 static void clear_bytes(void *p, size_t n)
 {
@@ -51,12 +52,20 @@ static uint32_t crc32_bytes(const uint8_t *p, size_t n)
     return crc32_final(crc32_update(0xffffffffu, p, n));
 }
 
+static int power_of_two(uint32_t v)
+{
+    return v && !(v & (v - 1u));
+}
+
+static uint32_t align_up(uint32_t value, uint32_t alignment)
+{
+    if (!alignment || value > 0xffffffffu - (alignment - 1u)) return 0;
+    return (value + alignment - 1u) & ~(alignment - 1u);
+}
+
 static int version_pair_valid(uint32_t garmin, uint32_t radio)
 {
-    return (garmin == JR_INSTALL407_GARMIN_407 &&
-            radio == JR_INSTALL407_RADIO_500007) ||
-        (garmin == JR_INSTALL407_GARMIN_511 &&
-         radio == JR_INSTALL407_RADIO_500101);
+    return jr_target407_accepts(radio, garmin);
 }
 
 static int range_ok(uint32_t offset, uint32_t size)
@@ -107,7 +116,7 @@ static void serialize_record(const struct jr_install407_record *r,
 {
     clear_bytes(out, JR_INSTALL407_RECORD_SIZE);
     put_le32(out, JR_INSTALL407_RECORD_MAGIC);
-    put_le16(out + 4, 1);
+    put_le16(out + 4, JR_INSTALL407_RECORD_VERSION);
     put_le16(out + 6, JR_INSTALL407_RECORD_SIZE);
     put_le32(out + 8, r->active_slot);
     put_le32(out + 12, r->state);
@@ -118,20 +127,27 @@ static void serialize_record(const struct jr_install407_record *r,
     put_le32(out + 32, r->garmin_version);
     put_le32(out + 36, r->radio_release);
     put_le32(out + 40, r->package_crc32);
+    put_le32(out + 44, r->jarmin_load_address);
+    put_le32(out + 48, r->jarmin_entry);
+    put_le32(out + 52, r->stock_cpu0_crc32);
+    put_le32(out + 56, r->stock_cpu0_size);
+    put_le32(out + 60, r->stock_gcd_crc32);
+    put_le32(out + 64, r->stock_gcd_size);
+    put_le32(out + 68, r->sequence);
     uint32_t crc = crc32_bytes(out, JR_INSTALL407_RECORD_SIZE);
-    put_le32(out + 60, crc);
+    put_le32(out + 76, crc);
 }
 
 static int parse_record(const uint8_t in[JR_INSTALL407_RECORD_SIZE],
                         struct jr_install407_record *r)
 {
     if (get_le32(in) != JR_INSTALL407_RECORD_MAGIC ||
-        get_le16(in + 4) != 1 ||
+        get_le16(in + 4) != JR_INSTALL407_RECORD_VERSION ||
         get_le16(in + 6) != JR_INSTALL407_RECORD_SIZE) return 0;
     uint8_t copy[JR_INSTALL407_RECORD_SIZE];
     for (unsigned i = 0; i < sizeof copy; i++) copy[i] = in[i];
-    put_le32(copy + 60, 0);
-    uint32_t stored_crc = get_le32(in + 60);
+    put_le32(copy + 76, 0);
+    uint32_t stored_crc = get_le32(in + 76);
     if (stored_crc != crc32_bytes(copy, sizeof copy)) return 0;
     clear_bytes(r, sizeof *r);
     r->active_slot = get_le32(in + 8);
@@ -143,6 +159,13 @@ static int parse_record(const uint8_t in[JR_INSTALL407_RECORD_SIZE],
     r->garmin_version = get_le32(in + 32);
     r->radio_release = get_le32(in + 36);
     r->package_crc32 = get_le32(in + 40);
+    r->jarmin_load_address = get_le32(in + 44);
+    r->jarmin_entry = get_le32(in + 48);
+    r->stock_cpu0_crc32 = get_le32(in + 52);
+    r->stock_cpu0_size = get_le32(in + 56);
+    r->stock_gcd_crc32 = get_le32(in + 60);
+    r->stock_gcd_size = get_le32(in + 64);
+    r->sequence = get_le32(in + 68);
     return 1;
 }
 
@@ -153,19 +176,25 @@ int jr_install407_record_valid(const struct jr_install407_record *r)
         r->active_slot != JR_INSTALL407_SLOT_JARMIN) return 0;
     if (r->state != JR_INSTALL407_STATE_STOCK &&
         r->state != JR_INSTALL407_STATE_TRIAL &&
-        r->state != JR_INSTALL407_STATE_CONFIRMED) return 0;
+        r->state != JR_INSTALL407_STATE_CONFIRMED &&
+        r->state != JR_INSTALL407_STATE_RESCUE) return 0;
     if (!r->boot_limit || r->boot_limit > 32 ||
         r->boot_attempts > r->boot_limit) return 0;
-    if (!version_pair_valid(r->garmin_version, r->radio_release))
-        return 0;
-    if (r->active_slot == JR_INSTALL407_SLOT_JARMIN ||
-        r->state != JR_INSTALL407_STATE_STOCK) {
-        if (!r->jarmin_crc32 || !r->jarmin_size) return 0;
+    if (!version_pair_valid(r->garmin_version, r->radio_release)) return 0;
+    if (!r->stock_cpu0_size || !r->stock_gcd_size || !r->sequence) return 0;
+    if (r->state == JR_INSTALL407_STATE_STOCK ||
+        r->state == JR_INSTALL407_STATE_RESCUE) {
+        if (r->active_slot != JR_INSTALL407_SLOT_STOCK) return 0;
+        if (r->state == JR_INSTALL407_STATE_RESCUE &&
+            !r->stock_cpu0_crc32 && !r->stock_gcd_crc32) return 0;
+        return 1;
     }
-    if (r->state == JR_INSTALL407_STATE_STOCK &&
-        r->active_slot != JR_INSTALL407_SLOT_STOCK) return 0;
-    if (r->state == JR_INSTALL407_STATE_CONFIRMED &&
-        r->active_slot != JR_INSTALL407_SLOT_JARMIN) return 0;
+    if (r->active_slot != JR_INSTALL407_SLOT_JARMIN) return 0;
+    if (!r->jarmin_crc32 || !r->jarmin_size ||
+        !r->jarmin_load_address) return 0;
+    if (r->jarmin_size > 0xffffffffu - r->jarmin_load_address) return 0;
+    if (r->jarmin_entry < r->jarmin_load_address ||
+        r->jarmin_entry - r->jarmin_load_address >= r->jarmin_size) return 0;
     return 1;
 }
 
@@ -177,7 +206,23 @@ static int layout_valid(const struct jr_install407_layout *l)
         !range_ok(l->stock_cpu0_offset, l->stock_cpu0_size) ||
         !range_ok(l->stock_gcd_offset, l->stock_gcd_size))
         return 0;
-    if (l->boot_record_size < JR_INSTALL407_RECORD_SIZE) return 0;
+    if (!power_of_two(l->erase_size) || !power_of_two(l->write_size))
+        return 0;
+    if (l->erase_size < JR_INSTALL407_RECORD_SIZE ||
+        l->write_size > 256 || l->write_size > l->erase_size ||
+        (l->erase_size % l->write_size)) return 0;
+    uint32_t record_span = align_up(JR_INSTALL407_RECORD_SIZE,
+                                    l->write_size);
+    if (!record_span || record_span > l->erase_size) return 0;
+    if (l->boot_record_size < 2u * l->erase_size) return 0;
+    if ((l->jarmin_slot_offset % l->erase_size) ||
+        (l->jarmin_slot_size % l->erase_size) ||
+        (l->boot_record_offset % l->erase_size) ||
+        (l->boot_record_size % l->erase_size) ||
+        (l->stock_cpu0_offset % l->erase_size) ||
+        (l->stock_cpu0_size % l->erase_size) ||
+        (l->stock_gcd_offset % l->erase_size) ||
+        (l->stock_gcd_size % l->erase_size)) return 0;
     if (overlap(l->jarmin_slot_offset, l->jarmin_slot_size,
                 l->boot_record_offset, l->boot_record_size) ||
         overlap(l->jarmin_slot_offset, l->jarmin_slot_size,
@@ -273,6 +318,13 @@ static int verify_payloads(struct jr_install407 *d)
     return JR_INSTALL407_OK;
 }
 
+static int region_span_ok(const struct jr_install407_layout *l,
+                          uint32_t region_size, uint32_t blob_size)
+{
+    uint32_t span = align_up(blob_size, l->erase_size);
+    return blob_size && span && span <= region_size;
+}
+
 int jr_install407_load_package(struct jr_install407 *d,
                                uint32_t package_limit)
 {
@@ -291,7 +343,7 @@ int jr_install407_load_package(struct jr_install407 *d,
         h.radio_release != d->device.radio_release)
         return JR_INSTALL407_ERR_VERSION;
     if (h.package_size < JR_INSTALL407_HEADER_SIZE ||
-        h.package_size > package_limit) return JR_INSTALL407_ERR_PACKAGE;
+        h.package_size != package_limit) return JR_INSTALL407_ERR_PACKAGE;
     if (!range_ok(h.jarmin_offset, h.jarmin_size) ||
         !range_ok(h.stock_cpu0_offset, h.stock_cpu0_size) ||
         !range_ok(h.stock_gcd_offset, h.stock_gcd_size))
@@ -317,9 +369,12 @@ int jr_install407_load_package(struct jr_install407 *d,
         h.jarmin_entry < h.jarmin_load_address ||
         h.jarmin_entry - h.jarmin_load_address >= h.jarmin_size)
         return JR_INSTALL407_ERR_PACKAGE;
-    if (h.jarmin_size > d->layout.jarmin_slot_size ||
-        h.stock_cpu0_size != d->layout.stock_cpu0_size ||
-        h.stock_gcd_size != d->layout.stock_gcd_size)
+    if (!region_span_ok(&d->layout, d->layout.jarmin_slot_size,
+                        h.jarmin_size) ||
+        !region_span_ok(&d->layout, d->layout.stock_cpu0_size,
+                        h.stock_cpu0_size) ||
+        !region_span_ok(&d->layout, d->layout.stock_gcd_size,
+                        h.stock_gcd_size))
         return JR_INSTALL407_ERR_LAYOUT;
     d->header = h;
     int rc = verify_payloads(d);
@@ -328,76 +383,187 @@ int jr_install407_load_package(struct jr_install407 *d,
     return JR_INSTALL407_OK;
 }
 
+static int stock_blobs_valid(struct jr_install407 *d, uint32_t cpu0_size,
+                             uint32_t cpu0_crc, uint32_t gcd_size,
+                             uint32_t gcd_crc)
+{
+    if (!region_span_ok(&d->layout, d->layout.stock_cpu0_size, cpu0_size) ||
+        !region_span_ok(&d->layout, d->layout.stock_gcd_size, gcd_size))
+        return 0;
+    uint32_t crc = 0;
+    if (flash_crc(d, d->layout.stock_cpu0_offset, cpu0_size, &crc) !=
+        JR_INSTALL407_OK || crc != cpu0_crc) return 0;
+    if (flash_crc(d, d->layout.stock_gcd_offset, gcd_size, &crc) !=
+        JR_INSTALL407_OK || crc != gcd_crc) return 0;
+    return 1;
+}
+
 int jr_install407_validate_stock(struct jr_install407 *d)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
     if (!d->package_loaded) return JR_INSTALL407_ERR_STATE;
+    if (!region_span_ok(&d->layout, d->layout.stock_cpu0_size,
+                        d->header.stock_cpu0_size) ||
+        !region_span_ok(&d->layout, d->layout.stock_gcd_size,
+                        d->header.stock_gcd_size))
+        return JR_INSTALL407_ERR_LAYOUT;
     uint32_t crc = 0;
     int rc;
     if ((rc = flash_crc(d, d->layout.stock_cpu0_offset,
-                        d->layout.stock_cpu0_size, &crc)) !=
+                        d->header.stock_cpu0_size, &crc)) !=
         JR_INSTALL407_OK) return rc;
     if (crc != d->header.stock_cpu0_crc32)
         return JR_INSTALL407_ERR_CHECKSUM;
     if ((rc = flash_crc(d, d->layout.stock_gcd_offset,
-                        d->layout.stock_gcd_size, &crc)) !=
+                        d->header.stock_gcd_size, &crc)) !=
         JR_INSTALL407_OK) return rc;
     if (crc != d->header.stock_gcd_crc32)
         return JR_INSTALL407_ERR_CHECKSUM;
     return JR_INSTALL407_OK;
 }
 
+static uint32_t record_copy_offset(const struct jr_install407 *d,
+                                   unsigned copy)
+{
+    return d->layout.boot_record_offset + (uint32_t)copy *
+        d->layout.erase_size;
+}
+
+static int scan_records(struct jr_install407 *d,
+                        struct jr_install407_record *best,
+                        unsigned *best_copy, uint32_t *best_seq,
+                        int *have)
+{
+    if (!d || !d->ops || !best || !best_copy || !best_seq || !have)
+        return 0;
+    int read_fail = 0;
+    *have = 0;
+    *best_seq = 0;
+    *best_copy = 0;
+    for (unsigned copy = 0; copy < 2; copy++) {
+        uint8_t raw[JR_INSTALL407_RECORD_SIZE];
+        if (!d->ops->flash_read(d->ops->ctx,
+                                record_copy_offset(d, copy), raw,
+                                sizeof raw)) {
+            read_fail = 1;
+            continue;
+        }
+        struct jr_install407_record r;
+        if (!parse_record(raw, &r) || !jr_install407_record_valid(&r))
+            continue;
+        if (!*have || r.sequence >= *best_seq) {
+            *best = r;
+            *best_copy = copy;
+            *best_seq = r.sequence;
+            *have = 1;
+        }
+    }
+    return read_fail;
+}
+
+static int erase_blocks(struct jr_install407 *d, uint32_t offset,
+                        uint32_t span)
+{
+    if (!d || !d->ops || !span ||
+        (offset % d->layout.erase_size) ||
+        (span % d->layout.erase_size)) return 0;
+    for (uint32_t done = 0; done < span; done += d->layout.erase_size)
+        if (!d->ops->flash_erase(d->ops->ctx, offset + done,
+                                 d->layout.erase_size))
+            return 0;
+    return 1;
+}
+
+static int write_pages(struct jr_install407 *d, uint32_t offset,
+                       const uint8_t *data, uint32_t len)
+{
+    if (!d || !d->ops || !data || !len) return 0;
+    if (!d->layout.write_size ||
+        (offset % d->layout.write_size)) return 0;
+    uint8_t page[256];
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t chunk = len - done;
+        if (chunk > d->layout.write_size) chunk = d->layout.write_size;
+        for (uint32_t i = 0; i < d->layout.write_size; i++)
+            page[i] = 0xff;
+        for (uint32_t i = 0; i < chunk; i++)
+            page[i] = data[done + i];
+        if (!d->ops->flash_write(d->ops->ctx, offset + done, page,
+                                 d->layout.write_size))
+            return 0;
+        done += chunk;
+    }
+    return 1;
+}
+
 static int read_record(struct jr_install407 *d,
                        struct jr_install407_record *out)
 {
     if (!d || !out) return JR_INSTALL407_ERR_INPUT;
-    uint8_t raw[JR_INSTALL407_RECORD_SIZE];
-    if (!d->ops->flash_read(d->ops->ctx, d->layout.boot_record_offset,
-                            raw, sizeof raw))
-        return JR_INSTALL407_ERR_IO;
-    struct jr_install407_record r;
-    if (!parse_record(raw, &r) || !jr_install407_record_valid(&r))
-        return JR_INSTALL407_ERR_CHECKSUM;
-    *out = r;
+    struct jr_install407_record best;
+    unsigned best_copy = 0;
+    uint32_t best_seq = 0;
+    int have = 0;
+    int read_fail = scan_records(d, &best, &best_copy, &best_seq, &have);
+    if (!have) return read_fail ? JR_INSTALL407_ERR_IO :
+        JR_INSTALL407_ERR_CHECKSUM;
+    *out = best;
     return JR_INSTALL407_OK;
 }
 
 static int write_record(struct jr_install407 *d,
-                        const struct jr_install407_record *r)
+                        struct jr_install407_record *r)
 {
     if (!d || !r) return JR_INSTALL407_ERR_INPUT;
+    struct jr_install407_record best;
+    unsigned best_copy = 0;
+    uint32_t best_seq = 0;
+    int have = 0;
+    int read_fail = scan_records(d, &best, &best_copy, &best_seq, &have);
+    if (read_fail) return JR_INSTALL407_ERR_IO;
+    unsigned target = have ? (best_copy == 0 ? 1u : 0u) : 0u;
+    uint32_t next_seq = have ? best_seq + 1u : 1u;
+    if (!next_seq) next_seq = 1u;
+    struct jr_install407_record out = *r;
+    out.sequence = next_seq;
     uint8_t raw[JR_INSTALL407_RECORD_SIZE];
-    serialize_record(r, raw);
-    if (!d->ops->flash_erase(d->ops->ctx, d->layout.boot_record_offset,
-                             JR_INSTALL407_RECORD_SIZE))
+    serialize_record(&out, raw);
+    uint32_t offset = record_copy_offset(d, target);
+    if (!erase_blocks(d, offset, d->layout.erase_size))
         return JR_INSTALL407_ERR_IO;
-    if (!d->ops->flash_write(d->ops->ctx, d->layout.boot_record_offset,
-                             raw, sizeof raw))
+    if (!write_pages(d, offset, raw, sizeof raw))
         return JR_INSTALL407_ERR_IO;
     uint8_t check[JR_INSTALL407_RECORD_SIZE];
-    if (!d->ops->flash_read(d->ops->ctx, d->layout.boot_record_offset,
-                            check, sizeof check))
+    if (!d->ops->flash_read(d->ops->ctx, offset, check, sizeof check))
         return JR_INSTALL407_ERR_IO;
     for (unsigned i = 0; i < sizeof check; i++)
         if (check[i] != raw[i]) return JR_INSTALL407_ERR_VERIFY;
+    *r = out;
     return JR_INSTALL407_OK;
 }
 
 static int write_blob(struct jr_install407 *d, uint32_t package_offset,
                       uint32_t flash_offset, uint32_t size, uint32_t crc)
 {
-    if (!d->ops->flash_erase(d->ops->ctx, flash_offset, size))
+    uint32_t erase_span = align_up(size, d->layout.erase_size);
+    if (!erase_span || !erase_blocks(d, flash_offset, erase_span))
         return JR_INSTALL407_ERR_IO;
-    uint8_t buf[256];
+    uint8_t page[256];
     uint32_t done = 0;
     while (done < size) {
         uint32_t left = size - done;
-        size_t chunk = left > sizeof buf ? sizeof buf : (size_t)left;
-        if (!d->ops->package_read(d->ops->ctx, package_offset + done, buf,
-                                  chunk)) return JR_INSTALL407_ERR_IO;
-        if (!d->ops->flash_write(d->ops->ctx, flash_offset + done, buf,
-                                 chunk)) return JR_INSTALL407_ERR_IO;
-        done += (uint32_t)chunk;
+        uint32_t chunk = left > d->layout.write_size ?
+            d->layout.write_size : left;
+        for (uint32_t i = 0; i < d->layout.write_size; i++)
+            page[i] = 0xff;
+        if (!d->ops->package_read(d->ops->ctx, package_offset + done,
+                                  page, chunk))
+            return JR_INSTALL407_ERR_IO;
+        if (!d->ops->flash_write(d->ops->ctx, flash_offset + done, page,
+                                 d->layout.write_size))
+            return JR_INSTALL407_ERR_IO;
+        done += chunk;
     }
     uint32_t actual = 0;
     int rc = flash_crc(d, flash_offset, size, &actual);
@@ -406,17 +572,59 @@ static int write_blob(struct jr_install407 *d, uint32_t package_offset,
     return JR_INSTALL407_OK;
 }
 
-static void make_stock_record(const struct jr_install407 *d,
+static void fill_stock_record(const struct jr_install407 *d,
+                              uint32_t state,
+                              uint32_t garmin_version, uint32_t radio_release,
+                              uint32_t cpu0_crc, uint32_t cpu0_size,
+                              uint32_t gcd_crc, uint32_t gcd_size,
+                              uint32_t package_crc,
                               struct jr_install407_record *r)
 {
     clear_bytes(r, sizeof *r);
     r->active_slot = JR_INSTALL407_SLOT_STOCK;
-    r->state = JR_INSTALL407_STATE_STOCK;
+    r->state = state;
     r->boot_attempts = 0;
     r->boot_limit = JR_INSTALL407_BOOT_LIMIT;
-    r->garmin_version = d->device.garmin_version;
-    r->radio_release = d->device.radio_release;
-    r->package_crc32 = d->package_loaded ? d->header.header_crc32 : 0;
+    r->garmin_version = garmin_version;
+    r->radio_release = radio_release;
+    r->package_crc32 = package_crc;
+    r->stock_cpu0_crc32 = cpu0_crc;
+    r->stock_cpu0_size = cpu0_size;
+    r->stock_gcd_crc32 = gcd_crc;
+    r->stock_gcd_size = gcd_size;
+    (void)d;
+}
+
+static void make_stock_from_header(const struct jr_install407 *d,
+                                   uint32_t state,
+                                   struct jr_install407_record *r)
+{
+    fill_stock_record(d, state, d->device.garmin_version,
+                      d->device.radio_release, d->header.stock_cpu0_crc32,
+                      d->header.stock_cpu0_size,
+                      d->header.stock_gcd_crc32,
+                      d->header.stock_gcd_size,
+                      d->header.header_crc32, r);
+}
+
+static void make_stock_like(const struct jr_install407 *d,
+                            const struct jr_install407_record *source,
+                            uint32_t state,
+                            struct jr_install407_record *r)
+{
+    fill_stock_record(d, state, source->garmin_version,
+                      source->radio_release, source->stock_cpu0_crc32,
+                      source->stock_cpu0_size, source->stock_gcd_crc32,
+                      source->stock_gcd_size, source->package_crc32, r);
+}
+
+static int stock_valid_for_record(struct jr_install407 *d,
+                                  const struct jr_install407_record *rec)
+{
+    if (!rec) return 0;
+    return stock_blobs_valid(d, rec->stock_cpu0_size,
+                             rec->stock_cpu0_crc32, rec->stock_gcd_size,
+                             rec->stock_gcd_crc32);
 }
 
 int jr_install407_install(struct jr_install407 *d)
@@ -427,8 +635,6 @@ int jr_install407_install(struct jr_install407 *d)
     if (rc != JR_INSTALL407_OK) return rc;
     rc = jr_install407_validate_stock(d);
     if (rc != JR_INSTALL407_OK) return rc;
-    struct jr_install407_record previous;
-    int had_previous = read_record(d, &previous) == JR_INSTALL407_OK;
     rc = write_blob(d, d->header.jarmin_offset,
                     d->layout.jarmin_slot_offset, d->header.jarmin_size,
                     d->header.jarmin_crc32);
@@ -444,33 +650,39 @@ int jr_install407_install(struct jr_install407 *d)
     rec.garmin_version = d->device.garmin_version;
     rec.radio_release = d->device.radio_release;
     rec.package_crc32 = d->header.header_crc32;
+    rec.jarmin_load_address = d->header.jarmin_load_address;
+    rec.jarmin_entry = d->header.jarmin_entry;
+    rec.stock_cpu0_crc32 = d->header.stock_cpu0_crc32;
+    rec.stock_cpu0_size = d->header.stock_cpu0_size;
+    rec.stock_gcd_crc32 = d->header.stock_gcd_crc32;
+    rec.stock_gcd_size = d->header.stock_gcd_size;
     rc = write_record(d, &rec);
-    if (rc != JR_INSTALL407_OK) {
-        if (had_previous) (void)write_record(d, &previous);
-        return rc;
-    }
+    if (rc != JR_INSTALL407_OK) return rc;
     d->record = rec;
     d->record_loaded = 1;
     return JR_INSTALL407_OK;
 }
 
-static void fallback_stock(struct jr_install407 *d,
-                           const struct jr_install407_record *current)
+static int fallback_selection(struct jr_install407 *d,
+                              const struct jr_install407_record *current,
+                              uint32_t *slot)
 {
-    struct jr_install407_record stock;
-    if (current) {
-        stock = *current;
-        stock.active_slot = JR_INSTALL407_SLOT_STOCK;
-        stock.state = JR_INSTALL407_STATE_STOCK;
-        stock.boot_attempts = 0;
-        stock.jarmin_crc32 = 0;
-        stock.jarmin_size = 0;
-    } else {
-        make_stock_record(d, &stock);
+    int stock_ok = stock_valid_for_record(d, current);
+    struct jr_install407_record next;
+    make_stock_like(d, current,
+                    stock_ok ? JR_INSTALL407_STATE_STOCK :
+                               JR_INSTALL407_STATE_RESCUE, &next);
+    int rc = write_record(d, &next);
+    if (rc == JR_INSTALL407_OK) {
+        d->record = next;
+        d->record_loaded = 1;
+        *slot = stock_ok ? JR_INSTALL407_SLOT_STOCK :
+            JR_INSTALL407_SLOT_RESCUE;
+        return JR_INSTALL407_OK;
     }
-    (void)write_record(d, &stock);
-    d->record = stock;
-    d->record_loaded = 1;
+    *slot = stock_ok ? JR_INSTALL407_SLOT_STOCK :
+        JR_INSTALL407_SLOT_RESCUE;
+    return rc;
 }
 
 int jr_install407_boot_select(struct jr_install407 *d, uint32_t *slot)
@@ -478,40 +690,104 @@ int jr_install407_boot_select(struct jr_install407 *d, uint32_t *slot)
     if (!d || !d->active || !slot) return JR_INSTALL407_ERR_INPUT;
     *slot = JR_INSTALL407_SLOT_STOCK;
     struct jr_install407_record rec;
-    if (read_record(d, &rec) != JR_INSTALL407_OK) {
+    int rc = read_record(d, &rec);
+    if (rc != JR_INSTALL407_OK) {
         d->record_loaded = 0;
+        if (rc == JR_INSTALL407_ERR_IO) {
+            *slot = JR_INSTALL407_SLOT_STOCK;
+            return rc;
+        }
         return JR_INSTALL407_OK;
     }
     d->record = rec;
     d->record_loaded = 1;
+    if (rec.state == JR_INSTALL407_STATE_RESCUE) {
+        *slot = JR_INSTALL407_SLOT_RESCUE;
+        return JR_INSTALL407_OK;
+    }
     if (rec.active_slot != JR_INSTALL407_SLOT_JARMIN ||
-        rec.state == JR_INSTALL407_STATE_STOCK) return JR_INSTALL407_OK;
+        rec.state == JR_INSTALL407_STATE_STOCK) {
+        *slot = stock_valid_for_record(d, &rec) ?
+            JR_INSTALL407_SLOT_STOCK : JR_INSTALL407_SLOT_RESCUE;
+        return JR_INSTALL407_OK;
+    }
     if (rec.garmin_version != d->device.garmin_version ||
         rec.radio_release != d->device.radio_release ||
-        rec.jarmin_size > d->layout.jarmin_slot_size) {
-        fallback_stock(d, &rec);
+        !region_span_ok(&d->layout, d->layout.jarmin_slot_size,
+                        rec.jarmin_size))
+        return fallback_selection(d, &rec, slot);
+    uint32_t crc = 0;
+    if (flash_crc(d, d->layout.jarmin_slot_offset, rec.jarmin_size,
+                  &crc) != JR_INSTALL407_OK ||
+        crc != rec.jarmin_crc32)
+        return fallback_selection(d, &rec, slot);
+    if (rec.state == JR_INSTALL407_STATE_CONFIRMED) {
+        *slot = JR_INSTALL407_SLOT_JARMIN;
         return JR_INSTALL407_OK;
+    }
+    if (rec.state != JR_INSTALL407_STATE_TRIAL)
+        return fallback_selection(d, &rec, slot);
+    if (rec.boot_attempts >= rec.boot_limit)
+        return fallback_selection(d, &rec, slot);
+    struct jr_install407_record updated = rec;
+    updated.boot_attempts++;
+    rc = write_record(d, &updated);
+    if (rc != JR_INSTALL407_OK) {
+        *slot = stock_valid_for_record(d, &rec) ?
+            JR_INSTALL407_SLOT_STOCK : JR_INSTALL407_SLOT_RESCUE;
+        return rc;
+    }
+    d->record = updated;
+    *slot = JR_INSTALL407_SLOT_JARMIN;
+    return JR_INSTALL407_OK;
+}
+
+int jr_install407_confirm_evidence(struct jr_install407 *d,
+                                   uint32_t observed_jarmin_crc32,
+                                   uint32_t observed_header_crc32)
+{
+    if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
+    struct jr_install407_record rec;
+    if (read_record(d, &rec) != JR_INSTALL407_OK)
+        return JR_INSTALL407_ERR_STATE;
+    if (rec.active_slot != JR_INSTALL407_SLOT_JARMIN ||
+        (rec.state != JR_INSTALL407_STATE_TRIAL &&
+         rec.state != JR_INSTALL407_STATE_CONFIRMED))
+        return JR_INSTALL407_ERR_STATE;
+    if (rec.state == JR_INSTALL407_STATE_TRIAL && !rec.boot_attempts)
+        return JR_INSTALL407_ERR_STATE;
+    if (rec.garmin_version != d->device.garmin_version ||
+        rec.radio_release != d->device.radio_release)
+        return JR_INSTALL407_ERR_VERSION;
+    if (observed_jarmin_crc32 != rec.jarmin_crc32 ||
+        observed_header_crc32 != rec.package_crc32)
+        return JR_INSTALL407_ERR_VERIFY;
+    if (d->package_loaded) {
+        if (d->header.garmin_version != rec.garmin_version ||
+            d->header.radio_release != rec.radio_release)
+            return JR_INSTALL407_ERR_VERSION;
+        if (d->header.jarmin_crc32 != rec.jarmin_crc32 ||
+            d->header.jarmin_size != rec.jarmin_size ||
+            d->header.jarmin_load_address != rec.jarmin_load_address ||
+            d->header.jarmin_entry != rec.jarmin_entry ||
+            d->header.header_crc32 != rec.package_crc32)
+            return JR_INSTALL407_ERR_VERIFY;
     }
     uint32_t crc = 0;
     if (flash_crc(d, d->layout.jarmin_slot_offset, rec.jarmin_size,
                   &crc) != JR_INSTALL407_OK ||
-        crc != rec.jarmin_crc32) {
-        fallback_stock(d, &rec);
+        crc != rec.jarmin_crc32) return JR_INSTALL407_ERR_VERIFY;
+    if (rec.state == JR_INSTALL407_STATE_CONFIRMED) {
+        d->record = rec;
+        d->record_loaded = 1;
         return JR_INSTALL407_OK;
     }
-    if (rec.state == JR_INSTALL407_STATE_TRIAL) {
-        if (rec.boot_attempts >= rec.boot_limit) {
-            fallback_stock(d, &rec);
-            return JR_INSTALL407_OK;
-        }
-        rec.boot_attempts++;
-        if (write_record(d, &rec) != JR_INSTALL407_OK) {
-            *slot = JR_INSTALL407_SLOT_STOCK;
-            return JR_INSTALL407_OK;
-        }
-        d->record = rec;
-    }
-    *slot = JR_INSTALL407_SLOT_JARMIN;
+    rec.state = JR_INSTALL407_STATE_CONFIRMED;
+    rec.boot_attempts = 0;
+    int rc = write_record(d, &rec);
+    if (rc != JR_INSTALL407_OK) return rc;
+    d->record = rec;
+    d->record_loaded = 1;
     return JR_INSTALL407_OK;
 }
 
@@ -519,27 +795,15 @@ int jr_install407_confirm(struct jr_install407 *d)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
     struct jr_install407_record rec;
-    int rc = read_record(d, &rec);
-    if (rc != JR_INSTALL407_OK) return JR_INSTALL407_ERR_STATE;
-    if (rec.active_slot != JR_INSTALL407_SLOT_JARMIN ||
-        (rec.state != JR_INSTALL407_STATE_TRIAL &&
-         rec.state != JR_INSTALL407_STATE_CONFIRMED))
+    if (read_record(d, &rec) != JR_INSTALL407_OK)
         return JR_INSTALL407_ERR_STATE;
-    if (rec.garmin_version != d->device.garmin_version ||
-        rec.radio_release != d->device.radio_release)
-        return JR_INSTALL407_ERR_VERSION;
-    uint32_t crc = 0;
-    if (flash_crc(d, d->layout.jarmin_slot_offset, rec.jarmin_size,
-                  &crc) != JR_INSTALL407_OK ||
-        crc != rec.jarmin_crc32) return JR_INSTALL407_ERR_VERIFY;
-    if (rec.state == JR_INSTALL407_STATE_CONFIRMED) return JR_INSTALL407_OK;
-    rec.state = JR_INSTALL407_STATE_CONFIRMED;
-    rec.boot_attempts = 0;
-    rc = write_record(d, &rec);
-    if (rc != JR_INSTALL407_OK) return rc;
-    d->record = rec;
-    d->record_loaded = 1;
-    return JR_INSTALL407_OK;
+    uint32_t jarmin_crc = rec.jarmin_crc32;
+    uint32_t header_crc = rec.package_crc32;
+    if (d->package_loaded) {
+        jarmin_crc = d->header.jarmin_crc32;
+        header_crc = d->header.header_crc32;
+    }
+    return jr_install407_confirm_evidence(d, jarmin_crc, header_crc);
 }
 
 int jr_install407_recover_stock(struct jr_install407 *d, int restore_images)
@@ -548,22 +812,31 @@ int jr_install407_recover_stock(struct jr_install407 *d, int restore_images)
     if (!d->package_loaded) return JR_INSTALL407_ERR_STATE;
     int rc = verify_payloads(d);
     if (rc != JR_INSTALL407_OK) return rc;
+    struct jr_install407_record rescue;
+    make_stock_from_header(d, JR_INSTALL407_STATE_RESCUE, &rescue);
+    rc = write_record(d, &rescue);
+    if (rc != JR_INSTALL407_OK) return JR_INSTALL407_ERR_RECOVERY;
+    d->record = rescue;
+    d->record_loaded = 1;
+    if (restore_images) {
+        if ((rc = write_blob(d, d->header.stock_cpu0_offset,
+                             d->layout.stock_cpu0_offset,
+                             d->header.stock_cpu0_size,
+                             d->header.stock_cpu0_crc32)) !=
+            JR_INSTALL407_OK) return rc;
+        if ((rc = write_blob(d, d->header.stock_gcd_offset,
+                             d->layout.stock_gcd_offset,
+                             d->header.stock_gcd_size,
+                             d->header.stock_gcd_crc32)) !=
+            JR_INSTALL407_OK) return rc;
+    }
+    rc = jr_install407_validate_stock(d);
+    if (rc != JR_INSTALL407_OK) return rc;
     struct jr_install407_record stock;
-    make_stock_record(d, &stock);
+    make_stock_from_header(d, JR_INSTALL407_STATE_STOCK, &stock);
     rc = write_record(d, &stock);
     if (rc != JR_INSTALL407_OK) return JR_INSTALL407_ERR_RECOVERY;
     d->record = stock;
     d->record_loaded = 1;
-    if (!restore_images) return jr_install407_validate_stock(d);
-    if ((rc = write_blob(d, d->header.stock_cpu0_offset,
-                         d->layout.stock_cpu0_offset,
-                         d->header.stock_cpu0_size,
-                         d->header.stock_cpu0_crc32)) !=
-        JR_INSTALL407_OK) return rc;
-    if ((rc = write_blob(d, d->header.stock_gcd_offset,
-                         d->layout.stock_gcd_offset,
-                         d->header.stock_gcd_size,
-                         d->header.stock_gcd_crc32)) !=
-        JR_INSTALL407_OK) return rc;
     return JR_INSTALL407_OK;
 }

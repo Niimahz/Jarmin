@@ -126,10 +126,12 @@ def test_version_mismatch(validator, tmp):
                         result['stock_gcd'])
     assert run.returncode != 0
     assert 'FAIL load_package rc=-32' in run.stdout
-    # The same package loads on its own 5.11/50.01.01 device.
+    # The production installer target policy rejects the historical
+    # 50.01.01/5.11 pair even when the package matches that fixture.
     run = run_validator(validator, package, result['stock_cpu0'],
                         result['stock_gcd'], 511, 500101)
-    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.returncode != 0
+    assert 'FAIL init rc=-32' in run.stdout
     # Unknown release names are rejected by the release builder.
     try:
         r.build_bundle(elf, cpu0, gcd511, '99.99.99', out, commit='x')

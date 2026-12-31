@@ -25,9 +25,9 @@ static uint32_t get_le32(const uint8_t *p)
         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static uint32_t align4(uint32_t value)
+static uint32_t align_up(uint32_t value, uint32_t alignment)
 {
-    return (value + 3u) & ~3u;
+    return (value + alignment - 1u) & ~(alignment - 1u);
 }
 
 static int blob_load(const char *path, struct blob *out)
@@ -151,19 +151,26 @@ int main(int argc, char **argv)
     }
     struct jr_install407_layout layout;
     memset(&layout, 0, sizeof layout);
+    const uint32_t erase_size = 4096;
+    const uint32_t write_size = 256;
+    uint32_t cpu0_region = align_up(cpu0_size, erase_size);
+    uint32_t gcd_region = align_up(gcd_size, erase_size);
+    uint32_t jarmin_region = align_up(jarmin_size, erase_size);
     layout.stock_cpu0_offset = 0;
-    layout.stock_cpu0_size = cpu0_size;
-    layout.stock_gcd_offset = align4(cpu0_size);
-    layout.stock_gcd_size = gcd_size;
-    layout.jarmin_slot_offset = align4(layout.stock_gcd_offset + gcd_size);
-    layout.jarmin_slot_size = jarmin_size;
+    layout.stock_cpu0_size = cpu0_region;
+    layout.stock_gcd_offset = cpu0_region;
+    layout.stock_gcd_size = gcd_region;
+    layout.jarmin_slot_offset = layout.stock_gcd_offset + gcd_region;
+    layout.jarmin_slot_size = jarmin_region;
     layout.boot_record_offset =
-        align4(layout.jarmin_slot_offset + jarmin_size);
-    layout.boot_record_size = JR_INSTALL407_RECORD_SIZE;
+        layout.jarmin_slot_offset + jarmin_region;
+    layout.boot_record_size = 2u * erase_size;
+    layout.erase_size = erase_size;
+    layout.write_size = write_size;
     f.cpu0_off = layout.stock_cpu0_offset;
-    f.cpu0_size = layout.stock_cpu0_size;
+    f.cpu0_size = cpu0_size;
     f.gcd_off = layout.stock_gcd_offset;
-    f.gcd_size = layout.stock_gcd_size;
+    f.gcd_size = gcd_size;
     struct jr_install407_ops ops;
     memset(&ops, 0, sizeof ops);
     ops.ctx = &f;
@@ -183,8 +190,7 @@ int main(int argc, char **argv)
     }
     uint32_t limit = f.package.size > 0xffffffffu ?
         0xffffffffu : (uint32_t)f.package.size;
-    rc = jr_install407_load_package(&d, limit);
-    if (rc != JR_INSTALL407_OK) {
+    rc = jr_install407_load_package(&d, limit);    if (rc != JR_INSTALL407_OK) {
         printf("FAIL load_package rc=%d\n", rc);
         return 1;
     }

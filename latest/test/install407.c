@@ -3,6 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 
+enum {
+    ERASE_SIZE = 128,
+    WRITE_SIZE = 64
+};
+
 struct fake {
     uint8_t flash[16384];
     uint8_t package[2048];
@@ -13,7 +18,8 @@ struct fake {
     int flash_write_fail_remaining;
     int fail_write_offset, fail_write_offset_remaining;
     int corrupt_write_remaining;
-    unsigned reads, writes, erases;
+    int fail_erase_at, fail_write_at, torn_write_at;
+    unsigned reads, writes, erases, erase_calls, write_calls;
 };
 
 static uint32_t crc32_calc(const uint8_t *p, size_t n)
@@ -64,7 +70,11 @@ static int flash_erase(void *ctx, uint32_t offset, size_t len)
 {
     struct fake *f = ctx;
     f->erases++;
+    f->erase_calls++;
     if (f->flash_erase_fail ||
+        (f->fail_erase_at && f->erase_calls == (unsigned)f->fail_erase_at))
+        return 0;
+    if (offset % ERASE_SIZE || len != ERASE_SIZE ||
         (size_t)offset + len > sizeof f->flash) return 0;
     memset(f->flash + offset, 0xff, len);
     return 1;
@@ -75,7 +85,9 @@ static int flash_write(void *ctx, uint32_t offset, const uint8_t *buf,
 {
     struct fake *f = ctx;
     f->writes++;
-    if (!buf || (size_t)offset + len > sizeof f->flash) return 0;
+    f->write_calls++;
+    if (!buf || offset % WRITE_SIZE || len != WRITE_SIZE ||
+        (size_t)offset + len > sizeof f->flash) return 0;
     if (f->flash_write_fail_remaining > 0) {
         f->flash_write_fail_remaining--;
         return 0;
@@ -83,6 +95,13 @@ static int flash_write(void *ctx, uint32_t offset, const uint8_t *buf,
     if (f->fail_write_offset_remaining > 0 &&
         offset == (uint32_t)f->fail_write_offset) {
         f->fail_write_offset_remaining--;
+        return 0;
+    }
+    if (f->fail_write_at &&
+        f->write_calls == (unsigned)f->fail_write_at) return 0;
+    if (f->torn_write_at &&
+        f->write_calls == (unsigned)f->torn_write_at) {
+        memset(f->flash + offset, 0, len / 2);
         return 0;
     }
     memcpy(f->flash + offset, buf, len);
@@ -98,7 +117,7 @@ static struct jr_install407 dev;
 
 enum {
     SLOT_OFF = 0x1000, SLOT_SIZE = 512,
-    REC_OFF = 0x1800, REC_SIZE = 64,
+    REC_OFF = 0x1800, REC_SIZE = ERASE_SIZE * 2,
     CPU0_OFF = 0x000, CPU0_SIZE = 256,
     GCD_OFF = 0x200, GCD_SIZE = 512,
     JARM_SIZE = 300
@@ -182,6 +201,8 @@ static void fill_ops_layout(struct jr_install407_ops *ops,
     layout->stock_cpu0_size = CPU0_SIZE;
     layout->stock_gcd_offset = GCD_OFF;
     layout->stock_gcd_size = GCD_SIZE;
+    layout->erase_size = ERASE_SIZE;
+    layout->write_size = WRITE_SIZE;
 }
 
 static void init_407(void)
@@ -194,13 +215,23 @@ static void init_407(void)
     make_package(407, 500007, 0x80100000u, 0x80100010u);
 }
 
-static void init_511_device(void)
+static void restart_dev(void)
 {
-    struct jr_install407_device device = {1420, 511, 500101};
     static struct jr_install407_ops ops;
     static struct jr_install407_layout layout;
     fill_ops_layout(&ops, &layout);
+    struct jr_install407_device device = {1420, 407, 500007};
+    memset(&dev, 0, sizeof dev);
     assert(jr_install407_init(&dev, &ops, &layout, &device) == 0);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
+}
+
+static void install_trial(void)
+{
+    reset_fake();
+    init_407();
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
+    assert(jr_install407_install(&dev) == 0);
 }
 
 static void test_init_and_package_validation(void)
@@ -215,7 +246,35 @@ static void test_init_and_package_validation(void)
     assert(jr_install407_init(&dev, &ops, NULL, &device) < 0);
     assert(jr_install407_init(&dev, &ops, &layout, NULL) < 0);
     struct jr_install407_layout bad = layout;
-    bad.boot_record_size = 32;
+    bad.boot_record_size = ERASE_SIZE;
+    assert(jr_install407_init(&dev, &ops, &bad, &device) ==
+           JR_INSTALL407_ERR_LAYOUT);
+    bad = layout;
+    bad.erase_size = 0;
+    assert(jr_install407_init(&dev, &ops, &bad, &device) ==
+           JR_INSTALL407_ERR_LAYOUT);
+    bad = layout;
+    bad.write_size = 0;
+    assert(jr_install407_init(&dev, &ops, &bad, &device) ==
+           JR_INSTALL407_ERR_LAYOUT);
+    bad = layout;
+    bad.write_size = 96;
+    assert(jr_install407_init(&dev, &ops, &bad, &device) ==
+           JR_INSTALL407_ERR_LAYOUT);
+    bad = layout;
+    bad.write_size = 512;
+    assert(jr_install407_init(&dev, &ops, &bad, &device) ==
+           JR_INSTALL407_ERR_LAYOUT);
+    bad = layout;
+    bad.erase_size = 64;
+    assert(jr_install407_init(&dev, &ops, &bad, &device) ==
+           JR_INSTALL407_ERR_LAYOUT);
+    bad = layout;
+    bad.stock_cpu0_offset = 4;
+    assert(jr_install407_init(&dev, &ops, &bad, &device) ==
+           JR_INSTALL407_ERR_LAYOUT);
+    bad = layout;
+    bad.stock_cpu0_size = CPU0_SIZE + 4;
     assert(jr_install407_init(&dev, &ops, &bad, &device) ==
            JR_INSTALL407_ERR_LAYOUT);
     bad = layout;
@@ -226,10 +285,20 @@ static void test_init_and_package_validation(void)
     bad.stock_gcd_offset = 0xffffff00u;
     assert(jr_install407_init(&dev, &ops, &bad, &device) ==
            JR_INSTALL407_ERR_LAYOUT);
-    struct jr_install407_device wrong = {1420, 407, 500101};
+    struct jr_install407_device wrong = {1420, 511, 500101};
     assert(jr_install407_init(&dev, &ops, &layout, &wrong) ==
            JR_INSTALL407_ERR_VERSION);
     wrong.hwid = 1234;
+    wrong.garmin_version = 407;
+    wrong.radio_release = 500007;
+    assert(jr_install407_init(&dev, &ops, &layout, &wrong) ==
+           JR_INSTALL407_ERR_VERSION);
+    wrong.hwid = 1420;
+    wrong.garmin_version = 0;
+    wrong.radio_release = 500007;
+    assert(jr_install407_init(&dev, &ops, &layout, &wrong) ==
+           JR_INSTALL407_ERR_VERSION);
+    wrong.hwid = 0;
     wrong.garmin_version = 407;
     wrong.radio_release = 500007;
     assert(jr_install407_init(&dev, &ops, &layout, &wrong) ==
@@ -238,37 +307,46 @@ static void test_init_and_package_validation(void)
     init_407();
     assert(jr_install407_load_package(&dev, 100) ==
            JR_INSTALL407_ERR_PACKAGE);
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    assert(jr_install407_load_package(&dev, sizeof fake.package) ==
+           JR_INSTALL407_ERR_PACKAGE);
+    init_407();
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
     assert(dev.package_loaded);
     assert(jr_install407_validate_stock(&dev) == 0);
 
-    /* Version compatibility: a 50.01.01 device rejects a 4.07 package. */
-    init_511_device();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) ==
+    /* Production target policy rejects the historical 50.01.01/511 pair. */
+    struct jr_install407_device d511 = {1420, 511, 500101};
+    assert(jr_install407_init(&dev, &ops, &layout, &d511) ==
+           JR_INSTALL407_ERR_VERSION);
+    init_407();
+    make_package(511, 500101, 0x80100000u, 0x80100010u);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) ==
            JR_INSTALL407_ERR_VERSION);
 
     /* Corrupt header CRC. */
     init_407();
     fake.package[10] ^= 1;
-    assert(jr_install407_load_package(&dev, sizeof fake.package) ==
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) ==
            JR_INSTALL407_ERR_PACKAGE);
 
     /* Corrupt payload CRC. */
     init_407();
     fake.package[JR_INSTALL407_HEADER_SIZE] ^= 1;
-    assert(jr_install407_load_package(&dev, sizeof fake.package) ==
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) ==
            JR_INSTALL407_ERR_CHECKSUM);
 
-    /* Package read failure. */
+    /* Package read failure and stale package_loaded clearing. */
     init_407();
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
     fake.package_read_fail = 1;
-    assert(jr_install407_load_package(&dev, sizeof fake.package) ==
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) ==
            JR_INSTALL407_ERR_IO);
+    assert(!dev.package_loaded);
     fake.package_read_fail = 0;
 
     /* Stock region mismatch blocks installation before any write. */
     init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
     fake.flash[CPU0_OFF] ^= 1;
     assert(jr_install407_validate_stock(&dev) ==
            JR_INSTALL407_ERR_CHECKSUM);
@@ -277,45 +355,73 @@ static void test_init_and_package_validation(void)
     assert(fake.writes == writes && fake.erases == erases);
     fake.flash[CPU0_OFF] ^= 1;
 
-    /* Layout mismatch with package blob sizes. */
+    /* A physical region larger than the package blob is valid; a blob that
+     * exceeds its region is a layout mismatch. */
     reset_fake();
     fill_ops_layout(&ops, &layout);
-    layout.stock_cpu0_size = CPU0_SIZE + 4;
+    layout.stock_cpu0_size = CPU0_SIZE + ERASE_SIZE;
     struct jr_install407_device d407 = {1420, 407, 500007};
     assert(jr_install407_init(&dev, &ops, &layout, &d407) == 0);
     make_package(407, 500007, 0x80100000u, 0x80100010u);
-    assert(jr_install407_load_package(&dev, sizeof fake.package) ==
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
+    reset_fake();
+    fill_ops_layout(&ops, &layout);
+    layout.stock_cpu0_size = CPU0_SIZE - ERASE_SIZE;
+    assert(jr_install407_init(&dev, &ops, &layout, &d407) == 0);
+    make_package(407, 500007, 0x80100000u, 0x80100010u);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) ==
            JR_INSTALL407_ERR_LAYOUT);
 }
 
 static void test_install_confirm_trial(void)
 {
-    reset_fake();
-    init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    install_trial();
+    uint32_t slot = 99;
+
+    /* Observation A: confirmation needs an actual trial selection. */
+    assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_STATE);
+    assert(dev.record.boot_attempts == 0);
+    assert(jr_install407_confirm_evidence(
+        &dev, dev.header.jarmin_crc32, dev.header.header_crc32) ==
+        JR_INSTALL407_ERR_STATE);
+
     uint8_t cpu_before[CPU0_SIZE], gcd_before[GCD_SIZE];
     memcpy(cpu_before, fake.flash + CPU0_OFF, sizeof cpu_before);
     memcpy(gcd_before, fake.flash + GCD_OFF, sizeof gcd_before);
-    assert(jr_install407_install(&dev) == 0);
     assert(!memcmp(fake.flash + SLOT_OFF, jarm_bytes, sizeof jarm_bytes));
     assert(!memcmp(fake.flash + CPU0_OFF, cpu_before, sizeof cpu_before));
     assert(!memcmp(fake.flash + GCD_OFF, gcd_before, sizeof gcd_before));
 
-    uint32_t slot = 99;
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_JARMIN);
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_JARMIN);
     assert(jr_install407_confirm(&dev) == 0);
+    assert(jr_install407_confirm_evidence(
+        &dev, dev.header.jarmin_crc32 ^ 1u,
+        dev.header.header_crc32) == JR_INSTALL407_ERR_VERIFY);
+    assert(jr_install407_confirm_evidence(
+        &dev, dev.header.jarmin_crc32,
+        dev.header.header_crc32 ^ 1u) == JR_INSTALL407_ERR_VERIFY);
+    assert(jr_install407_confirm_evidence(
+        &dev, dev.header.jarmin_crc32, dev.header.header_crc32) == 0);
     slot = 99;
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_JARMIN);
     assert(jr_install407_confirm(&dev) == 0);
 
+    /* Confirmation is tied to the loaded build. */
+    struct jr_install407_record rec = dev.record;
+    dev.header.header_crc32 ^= 1u;
+    assert(jr_install407_confirm_evidence(
+        &dev, rec.jarmin_crc32, rec.package_crc32) ==
+        JR_INSTALL407_ERR_VERIFY);
+    dev.header.header_crc32 ^= 1u;
+
     /* Trial attempt cap falls back to stock automatically. */
     reset_fake();
     init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
     assert(jr_install407_install(&dev) == 0);
     for (unsigned i = 0; i < JR_INSTALL407_BOOT_LIMIT; i++) {
         assert(jr_install407_boot_select(&dev, &slot) == 0 &&
@@ -326,28 +432,47 @@ static void test_install_confirm_trial(void)
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
 
-    /* Corrupt Jarmin slot and corrupt boot record both fall back to stock. */
-    reset_fake();
-    init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
-    assert(jr_install407_install(&dev) == 0);
+    /* Corrupt Jarmin slot and corrupt boot record fall back safely. */
+    install_trial();
     fake.flash[SLOT_OFF + 10] ^= 1;
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
     reset_fake();
     init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
     assert(jr_install407_install(&dev) == 0);
     fake.flash[REC_OFF + 5] ^= 1;
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
 
+    /* Observation B: a failed fallback commit surfaces the error, keeps a
+     * safe temporary selection, and does not cache stock as the stored
+     * record; a restart re-reads the unchanged trial record. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    uint8_t record_before[REC_SIZE];
+    memcpy(record_before, fake.flash + REC_OFF, sizeof record_before);
+    fake.flash[SLOT_OFF] ^= 1;
+    fake.flash_erase_fail = 1;
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_IO);
+    assert(slot == JR_INSTALL407_SLOT_STOCK);
+    assert(!memcmp(fake.flash + REC_OFF, record_before,
+                   sizeof record_before));
+    assert(dev.record_loaded && dev.record.active_slot ==
+           JR_INSTALL407_SLOT_JARMIN);
+    fake.flash_erase_fail = 0;
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_STOCK);
+    assert(jr_install407_validate_stock(&dev) == 0);
+
     /* Install failure on Jarmin write leaves the existing record intact. */
     reset_fake();
     init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
     assert(jr_install407_install(&dev) == 0);
-    uint8_t record_before[REC_SIZE];
     memcpy(record_before, fake.flash + REC_OFF, sizeof record_before);
     fake.flash_write_fail_remaining = 1;
     assert(jr_install407_install(&dev) == JR_INSTALL407_ERR_IO);
@@ -358,84 +483,220 @@ static void test_install_confirm_trial(void)
     /* Write-back corruption is detected by readback CRC verification. */
     reset_fake();
     init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
     fake.corrupt_write_remaining = 1;
     assert(jr_install407_install(&dev) == JR_INSTALL407_ERR_VERIFY);
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
 
-    /* Record write failure rolls back the previous valid record. */
-    reset_fake();
-    init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
-    assert(jr_install407_install(&dev) == 0);
+    /* Record write failure leaves the previous redundant copy intact. */
+    install_trial();
+    assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_STATE);
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
     assert(jr_install407_confirm(&dev) == 0);
     assert(jr_install407_install(&dev) == 0); /* trial again */
-    fake.fail_write_offset = REC_OFF;
+    fake.fail_write_offset = REC_OFF + ERASE_SIZE;
     fake.fail_write_offset_remaining = 1;
     assert(jr_install407_install(&dev) == JR_INSTALL407_ERR_IO);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+
+    /* Upgrade with a different payload and a failed new record: the old
+     * record points at the previous payload CRC and must fall back to stock
+     * instead of reporting stale Jarmin. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    assert(jr_install407_confirm(&dev) == 0);
+    jarm_bytes[0] ^= 0x5a;
+    make_package(407, 500007, 0x80100000u, 0x80100010u);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
+    fake.fail_write_offset = REC_OFF + ERASE_SIZE;
+    fake.fail_write_offset_remaining = 1;
+    assert(jr_install407_install(&dev) == JR_INSTALL407_ERR_IO);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_STOCK);
+    assert(jr_install407_validate_stock(&dev) == 0);
+
+    /* Redundant copies survive one torn/corrupt copy; read failure is
+     * surfaced with a safe temporary selection. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    assert(jr_install407_confirm(&dev) == 0);
+    fake.flash[REC_OFF + 10] ^= 1;
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    fake.flash_read_fail = 1;
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_IO);
+    assert(slot == JR_INSTALL407_SLOT_STOCK && !dev.record_loaded);
+    fake.flash_read_fail = 0;
+
+    /* Failed trial-record write surfaces the persistence error but safely
+     * boots stock for this attempt; the stored trial record remains. */
+    install_trial();
+    fake.flash_write_fail_remaining = 1;
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_IO &&
+           slot == JR_INSTALL407_SLOT_STOCK);
+    fake.flash_write_fail_remaining = 0;
+    restart_dev();
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_JARMIN);
 }
 
 static void test_recover_stock(void)
 {
-    reset_fake();
-    init_407();
-    assert(jr_install407_recover_stock(&dev, 0) ==
-           JR_INSTALL407_ERR_STATE);
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
-    assert(jr_install407_install(&dev) == 0);
     uint32_t slot = 99;
-    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
-           slot == JR_INSTALL407_SLOT_JARMIN);
-
-    /* Selection alone is safe when stock images are intact. */
+    install_trial();
     assert(jr_install407_recover_stock(&dev, 0) == 0);
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
 
-    /* Corrupt stock images: selection still turns off Jarmin, full restore
-     * rewrites verified stock blobs from the package. */
+    /* Observation C: unverified stock is not reported bootable. Selection
+     * persists a rescue state and never reports stock success. */
+    install_trial();
     fake.flash[CPU0_OFF + 3] ^= 1;
     fake.flash[GCD_OFF + 7] ^= 1;
     assert(jr_install407_recover_stock(&dev, 0) ==
            JR_INSTALL407_ERR_CHECKSUM);
+    assert(dev.record_loaded &&
+           dev.record.state == JR_INSTALL407_STATE_RESCUE);
+    restart_dev();
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
-           slot == JR_INSTALL407_SLOT_STOCK);
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(jr_install407_validate_stock(&dev) ==
+           JR_INSTALL407_ERR_CHECKSUM);
     assert(jr_install407_recover_stock(&dev, 1) == 0);
     assert(!memcmp(fake.flash + CPU0_OFF, cpu0_bytes, sizeof cpu0_bytes));
     assert(!memcmp(fake.flash + GCD_OFF, gcd_bytes, sizeof gcd_bytes));
     assert(jr_install407_validate_stock(&dev) == 0);
     assert(jr_install407_recover_stock(&dev, 1) == 0);
+    restart_dev();
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
 
-    /* Recovery write failure leaves the stock record selected; retry succeeds. */
-    fake.flash[CPU0_OFF + 1] ^= 1;
-    fake.flash_write_fail_remaining = 1;
-    assert(jr_install407_recover_stock(&dev, 1) < 0);
+    /* Observation D: failed GCD restore leaves a persisted rescue state, not
+     * a bootable stock selection; a fresh restart sees rescue and retry
+     * completes recovery. */
+    install_trial();
+    fake.fail_write_offset = GCD_OFF;
+    fake.fail_write_offset_remaining = 1;
+    assert(jr_install407_recover_stock(&dev, 1) ==
+           JR_INSTALL407_ERR_IO);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(jr_install407_validate_stock(&dev) ==
+           JR_INSTALL407_ERR_CHECKSUM);
+    assert(jr_install407_recover_stock(&dev, 1) == 0);
+    restart_dev();
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_STOCK);
+    assert(jr_install407_validate_stock(&dev) == 0);
+
+    /* Recovery write failure leaves rescue selected; retry succeeds. */
+    install_trial();
+    fake.flash_write_fail_remaining = 1;
+    assert(jr_install407_recover_stock(&dev, 1) ==
+           JR_INSTALL407_ERR_RECOVERY);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
     assert(jr_install407_recover_stock(&dev, 1) == 0);
     assert(jr_install407_validate_stock(&dev) == 0);
 
     /* Confirm is rejected when the Jarmin slot no longer matches. */
-    reset_fake();
-    init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
-    assert(jr_install407_install(&dev) == 0);
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
     fake.flash[SLOT_OFF] ^= 1;
     assert(jr_install407_confirm(&dev) == JR_INSTALL407_ERR_VERIFY);
+}
 
-    /* Failed trial-record write safely boots stock. */
+static void test_fault_points_and_restart(void)
+{
+    /* Measure the operation count of a clean recovery. */
+    install_trial();
+    fake.erase_calls = fake.write_calls = 0;
+    assert(jr_install407_recover_stock(&dev, 1) == 0);
+    unsigned erase_ops = fake.erase_calls;
+    unsigned write_ops = fake.write_calls;
+    assert(erase_ops && write_ops);
+
+    for (unsigned kind = 0; kind < 3; kind++) {
+        unsigned limit = kind == 0 ? erase_ops : write_ops;
+        for (unsigned at = 1; at <= limit; at++) {
+            install_trial();
+            if (kind == 0)
+                fake.fail_erase_at = (int)at;
+            else if (kind == 1)
+                fake.fail_write_at = (int)at;
+            else
+                fake.torn_write_at = (int)at;
+            int rc = jr_install407_recover_stock(&dev, 1);
+            assert(rc != JR_INSTALL407_OK);
+            restart_dev();
+            uint32_t slot = 99;
+            int sel = jr_install407_boot_select(&dev, &slot);
+            assert(sel == JR_INSTALL407_OK ||
+                   sel == JR_INSTALL407_ERR_IO);
+            if (slot == JR_INSTALL407_SLOT_STOCK)
+                assert(jr_install407_validate_stock(&dev) == 0);
+            fake.fail_erase_at = 0;
+            fake.fail_write_at = 0;
+            fake.torn_write_at = 0;
+            assert(jr_install407_recover_stock(&dev, 1) == 0);
+            restart_dev();
+            assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+                   slot == JR_INSTALL407_SLOT_STOCK);
+            assert(jr_install407_validate_stock(&dev) == 0);
+        }
+    }
+}
+
+static void test_install_fault_points(void)
+{
+    /* Every failed/torn operation during install must either leave the
+     * previous valid state or a safe stock fallback; retry must succeed. */
     reset_fake();
     init_407();
-    assert(jr_install407_load_package(&dev, sizeof fake.package) == 0);
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
+    fake.erase_calls = fake.write_calls = 0;
     assert(jr_install407_install(&dev) == 0);
-    fake.flash_write_fail_remaining = 1;
-    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
-           slot == JR_INSTALL407_SLOT_STOCK);
+    unsigned erase_ops = fake.erase_calls;
+    unsigned write_ops = fake.write_calls;
+    for (unsigned kind = 0; kind < 3; kind++) {
+        unsigned limit = kind == 0 ? erase_ops : write_ops;
+        for (unsigned at = 1; at <= limit; at++) {
+            reset_fake();
+            init_407();
+            assert(jr_install407_load_package(
+                &dev, (uint32_t)fake.package_len) == 0);
+            if (kind == 0)
+                fake.fail_erase_at = (int)at;
+            else if (kind == 1)
+                fake.fail_write_at = (int)at;
+            else
+                fake.torn_write_at = (int)at;
+            assert(jr_install407_install(&dev) != JR_INSTALL407_OK);
+            fake.fail_erase_at = 0;
+            fake.fail_write_at = 0;
+            fake.torn_write_at = 0;
+            restart_dev();
+            uint32_t slot = 99;
+            assert(jr_install407_boot_select(&dev, &slot) == 0);
+            assert(slot == JR_INSTALL407_SLOT_STOCK ||
+                   slot == JR_INSTALL407_SLOT_JARMIN);
+            if (slot == JR_INSTALL407_SLOT_STOCK)
+                assert(jr_install407_validate_stock(&dev) == 0);
+            assert(jr_install407_install(&dev) == 0);
+            restart_dev();
+            assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+                   slot == JR_INSTALL407_SLOT_JARMIN);
+        }
+    }
 }
 
 int main(void)
@@ -443,7 +704,10 @@ int main(void)
     test_init_and_package_validation();
     test_install_confirm_trial();
     test_recover_stock();
-    puts("PASS install407: package checksum/version, sidecar install, trial "
-         "boot selection, fallback and full stock recovery");
+    test_fault_points_and_restart();
+    test_install_fault_points();
+    puts("PASS install407: package checksum/version, redundant records, "
+         "geometry-aligned flash, trial/confirm evidence, rescue recovery and "
+         "fault-point restarts");
     return 0;
 }
