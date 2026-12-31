@@ -721,6 +721,22 @@ static void test_invalid_and_missing_records(void)
            slot == JR_INSTALL407_SLOT_STOCK);
     assert(jr_install407_validate_stock(&dev) == 0);
 
+    /* Both redundant copies corrupted (valid record with bad CRC in each)
+     * plus corrupted stock still selects and persists rescue. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    fake.flash[REC_OFF + 10] ^= 1;
+    fake.flash[REC_OFF + ERASE_SIZE + 10] ^= 1;
+    fake.flash[GCD_OFF] ^= 1;
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_RESCUE);
+    assert(dev.record_loaded &&
+           dev.record.state == JR_INSTALL407_STATE_RESCUE);
+    assert(jr_install407_validate_stock(&dev) ==
+           JR_INSTALL407_ERR_CHECKSUM);
+
     /* Missing records with corrupted stock persist rescue, never stock. */
     install_trial();
     fake.flash[GCD_OFF + 7] ^= 1;

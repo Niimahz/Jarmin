@@ -29,6 +29,11 @@ on:
         type: boolean
         required: true
         default: false
+      upload_lab_artifact:
+        description: Upload the stock-containing Actions artifact (enable only for a private repository or intentional private transfer)
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -185,7 +190,8 @@ jobs:
                   handle.write('\n'.join(lines) + '\n\n')
           print('\n'.join(lines))
           PY
-      - name: Upload lab release artifact
+      - name: Upload lab release artifact (stock-containing; keep in private storage)
+        if: github.event.repository.private == true || inputs.upload_lab_artifact == true
         uses: actions/upload-artifact@v4
         with:
           name: jarmin-install-release
@@ -208,6 +214,7 @@ jobs:
         with:
           name: jarmin-install-release
           path: staging
+        continue-on-error: true
       - name: Verify allowlist, hashes and provenance
         working-directory: staging
         shell: bash

@@ -68,9 +68,16 @@ any mismatch and do not call the build install-ready.
    while `boot_attempts < 3`; Jarmin code reaches its documented entry hook.
    Capture the actual entry marker/result and verify it against the documented
    boot contract. If boot is not healthy, do not confirm.
-3. If healthy, confirm using `jr_install407_confirm_evidence` with the observed
-   Jarmin image CRC and package header CRC (or `jr_install407_confirm`). Record
-   the evidence. If unhealthy or uncertain, allow trial-limit fallback or run
+3. If healthy, record genuine runtime health evidence and confirm with
+   `jr_install407_report_runtime` + `jr_install407_confirm` or
+   `jr_install407_confirm_runtime`. Evidence must be bound to the current
+   trial (`record_sequence` and `boot_attempts` from the selected trial record),
+   the running build (`jarmin_crc32`, `jarmin_size`, load address, entry,
+   `header_crc32`) and successful runtime initialization (`initialized=1`,
+   `health_result=0`). The old metadata-only `jr_install407_confirm` without a
+   runtime report must fail; do not record confirmation unless the running
+   image itself reports healthy initialization. Record the evidence. If
+   unhealthy or uncertain, allow trial-limit fallback or run
    `recover_stock(&d, 0)`; record the resulting slot.
 4. Restart again and confirm confirmed-Jarmin selection, then return to stock
    with `recover_stock(&d, 0)` and verify stock boot and OEM functions.
