@@ -20,6 +20,15 @@ on:
         description: Path passed to check.sh and make-release.sh as the newer CPU0 firmware ZIP (default firmware.zip)
         required: false
         default: ''
+      destination_repo:
+        description: Optional owner/name GitHub repository for the lab release; empty uses the current repository
+        required: false
+        default: ''
+      allow_public:
+        description: Allow publishing lab assets (which contain private stock restore blobs) to a public repository
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -265,11 +274,19 @@ jobs:
         working-directory: staging
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.JR_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.version_tag }}
+          DESTINATION_REPO: ${{ inputs.destination_repo }}
+          ALLOW_PUBLIC: ${{ inputs.allow_public }}
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          repo_target="${DESTINATION_REPO:-$GITHUB_REPOSITORY}"
+          visibility=$(gh repo view "$repo_target" --json visibility -q .visibility)
+          if [ "$visibility" = "PUBLIC" ] && [ "${ALLOW_PUBLIC:-false}" != "true" ]; then
+            echo "refusing public destination $repo_target without allow_public=true (assets contain private stock restore blobs)" >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$repo_target" >/dev/null 2>&1; then
             echo "release tag already exists: $RELEASE_TAG; use a new immutable tag" >&2
             exit 1
           fi
@@ -288,6 +305,7 @@ jobs:
             release-provenance.json
           )
           gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --repo "$repo_target" \
             --title "$RELEASE_TAG (lab build)" \
             --target "$GITHUB_SHA" \
-            --notes "LAB BUILD — not install-ready; physical checklist pending. Constructed from commit $GITHUB_SHA (workflow run $GITHUB_RUN_ID). Contains restore blobs extracted from private stock inputs; distribution authorization must be confirmed before publishing to a public destination."
+            --notes "LAB BUILD — not install-ready; physical checklist pending. Constructed from commit $GITHUB_SHA (workflow run $GITHUB_RUN_ID). Contains restore blobs extracted from private stock inputs; distribution authorization must be confirmed before publishing to a public destination. Destination visibility: $visibility."
