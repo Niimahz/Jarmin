@@ -6,13 +6,15 @@
 
 /* Production on-LCD USB port transition history screen. Full-screen dark panel
  * with header "USB Port Transitions", a summary card showing the number of
- * matching dashboard/front port events and the active ALL/DASHBOARD/FRONT
- * filter, paged newest-first rows with sequence number, time, port/event type,
- * state code and repeat count coloured by state, a report export feedback
- * line, bottom touch PREV/FILTER/NEXT and above them EXPORT REPORT plus a
- * CLEAR button with two-step confirmation that removes only dashboard/front
- * port events from the rotating log, plus the OEM exit hint. It reads, exports
- * or clears port events from the event-log snapshot, closes
+ * matching dashboard/front port events, the active ALL/DASHBOARD/FRONT
+ * filter, page position and per-port transition statistics (total events,
+ * error transitions and last transition time from the log, safe placeholders
+ * when unavailable), paged newest-first rows with sequence number, time,
+ * port/event type, state code and repeat count coloured by state, a report
+ * export feedback line, bottom touch PREV/FILTER/NEXT and above them EXPORT
+ * REPORT plus a CLEAR button with two-step confirmation that removes only
+ * dashboard/front port events from the rotating log, plus the OEM exit hint.
+ * It reads, exports or clears port events from the event-log snapshot, closes
  * through the assembly API/OEM key or timeout when a platform clock is
  * available and never blocks OEM return. Missing log/callback shows explicit
  * messages. */
@@ -36,6 +38,19 @@ enum jr_usbtransitionscreen407_filter {
     JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD = 1,
     JR_USBTRANSITIONSCREEN407_FILTER_FRONT = 2,
     JR_USBTRANSITIONSCREEN407_FILTER_COUNT = 3
+};
+
+enum jr_usbtransitionscreen407_port {
+    JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD = 0,
+    JR_USBTRANSITIONSCREEN407_PORT_FRONT = 1,
+    JR_USBTRANSITIONSCREEN407_PORT_COUNT = 2
+};
+
+struct jr_usbtransitionscreen407_stats {
+    unsigned total;
+    unsigned errors;
+    int have_time;
+    uint32_t last_ms;
 };
 
 enum jr_usbtransitionscreen407_feedback {
@@ -90,6 +105,8 @@ struct jr_usbtransitionscreen407 {
     int have_time, available, corrupt;
     int feedback;
     int clear_pending, clear_failed, ports_cleared;
+    struct jr_usbtransitionscreen407_stats
+        stats[JR_USBTRANSITIONSCREEN407_PORT_COUNT];
     struct jr_eventlog407_record
         records[JR_USBTRANSITIONSCREEN407_MAX_RECORDS];
     unsigned count, shown_count, page, page_count;

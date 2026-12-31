@@ -134,6 +134,13 @@ static uint32_t state_color(int code)
     return JR_USBTRANSITIONSCREEN407_YELLOW;
 }
 
+static int state_is_error(int code)
+{
+    return code == JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR ||
+        code == JR_EVENTLOG407_DASHBOARD_MISMATCH ||
+        code == JR_EVENTLOG407_DASHBOARD_IO_ERROR;
+}
+
 static const char *filter_name(int filter)
 {
     switch (filter) {
@@ -244,6 +251,41 @@ static void format_record_line2(char *out, size_t cap,
     append_int(out, cap, &used, r->code);
 }
 
+static void format_port_stats(
+    char *out, size_t cap, const char *label,
+    const struct jr_usbtransitionscreen407_stats *stats, int valid)
+{
+    size_t used = 0;
+    if (!out || !cap) return;
+    out[0] = 0;
+    append_text(out, cap, &used, label);
+    append_text(out, cap, &used, ": ");
+    if (!valid || !stats) {
+        append_text(out, cap, &used, "-- EV, -- ERR, LAST --");
+        return;
+    }
+    append_uint(out, cap, &used, stats->total);
+    append_text(out, cap, &used, " EV, ");
+    append_uint(out, cap, &used, stats->errors);
+    append_text(out, cap, &used, " ERR, LAST ");
+    if (stats->have_time) {
+        append_uint(out, cap, &used, stats->last_ms);
+        append_text(out, cap, &used, "ms");
+    } else {
+        append_text(out, cap, &used, "--");
+    }
+}
+
+static int port_stats_active(const struct jr_usbtransitionscreen407 *s,
+                             unsigned port)
+{
+    if (s->filter == JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD)
+        return port == JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD;
+    if (s->filter == JR_USBTRANSITIONSCREEN407_FILTER_FRONT)
+        return port == JR_USBTRANSITIONSCREEN407_PORT_FRONT;
+    return 1;
+}
+
 static void render(struct jr_usbtransitionscreen407 *s)
 {
     if (!s || !s->active || !s->ops) return;
@@ -260,8 +302,8 @@ static void render(struct jr_usbtransitionscreen407 *s)
     int msg_h = 10;
     int summary_y = msg_y + msg_h + 2;
     int summary_h = height / 8;
-    if (summary_h < 36) summary_h = 36;
-    if (summary_h > 72) summary_h = 72;
+    if (summary_h < 54) summary_h = 54;
+    if (summary_h > 96) summary_h = 96;
     int footer_h = height / 12;
     if (footer_h < 16) footer_h = 16;
     if (footer_h > 36) footer_h = 36;
@@ -330,6 +372,30 @@ static void render(struct jr_usbtransitionscreen407 *s)
     draw_clamped(s, margin + 6,
                  summary_y + 5 + 8 * filter_scale + 3, page_text,
                  JR_USBTRANSITIONSCREEN407_GRAY, summary_room);
+    int stats_valid = s->ops->read_log && s->available && !s->corrupt;
+    int stats_y = summary_y + 5 + 8 * filter_scale + 3 + 8 + 2;
+    char dash_stats[64];
+    char front_stats[64];
+    format_port_stats(dash_stats, sizeof dash_stats, "DASHBOARD",
+                      &s->stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD],
+                      stats_valid);
+    format_port_stats(front_stats, sizeof front_stats, "FRONT",
+                      &s->stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT],
+                      stats_valid);
+    draw_clamped(s, margin + 6, stats_y, dash_stats,
+                 stats_valid &&
+                     port_stats_active(
+                         s, JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD) ?
+                     JR_USBTRANSITIONSCREEN407_WHITE :
+                     JR_USBTRANSITIONSCREEN407_GRAY,
+                 summary_room);
+    draw_clamped(s, margin + 6, stats_y + 10, front_stats,
+                 stats_valid &&
+                     port_stats_active(
+                         s, JR_USBTRANSITIONSCREEN407_PORT_FRONT) ?
+                     JR_USBTRANSITIONSCREEN407_WHITE :
+                     JR_USBTRANSITIONSCREEN407_GRAY,
+                 summary_room);
 
     int message_y = list_y + list_h / 2 - 4;
     const char *message = NULL;
@@ -498,9 +564,38 @@ static void render(struct jr_usbtransitionscreen407 *s)
     s->renders++;
 }
 
+static void update_stats(struct jr_usbtransitionscreen407 *s)
+{
+    if (!s) return;
+    clear_bytes(s->stats, sizeof s->stats);
+    if (!s->ops || !s->ops->read_log || !s->available || s->corrupt)
+        return;
+    for (unsigned i = 0; i < s->count; i++) {
+        const struct jr_eventlog407_record *r = &s->records[i];
+        unsigned port;
+        if (r->type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT)
+            port = JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD;
+        else if (r->type == JR_EVENTLOG407_EVENT_FRONT_PORT)
+            port = JR_USBTRANSITIONSCREEN407_PORT_FRONT;
+        else
+            continue;
+        struct jr_usbtransitionscreen407_stats *st = &s->stats[port];
+        st->total++;
+        if (state_is_error(r->code)) st->errors++;
+        if (r->flags & JR_EVENTLOG407_FLAG_TIME) {
+            st->have_time = 1;
+            st->last_ms = r->timestamp;
+        } else {
+            st->have_time = 0;
+            st->last_ms = 0;
+        }
+    }
+}
+
 static void update_shown(struct jr_usbtransitionscreen407 *s)
 {
     if (!s) return;
+    update_stats(s);
     s->shown_count = 0;
     for (unsigned i = 0; i < s->count; i++)
         if (record_matches(s, &s->records[i])) s->shown_count++;

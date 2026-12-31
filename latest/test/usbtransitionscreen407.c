@@ -26,6 +26,9 @@ struct fake {
     int unconfigured_seen;
     int ports_clear_result, ports_clear_calls;
     int clear_label_seen, confirm_seen, clear_failed_seen;
+    int stat_dash_seen, stat_front_seen;
+    int stat_unavail_seen, stat_zero_seen, stat_notime_seen;
+    int stat_unavail_front_seen, stat_zero_front_seen;
 };
 
 static struct fake f;
@@ -47,6 +50,9 @@ static void clear_seen(void)
     f.export_label_seen = f.report_saved_seen = f.export_failed_seen = 0;
     f.unconfigured_seen = 0;
     f.clear_label_seen = f.confirm_seen = f.clear_failed_seen = 0;
+    f.stat_dash_seen = f.stat_front_seen = 0;
+    f.stat_unavail_seen = f.stat_zero_seen = f.stat_notime_seen = 0;
+    f.stat_unavail_front_seen = f.stat_zero_front_seen = 0;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -126,6 +132,20 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "CLEAR")) f.clear_label_seen = 1;
     if (!strcmp(text, "CONFIRM")) f.confirm_seen = 1;
     if (!strcmp(text, "CLEAR FAILED")) f.clear_failed_seen = 1;
+    if (!strcmp(text, "DASHBOARD: 4 EV, 2 ERR, LAST 7000ms"))
+        f.stat_dash_seen = 1;
+    if (!strcmp(text, "FRONT: 4 EV, 1 ERR, LAST 8000ms"))
+        f.stat_front_seen = 1;
+    if (!strcmp(text, "DASHBOARD: -- EV, -- ERR, LAST --"))
+        f.stat_unavail_seen = 1;
+    if (!strcmp(text, "DASHBOARD: 0 EV, 0 ERR, LAST --"))
+        f.stat_zero_seen = 1;
+    if (!strcmp(text, "FRONT: 0 EV, 0 ERR, LAST --"))
+        f.stat_zero_front_seen = 1;
+    if (!strcmp(text, "FRONT: -- EV, -- ERR, LAST --"))
+        f.stat_unavail_front_seen = 1;
+    if (!strcmp(text, "DASHBOARD: 4 EV, 2 ERR, LAST --"))
+        f.stat_notime_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -330,6 +350,17 @@ static void test_render_paging_filter(void)
     assert(!f.row_4_seen && !f.row_2_seen && !f.row_1_seen);
     assert(f.red_circles == 2 && f.green_circles == 1 &&
            f.yellow_circles == 2);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 4 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].errors == 2 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].have_time &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].last_ms ==
+               7000);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].total == 4 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].errors == 1 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].have_time &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].last_ms ==
+               8000);
+    assert(f.stat_dash_seen && f.stat_front_seen);
 
     int px = screen.prev_x + screen.prev_w / 2;
     int py = screen.prev_y + screen.prev_h / 2;
@@ -364,6 +395,11 @@ static void test_render_paging_filter(void)
     assert(f.filter_dash_seen && f.showing4_seen && f.page1of1_seen &&
            f.row_8_seen && f.row_6_seen && f.row_2_seen);
     assert(!f.row_9_seen && !f.row_1_seen);
+    assert(f.stat_dash_seen && f.stat_front_seen);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 4 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].errors == 2 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].total == 4 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].errors == 1);
     clear_seen();
     tap(fx, fy);
     assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_FRONT);
@@ -372,12 +408,17 @@ static void test_render_paging_filter(void)
     assert(f.filter_front_seen && f.showing4_seen && f.row_9_seen &&
            f.row_7_seen && f.row_5_seen && f.row_1_seen);
     assert(!f.row_8_seen);
+    assert(f.stat_dash_seen && f.stat_front_seen);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 4 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].last_ms ==
+               8000);
     clear_seen();
     tap(fx, fy);
     assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_ALL);
     assert(screen.shown_count == 8 && screen.page_count == 2 &&
            screen.page == 0 && screen.filter_changes == 3);
     assert(f.filter_all_seen && f.showing8_seen && f.page1of2_seen);
+    assert(f.stat_dash_seen && f.stat_front_seen);
 
     /* Tapping elsewhere does nothing. */
     unsigned pages = screen.page_changes;
@@ -398,6 +439,10 @@ static void test_missing_and_timeout(void)
     assert(jr_usbtransitionscreen407_open(&screen) == 1);
     assert(f.log_missing_seen && !screen.available &&
            screen.shown_count == 0 && screen.page_count == 1);
+    assert(f.stat_unavail_seen && f.stat_unavail_front_seen);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 0 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].errors == 0 &&
+           !screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].have_time);
     assert(jr_usbtransitionscreen407_close(&screen) == 1);
 
     /* Failed read and unavailable snapshot show LOG UNAVAILABLE. */
@@ -407,6 +452,7 @@ static void test_missing_and_timeout(void)
     assert(jr_usbtransitionscreen407_open(&screen) == 1);
     assert(f.log_unavailable_seen && !screen.available &&
            screen.snapshot_errors == 1);
+    assert(f.stat_unavail_seen && f.stat_unavail_front_seen);
     assert(jr_usbtransitionscreen407_close(&screen) == 1);
 
     reset_fake();
@@ -416,6 +462,7 @@ static void test_missing_and_timeout(void)
     assert(jr_usbtransitionscreen407_open(&screen) == 1);
     assert(f.log_unavailable_seen && !screen.available &&
            screen.snapshot_errors == 0);
+    assert(f.stat_unavail_seen && f.stat_unavail_front_seen);
     assert(jr_usbtransitionscreen407_close(&screen) == 1);
 
     /* Corrupt/empty/no-port-event logs show distinct messages. */
@@ -425,6 +472,9 @@ static void test_missing_and_timeout(void)
     assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
     assert(jr_usbtransitionscreen407_open(&screen) == 1);
     assert(f.log_corrupt_seen);
+    assert(f.stat_unavail_seen && f.stat_unavail_front_seen);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].total == 0 &&
+           !screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].have_time);
     assert(jr_usbtransitionscreen407_close(&screen) == 1);
 
     reset_fake();
@@ -432,6 +482,9 @@ static void test_missing_and_timeout(void)
     assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
     assert(jr_usbtransitionscreen407_open(&screen) == 1);
     assert(f.no_events_seen);
+    assert(f.stat_zero_seen && f.stat_zero_front_seen);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 0 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].total == 0);
     assert(jr_usbtransitionscreen407_close(&screen) == 1);
 
     reset_fake();
@@ -443,6 +496,25 @@ static void test_missing_and_timeout(void)
     assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
     assert(jr_usbtransitionscreen407_open(&screen) == 1);
     assert(f.no_transitions_seen && screen.shown_count == 0);
+    assert(f.stat_zero_seen && f.stat_zero_front_seen);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 0 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].total == 0);
+    assert(jr_usbtransitionscreen407_close(&screen) == 1);
+
+    /* Records without clock flags keep safe placeholders for last time. */
+    reset_fake();
+    for (unsigned i = 0; i < f.snap.count; i++) f.snap.records[i].flags = 0;
+    assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    assert(f.stat_notime_seen);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 4 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].errors == 2 &&
+           !screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].have_time &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].last_ms == 0);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].total == 4 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].errors == 1 &&
+           !screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].have_time &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].last_ms == 0);
     assert(jr_usbtransitionscreen407_close(&screen) == 1);
 
     /* Missing touch callback shows the clear message without error. */
@@ -622,6 +694,8 @@ static void test_clear_action(void)
            f.snap.records[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT);
     assert(screen.count == 1 && screen.shown_count == 0 &&
            screen.available && !screen.corrupt);
+    assert(screen.stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD].total == 0 &&
+           screen.stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT].total == 0);
     assert(f.no_transitions_seen && !f.no_events_seen);
     assert(jr_usbtransitionscreen407_feedback(&screen) ==
            JR_USBTRANSITIONSCREEN407_FEEDBACK_READY);
@@ -720,8 +794,8 @@ int main(void)
     test_missing_and_timeout();
     test_export_report_button();
     test_clear_action();
-    puts("PASS usbtransitionscreen407: port transition list, paging, "
-         "ALL/DASHBOARD/FRONT filter, EXPORT REPORT feedback, CLEAR "
+    puts("PASS usbtransitionscreen407: port transition list, per-port stats, "
+         "paging, ALL/DASHBOARD/FRONT filter, EXPORT REPORT feedback, CLEAR "
          "confirmation, timeout and missing log/callback messages");
     return 0;
 }

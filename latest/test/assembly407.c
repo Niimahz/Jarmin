@@ -142,6 +142,7 @@ struct fake {
     int ut_export_label_seen, ut_report_saved_seen;
     int ut_export_failed_seen, ut_unconfigured_seen;
     int ut_clear_seen, ut_confirm_seen, ut_clear_failed_seen;
+    int ut_stats_unavail_seen, ut_stats_zero_seen;
     unsigned dt_red_clears, dt_green_clears, dt_blue_clears;
     unsigned dt_white_clears, dt_black_clears;
     int ud_green_circles, ud_red_circles, ud_yellow_circles;
@@ -974,6 +975,10 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "CLEAR")) f.ut_clear_seen = 1;
     if (!strcmp(text, "CONFIRM")) f.ut_confirm_seen = 1;
     if (!strcmp(text, "CLEAR FAILED")) f.ut_clear_failed_seen = 1;
+    if (!strcmp(text, "DASHBOARD: -- EV, -- ERR, LAST --"))
+        f.ut_stats_unavail_seen = 1;
+    if (!strcmp(text, "DASHBOARD: 0 EV, 0 ERR, LAST --"))
+        f.ut_stats_zero_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -10461,6 +10466,30 @@ static void test_usbtransition_screen(void)
            f.ut_filter_seen && f.ut_next_seen && f.ut_filter_all_seen);
     assert(f.ut_dash_row_seen && f.ut_dash_err_row_seen &&
            f.ut_front_row_seen);
+    assert(a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD]
+               .total == 4 &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD]
+               .errors == 2 &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD]
+               .have_time &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD]
+               .last_ms == 1000);
+    assert(a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT]
+               .total == 4 &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT]
+               .errors == 1 &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT]
+               .have_time &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT]
+               .last_ms == 1000);
     assert(jr_assembly407_backup_screen_open(&a) == 0);
     assert(jr_assembly407_eventlog_screen_open(&a) == 0);
     assert(jr_assembly407_usbmonitor_screen_open(&a) == 0);
@@ -10500,6 +10529,12 @@ static void test_usbtransition_screen(void)
            a.usbtransitionscreen.page == 0 &&
            a.usbtransitionscreen.filter_changes == 1);
     assert(f.ut_filter_dash_seen);
+    assert(a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD]
+               .total == 4 &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT]
+               .total == 4);
     f.ut_filter_front_seen = 0;
     usbtransition_screen_tap(fx, fy);
     assert(a.usbtransitionscreen.filter ==
@@ -10558,6 +10593,13 @@ static void test_usbtransition_screen(void)
     assert(jr_assembly407_usbtransitions_screen_open(&a) == 1);
     assert(f.ut_log_unavail_seen && !a.usbtransitionscreen.available &&
            a.usbtransitionscreen.shown_count == 0);
+    assert(f.ut_stats_unavail_seen &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD]
+               .total == 0 &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT]
+               .total == 0);
     assert(jr_assembly407_usbtransitions_screen_close(&a) == 1);
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
@@ -10576,6 +10618,13 @@ static void test_usbtransition_screen(void)
     assert(f.ut_no_transitions_seen &&
            a.usbtransitionscreen.available &&
            a.usbtransitionscreen.shown_count == 0);
+    assert(f.ut_stats_zero_seen &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_DASHBOARD]
+               .total == 0 &&
+           a.usbtransitionscreen
+               .stats[JR_USBTRANSITIONSCREEN407_PORT_FRONT]
+               .total == 0);
     assert(jr_assembly407_usbtransitions_screen_close(&a) == 1);
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
