@@ -2229,6 +2229,7 @@ static int guard_oem_restore(void *ctx)
     close_status_screen(a);
     close_usbdiag_screen(a);
     close_displaytest_screen(a);
+    close_usbmonitor_screen(a);
     if (a->display.display_owned ||
         jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
         session_display_restore(a);
@@ -2319,11 +2320,16 @@ static int platform_volume_keys_read(void *ctx)
     /* Holding OEM + mute opens the Event Log screen; hide the mute bit from
      * the volume key handler so the combo does not toggle mute. Holding OEM
      * with both volume keys opens USB diagnostics; hide both so the combo
-     * does not change the gain. */
+     * does not change the gain. Holding OEM + volume-up + mute opens the USB
+     * port monitor; hide both bits so it does not change gain or mute. */
     if (mask > 0 && a->button_raw_cache == 1) {
         if ((mask & (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN)) ==
             (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN))
             mask &= ~(JR_VOLKEY407_UP | JR_VOLKEY407_DOWN);
+        if ((mask & (JR_VOLKEY407_UP | JR_VOLKEY407_MUTE)) ==
+            (JR_VOLKEY407_UP | JR_VOLKEY407_MUTE) &&
+            !(mask & JR_VOLKEY407_DOWN))
+            mask &= ~(JR_VOLKEY407_UP | JR_VOLKEY407_MUTE);
         if (mask & JR_VOLKEY407_MUTE)
             mask &= ~JR_VOLKEY407_MUTE;
     }
