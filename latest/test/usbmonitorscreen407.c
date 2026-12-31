@@ -623,6 +623,7 @@ static void test_flap_warning_render(void)
     /* A flapping port shows its warning count/time and a red status icon
      * while a stable port shows the clear row. */
     reset_fake();
+    f.snap.ports[0].state = 1;
     f.snap.ports[1].state = 1;
     f.snap.ports[1].flapping = 1;
     f.snap.ports[1].flap_count = 3;
@@ -649,7 +650,7 @@ static void test_flap_warning_render(void)
     assert(screen.snapshot.ports[1].state == 1 &&
            screen.snapshot.ports[1].have_sample &&
            screen.snapshot.ports[1].last_ms == 1000);
-    assert(screen.snapshot.ports[0].state == 3 &&
+    assert(screen.snapshot.ports[0].state == 1 &&
            !screen.snapshot.ports[0].flapping);
     assert(jr_usbmonitorscreen407_close(&screen) == 1);
 }
