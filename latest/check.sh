@@ -20,6 +20,7 @@ run_stage() {
 run_stage build_radio sh build_radio.sh
 run_stage build_pnd407 sh build_pnd407.sh
 run_stage build sh build.sh
+run_stage entry407 python -B test/verify_entry407.py receiver-407-usb.LAB.elf receiver-407-usb.LAB.map
 run_stage build_arm_replay sh build_arm_replay.sh
 run_stage test_host sh test-host.sh
 run_stage replay_all_arm python -B test/replay_all_arm.py "$1" "$2" chain-arm-aggregate.json

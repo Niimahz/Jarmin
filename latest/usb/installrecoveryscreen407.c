@@ -506,7 +506,7 @@ int jr_installrecoveryscreen407_update(struct jr_installrecoveryscreen407 *s)
             if (result == 1) {
                 s->verify_ok++;
                 s->feedback = 1;
-                copy_text(s->message, sizeof s->message, "CHECK OK");
+                copy_text(s->message, sizeof s->message, "FILE VERIFIED");
             } else if (result < 0) {
                 s->verify_errors++;
                 s->feedback = -1;
