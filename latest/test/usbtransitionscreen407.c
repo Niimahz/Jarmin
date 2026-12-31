@@ -584,7 +584,7 @@ static void test_clear_action(void)
     assert(jr_usbtransitionscreen407_open(&screen) == 1);
     assert(f.clear_label_seen);
     assert(screen.clear_x > screen.export_x &&
-           screen.clear_x + screen.clear_w <= screen.width &&
+           screen.clear_x + screen.clear_w <= (int)screen.width &&
            screen.clear_y >= 0 && screen.clear_w > 0 &&
            screen.clear_h > 0);
     int cx = screen.clear_x + screen.clear_w / 2;
