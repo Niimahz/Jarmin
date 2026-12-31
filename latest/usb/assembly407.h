@@ -34,6 +34,7 @@
 #include "usbmonitorscreen407.h"
 #include "usbmonitorreport407.h"
 #include "usbtransitionscreen407.h"
+#include "usbtransitionreport407.h"
 #include "diagbundle407.h"
 #include "target407.h"
 
@@ -379,6 +380,7 @@ struct jr_assembly407 {
     int usbdiagreport_enabled;
     int displaytestreport_enabled;
     int usbmonitorreport_enabled;
+    int usbtransitionreport_enabled;
     int diagbundle_enabled;
     int selftest_last_valid;
     struct jr_assembly407_selftest_snapshot selftest_last;
@@ -428,6 +430,7 @@ struct jr_assembly407 {
     struct jr_usbdiagreport407 usbdiagreport;
     struct jr_displaytestreport407 displaytestreport;
     struct jr_usbmonitorreport407 usbmonitorreport;
+    struct jr_usbtransitionreport407 usbtransitionreport;
     struct jr_diagbundle407 diagbundle;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
@@ -458,6 +461,7 @@ struct jr_assembly407 {
     struct jr_usbdiagreport407_ops usbdiagreport_ops;
     struct jr_displaytestreport407_ops displaytestreport_ops;
     struct jr_usbmonitorreport407_ops usbmonitorreport_ops;
+    struct jr_usbtransitionreport407_ops usbtransitionreport_ops;
     struct jr_diagbundle407_ops diagbundle_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;

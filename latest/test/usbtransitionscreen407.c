@@ -21,6 +21,9 @@ struct fake {
     int time_8000_seen, time_2000_seen, time_1000_seen;
     int log_unavailable_seen, log_corrupt_seen, no_events_seen;
     int no_transitions_seen, log_missing_seen, touch_missing_seen;
+    int export_result, export_calls;
+    int export_label_seen, report_saved_seen, export_failed_seen;
+    int unconfigured_seen;
 };
 
 static struct fake f;
@@ -39,6 +42,8 @@ static void clear_seen(void)
     f.time_1000_seen = f.log_unavailable_seen = f.log_corrupt_seen = 0;
     f.no_events_seen = f.no_transitions_seen = f.log_missing_seen = 0;
     f.touch_missing_seen = 0;
+    f.export_label_seen = f.report_saved_seen = f.export_failed_seen = 0;
+    f.unconfigured_seen = 0;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -111,6 +116,10 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "NO PORT TRANSITIONS")) f.no_transitions_seen = 1;
     if (!strcmp(text, "LOG CALLBACK MISSING")) f.log_missing_seen = 1;
     if (!strcmp(text, "TOUCH CALLBACK MISSING")) f.touch_missing_seen = 1;
+    if (!strcmp(text, "EXPORT REPORT")) f.export_label_seen = 1;
+    if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
+    if (!strcmp(text, "EXPORT FAILED")) f.export_failed_seen = 1;
+    if (!strcmp(text, "USB NOT CONFIGURED")) f.unconfigured_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -145,6 +154,13 @@ static int read_cb(void *ctx, struct jr_usbtransitionscreen407_snapshot *out)
     if (f.read_result == 0) return 0;
     *out = f.snap;
     return 1;
+}
+
+static int export_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.export_calls++;
+    return f.export_result;
 }
 
 static void set_record(unsigned index, uint32_t sequence, unsigned type,
@@ -202,9 +218,11 @@ static void reset_fake(void)
     ops.touch_read = touch_read_cb;
     ops.time_ms = time_cb;
     ops.read_log = read_cb;
+    ops.export_report = export_cb;
     ops.timeout_ms = 5000;
     f.now = 1000;
     f.read_result = 1;
+    f.export_result = 1;
     fill_snapshot();
 }
 
@@ -430,13 +448,117 @@ static void test_missing_and_timeout(void)
     assert(screen.touch_errors == 1);
 }
 
+static void test_export_report_button(void)
+{
+    reset_fake();
+    assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbtransitionscreen407_feedback(&screen) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_READY);
+    assert(jr_usbtransitionscreen407_feedback(NULL) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_READY);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    assert(f.export_label_seen);
+    int ex = screen.export_x + screen.export_w / 2;
+    int ey = screen.export_y + screen.export_h / 2;
+    int fx = screen.filter_x + screen.filter_w / 2;
+    int fy = screen.filter_y + screen.filter_h / 2;
+    int nx = screen.next_x + screen.next_w / 2;
+    int ny = screen.next_y + screen.next_h / 2;
+    assert(ex > 0 && ey > 0 && screen.export_w > 0 &&
+           screen.export_h > 0 && fx > 0 && fy > 0 && nx > 0 && ny > 0);
+
+    /* Export uses the active filter and leaves paging/filter untouched. */
+    tap(fx, fy);
+    assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD &&
+           screen.filter_changes == 1 && screen.shown_count == 4 &&
+           screen.page_count == 1);
+    unsigned read_before = (unsigned)f.read_calls;
+    unsigned pages = screen.page_changes;
+    unsigned filters = screen.filter_changes;
+    f.export_result = 1;
+    tap(ex, ey);
+    assert(f.export_calls == 1);
+    assert(screen.export_attempts == 1 && screen.export_ok == 1 &&
+           screen.export_errors == 0 && screen.export_unavailable == 0);
+    assert(jr_usbtransitionscreen407_feedback(&screen) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_OK);
+    assert(f.report_saved_seen);
+    assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD &&
+           screen.page == 0 && screen.page_changes == pages &&
+           screen.filter_changes == filters);
+    assert((unsigned)f.read_calls == read_before);
+    assert(jr_usbtransitionscreen407_running(&screen));
+
+    /* USB file error shows failed feedback; paging and filter still work. */
+    f.export_result = 0;
+    tap(ex, ey);
+    assert(f.export_calls == 2);
+    assert(screen.export_attempts == 2 && screen.export_ok == 1 &&
+           screen.export_errors == 1);
+    assert(jr_usbtransitionscreen407_feedback(&screen) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_FAILED);
+    assert(f.export_failed_seen);
+    tap(fx, fy);
+    assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_FRONT &&
+           screen.filter_changes == filters + 1);
+    tap(fx, fy);
+    assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_ALL &&
+           screen.page_count == 2);
+    tap(nx, ny);
+    assert(screen.page == 1 && screen.page_changes == pages + 1);
+    assert(jr_usbtransitionscreen407_running(&screen));
+
+    /* Missing path/callback result shows the unavailable feedback. */
+    f.export_result = -1;
+    tap(ex, ey);
+    assert(screen.export_attempts == 3 &&
+           screen.export_unavailable == 1);
+    assert(jr_usbtransitionscreen407_feedback(&screen) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.unconfigured_seen);
+    assert(screen.page == 1 && jr_usbtransitionscreen407_running(&screen));
+
+    /* Timeout still closes after a USB error. */
+    f.now = 6000;
+    assert(jr_usbtransitionscreen407_update(&screen) == 0);
+    assert(screen.timeouts == 1);
+    assert(jr_usbtransitionscreen407_close(&screen) == 0);
+
+    /* Opening again clears feedback; missing callback reports unavailable
+     * without breaking paging or the displayed rows. */
+    reset_fake();
+    ops.export_report = NULL;
+    assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    ex = screen.export_x + screen.export_w / 2;
+    ey = screen.export_y + screen.export_h / 2;
+    nx = screen.next_x + screen.next_w / 2;
+    ny = screen.next_y + screen.next_h / 2;
+    f.unconfigured_seen = 0;
+    tap(ex, ey);
+    assert(screen.export_attempts == 1 && screen.export_unavailable == 1 &&
+           screen.export_ok == 0 && screen.export_errors == 0);
+    assert(jr_usbtransitionscreen407_feedback(&screen) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE);
+    assert(f.unconfigured_seen && screen.shown_count == 8);
+    tap(nx, ny);
+    assert(screen.page == 1 && screen.page_changes == 1);
+    assert(jr_usbtransitionscreen407_running(&screen));
+    assert(jr_usbtransitionscreen407_close(&screen) == 1);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    assert(jr_usbtransitionscreen407_feedback(&screen) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_READY);
+    assert(jr_usbtransitionscreen407_close(&screen) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
     test_render_paging_filter();
     test_missing_and_timeout();
+    test_export_report_button();
     puts("PASS usbtransitionscreen407: port transition list, paging, "
-         "ALL/DASHBOARD/FRONT filter, timeout and missing log/callback "
-         "messages");
+         "ALL/DASHBOARD/FRONT filter, EXPORT REPORT feedback, timeout and "
+         "missing log/callback messages");
     return 0;
 }

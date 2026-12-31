@@ -207,6 +207,16 @@ static void port_monitor_reset_event(struct jr_assembly407 *a, int ok)
                       JR_ASSEMBLY407_ERR_INPUT);
 }
 
+static void usbtransition_report_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_USBTRANSITIONREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_ERROR,
+                      result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -1361,6 +1371,71 @@ static int usbmonitor_screen_reset(void *ctx)
     struct jr_assembly407 *a = ctx;
     if (!a || !a->active || !a->usbmonitorscreen_enabled) return -1;
     return jr_assembly407_port_monitor_reset(a) ? 1 : 0;
+}
+
+static int transition_record_matches(
+    const struct jr_usbtransitionscreen407 *s,
+    const struct jr_eventlog407_record *r)
+{
+    if (r->type != JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+        r->type != JR_EVENTLOG407_EVENT_FRONT_PORT)
+        return 0;
+    if (s->filter == JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD)
+        return r->type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT;
+    if (s->filter == JR_USBTRANSITIONSCREEN407_FILTER_FRONT)
+        return r->type == JR_EVENTLOG407_EVENT_FRONT_PORT;
+    return 1;
+}
+
+static void usbtransition_report_fill(
+    const struct jr_assembly407 *a,
+    struct jr_usbtransitionreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    const struct jr_usbtransitionscreen407 *s =
+        &a->usbtransitionscreen;
+    out->filter = s->filter;
+    for (unsigned i = 0;
+         i < s->count &&
+         out->event_count < JR_USBTRANSITIONSCREEN407_MAX_RECORDS;
+         i++) {
+        const struct jr_eventlog407_record *r = &s->records[i];
+        if (!transition_record_matches(s, r)) continue;
+        struct jr_usbtransitionreport407_event *ev =
+            &out->events[out->event_count++];
+        ev->sequence = r->sequence;
+        ev->have_time = (r->flags & JR_EVENTLOG407_FLAG_TIME) ? 1 : 0;
+        ev->timestamp = ev->have_time ? r->timestamp : 0;
+        ev->type = r->type;
+        ev->code = r->code;
+        ev->repeat = r->repeat ? r->repeat : 1;
+    }
+    out->checked_ms = s->opened_ms;
+    out->have_time = s->have_time;
+}
+
+static int usbtransition_screen_export(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->usbtransitionscreen_enabled) return -1;
+    if (!a->usbtransitionreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        usbtransition_report_event(a, JR_USBTRANSITIONREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_USBTRANSITIONREPORT407_PATH_MAX];
+    if (!jr_usbtransitionreport407_path(a->ops->backup_path, path,
+                                        sizeof path)) {
+        usbtransition_report_event(a, JR_USBTRANSITIONREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_usbtransitionreport407_data data;
+    usbtransition_report_fill(a, &data);
+    int result = jr_usbtransitionreport407_export(&a->usbtransitionreport,
+                                                  &data, path);
+    usbtransition_report_event(a, result);
+    if (result == JR_USBTRANSITIONREPORT407_OK) return 1;
+    return result == JR_USBTRANSITIONREPORT407_ERR_INPUT ? -1 : 0;
 }
 
 static void usbdiag_report_fill(const struct jr_assembly407 *a,
@@ -3950,6 +4025,7 @@ static int prepare_usbtransitionscreen(struct jr_assembly407 *a,
     o->time_ms = screen_clock_configured(ops) ?
         platform_selftest_time_ms : NULL;
     o->read_log = usbtransitionscreen_collect;
+    o->export_report = usbtransition_screen_export;
     o->timeout_ms = ops->usbtransitions_screen_timeout_ms;
     if (jr_usbtransitionscreen407_init(&a->usbtransitionscreen, o) != 0)
         return 0;
@@ -4138,6 +4214,20 @@ static int prepare_usbmonitorreport(struct jr_assembly407 *a,
     o->close_write = platform_backup_close_write;
     if (jr_usbmonitorreport407_init(&a->usbmonitorreport, o) == 0)
         a->usbmonitorreport_enabled = 1;
+    return 1;
+}
+
+static int prepare_usbtransitionreport(struct jr_assembly407 *a,
+                                       const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_usbtransitionreport407_ops *o = &a->usbtransitionreport_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_usbtransitionreport407_init(&a->usbtransitionreport, o) == 0)
+        a->usbtransitionreport_enabled = 1;
     return 1;
 }
 
@@ -4407,6 +4497,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_usbmonitorreport(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
                     "assembly-usbmonitor-report");
+    if (!prepare_usbtransitionreport(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-usbtransition-report");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))

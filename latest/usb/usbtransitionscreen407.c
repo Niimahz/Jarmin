@@ -165,6 +165,31 @@ static uint32_t status_color(const struct jr_usbtransitionscreen407 *s)
     return JR_USBTRANSITIONSCREEN407_YELLOW;
 }
 
+static const char *feedback_text(int feedback)
+{
+    switch (feedback) {
+    case JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_OK:
+        return "REPORT SAVED";
+    case JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_FAILED:
+        return "EXPORT FAILED";
+    case JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE:
+        return "USB NOT CONFIGURED";
+    default:
+        return "";
+    }
+}
+
+static uint32_t feedback_color(int feedback)
+{
+    if (feedback == JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_OK)
+        return JR_USBTRANSITIONSCREEN407_GREEN;
+    if (feedback == JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_FAILED)
+        return JR_USBTRANSITIONSCREEN407_RED;
+    if (feedback == JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE)
+        return JR_USBTRANSITIONSCREEN407_YELLOW;
+    return JR_USBTRANSITIONSCREEN407_GRAY;
+}
+
 static void format_record_line1(char *out, size_t cap,
                                 const struct jr_eventlog407_record *r)
 {
@@ -220,8 +245,12 @@ static void render(struct jr_usbtransitionscreen407 *s)
     if (footer_h < 16) footer_h = 16;
     if (footer_h > 36) footer_h = 36;
     int footer_y = height - margin - footer_h;
+    int actions_h = height / 22;
+    if (actions_h < 16) actions_h = 16;
+    if (actions_h > 24) actions_h = 24;
+    int actions_y = footer_y - actions_h - 2;
     int list_y = summary_y + summary_h + 4;
-    int list_h = footer_y - list_y - 2;
+    int list_h = actions_y - list_y - 2;
     if (list_h < JR_USBTRANSITIONSCREEN407_PAGE_ROWS * 12)
         list_h = JR_USBTRANSITIONSCREEN407_PAGE_ROWS * 12;
     int row_h = list_h / JR_USBTRANSITIONSCREEN407_PAGE_ROWS;
@@ -230,9 +259,13 @@ static void render(struct jr_usbtransitionscreen407 *s)
     o->clear(o->ctx, JR_USBTRANSITIONSCREEN407_BG);
     draw_centered(s, "USB Port Transitions", header_y,
                   JR_USBTRANSITIONSCREEN407_WHITE, header_scale);
-    const char *status = status_text(s);
-    if (status)
-        draw_centered(s, status, msg_y, status_color(s), 1);
+    if (s->feedback != JR_USBTRANSITIONSCREEN407_FEEDBACK_READY) {
+        draw_centered(s, feedback_text(s->feedback), msg_y,
+                      feedback_color(s->feedback), 1);
+    } else {
+        const char *status = status_text(s);
+        if (status) draw_centered(s, status, msg_y, status_color(s), 1);
+    }
 
     o->fill_rect(o->ctx, margin, summary_y, width - margin * 2, summary_h,
                  JR_USBTRANSITIONSCREEN407_CARD);
@@ -308,7 +341,7 @@ static void render(struct jr_usbtransitionscreen407 *s)
             int y = list_y + (int)row * row_h;
             int card_h = row_h - 1;
             if (card_h < 8) card_h = 8;
-            if (y + card_h > footer_y - 1) card_h = footer_y - 1 - y;
+            if (y + card_h > actions_y - 1) card_h = actions_y - 1 - y;
             if (card_h < 2) card_h = 2;
             uint32_t color = state_color(r.code);
             o->fill_rect(o->ctx, margin, y, width - margin * 2, card_h,
@@ -338,6 +371,35 @@ static void render(struct jr_usbtransitionscreen407 *s)
                          JR_USBTRANSITIONSCREEN407_WHITE, room);
         }
     }
+
+    s->export_x = margin;
+    s->export_y = actions_y;
+    s->export_w = width - margin * 2;
+    s->export_h = actions_h;
+    o->fill_rect(o->ctx, s->export_x, s->export_y, s->export_w,
+                 s->export_h, JR_USBTRANSITIONSCREEN407_BUTTON);
+    int export_scale = width >= 420 && actions_h >= 20 ? 2 : 1;
+    const char *export_label = "EXPORT REPORT";
+    int export_label_w =
+        text_length(export_label) * 6 * export_scale;
+    if (export_label_w > s->export_w - 4) {
+        export_scale = 1;
+        export_label_w = text_length(export_label) * 6;
+    }
+    int export_label_y =
+        actions_y + (actions_h - 8 * export_scale) / 2;
+    if (export_label_y < actions_y + 1) export_label_y = actions_y + 1;
+    int export_label_x =
+        s->export_x + (s->export_w - export_label_w) / 2;
+    if (export_label_x < 0) export_label_x = 0;
+    if (export_label_w <= s->export_w - 4)
+        o->draw_text(o->ctx, export_label_x, export_label_y,
+                     export_label, JR_USBTRANSITIONSCREEN407_WHITE,
+                     export_scale);
+    else
+        draw_clamped(s, s->export_x + 4, export_label_y, export_label,
+                     JR_USBTRANSITIONSCREEN407_WHITE,
+                     (s->export_w - 8) / 6);
 
     o->fill_rect(o->ctx, margin, footer_y, width - margin * 2, footer_h,
                  JR_USBTRANSITIONSCREEN407_CARD);
@@ -474,6 +536,7 @@ int jr_usbtransitionscreen407_open(struct jr_usbtransitionscreen407 *s)
     if (!s || !s->active || !s->ops) return 0;
     s->open = 1;
     s->touch_down = 0;
+    s->feedback = JR_USBTRANSITIONSCREEN407_FEEDBACK_READY;
     s->filter = JR_USBTRANSITIONSCREEN407_FILTER_ALL;
     s->page = 0;
     (void)load_snapshot(s);
@@ -558,7 +621,34 @@ int jr_usbtransitionscreen407_update(struct jr_usbtransitionscreen407 *s)
                    (int)x < s->filter_x + s->filter_w &&
                    (int)y < s->filter_y + s->filter_h) {
             cycle_filter(s);
+        } else if ((int)x >= s->export_x && (int)y >= s->export_y &&
+                   (int)x < s->export_x + s->export_w &&
+                   (int)y < s->export_y + s->export_h) {
+            s->export_attempts++;
+            int result = s->ops->export_report ?
+                s->ops->export_report(s->ops->ctx) : -1;
+            if (result == 1) {
+                s->export_ok++;
+                s->feedback =
+                    JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_OK;
+            } else if (result < 0) {
+                s->export_unavailable++;
+                s->feedback =
+                    JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE;
+            } else {
+                s->export_errors++;
+                s->feedback =
+                    JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_FAILED;
+            }
+            render(s);
         }
     }
     return 1;
+}
+
+int jr_usbtransitionscreen407_feedback(
+    const struct jr_usbtransitionscreen407 *s)
+{
+    return s && s->active ? s->feedback :
+        JR_USBTRANSITIONSCREEN407_FEEDBACK_READY;
 }
