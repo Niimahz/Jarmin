@@ -24,6 +24,33 @@ def make_elf32(payload, load, entry):
     return bytes(header) + phdr + payload
 
 
+def make_elf32_gapped(payload, gap, entry_offset):
+    """ELF like arm-none-eabi-ld defaults: a file-offset-0 PT_LOAD at vaddr 0
+    whose allocated .text section starts at a nonzero address after headers and
+    padding, with a section header table."""
+    header = bytearray(52)
+    header[0:4] = b'\x7fELF'
+    header[4] = 1
+    header[5] = 1
+    header[6] = 1
+    struct.pack_into('<HH', header, 16, 2, 40)
+    struct.pack_into('<I', header, 24, gap + entry_offset)
+    struct.pack_into('<I', header, 28, 52)
+    struct.pack_into('<I', header, 32, gap + len(payload))
+    struct.pack_into('<HH', header, 42, 32, 1)
+    struct.pack_into('<HH', header, 46, 40, 1)
+    total = gap + len(payload)
+    phdr = struct.pack('<IIIIIIII', 1, 0, 0, 0, total, total, 5, 4)
+    body = bytes(header) + phdr
+    assert len(body) <= gap
+    data = bytearray(total)
+    data[:len(body)] = body
+    data[gap:gap + len(payload)] = payload
+    data += struct.pack('<IIIIIIIIII', 0, 1, 2, gap, gap, len(payload),
+                        0, 0, 4, 0)
+    return bytes(data)
+
+
 def make_gcd(hwid, version, image):
     out = bytearray(b'GCD1' + b'\x00\x00\x00\x00')
     # profile tag (key 7, len 12), sub 0x2bd at offset 2
@@ -87,6 +114,11 @@ def main():
     assert parsed['load_address'] == 0x80100000
     assert parsed['entry'] == 0x80100010
     assert parsed['size'] == len(payload)
+    gapped = b.parse_elf32_flat(make_elf32_gapped(payload, 0x100, 0x10))
+    assert gapped['payload'] == payload
+    assert gapped['load_address'] == 0x100
+    assert gapped['entry'] == 0x110
+    assert gapped['size'] == len(payload)
     for bad in (b'not elf', make_elf32(payload, 0x80100000, 0x90000000)):
         try:
             b.parse_elf32_flat(bad)

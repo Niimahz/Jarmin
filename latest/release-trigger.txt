@@ -2,3 +2,4 @@ release=50.00.07
 tag=v4.07
 guides=1
 ci_gate_summary=1
+elf_flat=1

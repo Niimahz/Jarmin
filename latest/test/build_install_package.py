@@ -99,7 +99,9 @@ def parse_elf32_flat(data):
     if e_type != 2 or e_machine != 40:
         raise ValueError('not an ARM ET_EXEC ELF')
     entry, phoff = struct.unpack_from('<II', data, 24)
+    shoff = struct.unpack_from('<I', data, 32)[0]
     phentsize, phnum = struct.unpack_from('<HH', data, 42)
+    shentsize, shnum = struct.unpack_from('<HH', data, 46)
     if phentsize != 32 or not phnum or phoff + phentsize * phnum > len(data):
         raise ValueError('invalid program header table')
     segments = []
@@ -114,8 +116,6 @@ def parse_elf32_flat(data):
         if p_filesz > p_memsz or p_offset + p_filesz > len(data):
             raise ValueError('invalid PT_LOAD segment')
         address = p_paddr or p_vaddr
-        if not address:
-            raise ValueError('PT_LOAD has no load address')
         if address + p_memsz > 0xffffffff:
             raise ValueError('PT_LOAD address overflow')
         if base is None or address < base:
@@ -125,15 +125,52 @@ def parse_elf32_flat(data):
         segments.append((address, p_offset, p_filesz, p_memsz))
     if base is None:
         raise ValueError('ELF has no PT_LOAD segment')
+    if base == 0:
+        # GNU ld page-aligns the first PT_LOAD to file offset 0 and virtual
+        # address 0 when the linked sections start at a nonzero address, so
+        # the ELF headers and padding occupy the start of the segment. Use the
+        # lowest allocated section as the actual image load address.
+        section_base = None
+        if (shoff and shnum and shentsize == 40 and
+                shoff + shentsize * shnum <= len(data)):
+            for index in range(shnum):
+                off = shoff + index * shentsize
+                sh_flags = struct.unpack_from('<I', data, off + 8)[0]
+                sh_addr = struct.unpack_from('<I', data, off + 12)[0]
+                sh_size = struct.unpack_from('<I', data, off + 20)[0]
+                if not (sh_flags & 0x2) or not sh_size or not sh_addr:
+                    continue
+                if section_base is None or sh_addr < section_base:
+                    section_base = sh_addr
+        if section_base is not None:
+            base = section_base
+    if not base:
+        raise ValueError('PT_LOAD has no load address')
+    if base >= end:
+        raise ValueError('ELF has no loadable image')
     size = end - base
     if size > 64 * 1024 * 1024:
         raise ValueError('ELF flat image too large')
     if not (base <= entry < end):
         raise ValueError('ELF entry outside loaded image')
     image = bytearray(size)
-    for address, p_offset, p_filesz, _ in segments:
-        start = address - base
-        image[start:start + p_filesz] = data[p_offset:p_offset + p_filesz]
+    for address, p_offset, p_filesz, p_memsz in segments:
+        seg_end = address + p_memsz
+        if seg_end <= base or address >= end:
+            continue
+        seg_start = address if address > base else base
+        if seg_end > end:
+            seg_end = end
+        delta = seg_start - address
+        if delta >= p_filesz:
+            continue
+        copy_len = seg_end - seg_start
+        available = p_filesz - delta
+        if copy_len > available:
+            copy_len = available
+        start = seg_start - base
+        image[start:start + copy_len] = \
+            data[p_offset + delta:p_offset + delta + copy_len]
     return {
         'payload': bytes(image),
         'load_address': base,
