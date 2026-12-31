@@ -390,16 +390,16 @@ static void render(struct jr_usbtransitionscreen407 *s)
                  have_next ? JR_USBTRANSITIONSCREEN407_BUTTON :
                              JR_USBTRANSITIONSCREEN407_CARD);
     int prev_text_x = prev_x + (prev_w - text_length(prev_label) * 6) / 2;
-    int filter_text_x =
+    int filter_label_x =
         filter_x_btn + (filter_w - text_length(filter_label) * 6) / 2;
     int next_text_x = next_x + (next_w - text_length(next_label) * 6) / 2;
     if (prev_text_x < 0) prev_text_x = 0;
-    if (filter_text_x < 0) filter_text_x = 0;
+    if (filter_label_x < 0) filter_label_x = 0;
     if (next_text_x < 0) next_text_x = 0;
     o->draw_text(o->ctx, prev_text_x, hint_y, prev_label,
                  have_prev ? JR_USBTRANSITIONSCREEN407_WHITE :
                              JR_USBTRANSITIONSCREEN407_GRAY, 1);
-    o->draw_text(o->ctx, filter_text_x, hint_y, filter_label,
+    o->draw_text(o->ctx, filter_label_x, hint_y, filter_label,
                  JR_USBTRANSITIONSCREEN407_WHITE, 1);
     o->draw_text(o->ctx, next_text_x, hint_y, next_label,
                  have_next ? JR_USBTRANSITIONSCREEN407_WHITE :
