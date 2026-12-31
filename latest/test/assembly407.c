@@ -6836,6 +6836,8 @@ static void test_status_screen_front_monitor(void)
     reset_env();
     setup_backup_screen_ops();
     setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
     ops.eventlog_read = eventlog_read;
     ops.eventlog_write = eventlog_write;
     ops.dashboard_monitor_ms = 1000;
