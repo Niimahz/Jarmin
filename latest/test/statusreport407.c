@@ -84,11 +84,16 @@ static void fill_data(struct jr_statusreport407_data *data)
     data->level[JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO] =
         JR_STATUSSCREEN407_UNKNOWN;
     data->level[JR_STATUSSCREEN407_CARD_FRONT_USB] = JR_STATUSSCREEN407_OK;
+    data->level[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT] =
+        JR_STATUSSCREEN407_OK;
     strcpy(data->detail[JR_STATUSSCREEN407_CARD_BOOT], "restored");
     strcpy(data->detail[JR_STATUSSCREEN407_CARD_BACKUP], "no backup");
     strcpy(data->detail[JR_STATUSSCREEN407_CARD_EVENTLOG], "corrupt log");
     strcpy(data->detail[JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO], "audio off");
     strcpy(data->detail[JR_STATUSSCREEN407_CARD_FRONT_USB], "no phone");
+    strcpy(data->detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+           "ok route error T=2000ms exp=1 err=0 sup=0 "
+           "settings.bak.usbtransitions");
     data->updated_ms = 0x12345678u;
     data->have_time = 1;
 }

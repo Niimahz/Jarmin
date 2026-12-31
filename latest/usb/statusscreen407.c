@@ -56,7 +56,7 @@ static void draw_clamped(struct jr_statusscreen407 *s, int x, int y,
 {
     if (!s || !s->ops || !s->ops->draw_text || !text || max_chars <= 0)
         return;
-    char buffer[64];
+    char buffer[128];
     int n = 0;
     while (text[n] && n < max_chars && n + 1 < (int)sizeof buffer) {
         buffer[n] = text[n];
@@ -86,6 +86,8 @@ static const char *card_label(unsigned card)
     case JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO: return "DISPLAY/AUDIO";
     case JR_STATUSSCREEN407_CARD_FRONT_USB: return "FRONT/USB";
     case JR_STATUSSCREEN407_CARD_USB_DASHBOARD: return "USB DASHBOARD";
+    case JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT:
+        return "TRANSITION EXPORT";
     default: return "STATUS";
     }
 }

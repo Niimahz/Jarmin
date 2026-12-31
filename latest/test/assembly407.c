@@ -100,6 +100,10 @@ struct fake {
     int ss_ready_seen, ss_no_phone_seen;
     int ss_export_seen, ss_report_saved_seen, ss_export_failed_seen;
     int ss_unconfigured_seen;
+    int ss_transition_seen, ss_transition_ok_seen;
+    int ss_transition_error_seen, ss_transition_suppressed_seen;
+    int ss_transition_retry_seen, ss_transition_disabled_seen;
+    int ss_transition_unconfigured_seen;
     int ud_header_seen, ud_dash_seen, ud_front_seen, ud_exit_seen;
     int ud_refresh_seen;
     int ud_time_seen, ud_time_none_seen;
@@ -831,6 +835,23 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "DISPLAY/AUDIO")) f.ss_display_seen = 1;
     if (!strcmp(text, "FRONT/USB")) f.ss_front_seen = 1;
     if (!strcmp(text, "USB DASHBOARD")) f.ss_dashboard_seen = 1;
+    if (!strcmp(text, "TRANSITION EXPORT")) f.ss_transition_seen = 1;
+    if (!strcmp(text, "ok route error T=2000ms exp=1 err=0 sup=0 "
+                      "settings.bak.usbtransitions"))
+        f.ss_transition_ok_seen = 1;
+    if (!strcmp(text, "usb-file-error route error T=2000ms exp=0 err=1 "
+                      "sup=0 settings.bak.usbtransitions"))
+        f.ss_transition_error_seen = 1;
+    if (!strcmp(text, "ok route error T=2000ms exp=1 err=0 sup=1 "
+                      "settings.bak.usbtransitions"))
+        f.ss_transition_suppressed_seen = 1;
+    if (!strcmp(text, "ok route error T=12000ms exp=1 err=1 sup=0 "
+                      "settings.bak.usbtransitions"))
+        f.ss_transition_retry_seen = 1;
+    if (!strcmp(text, "auto-export disabled"))
+        f.ss_transition_disabled_seen = 1;
+    if (!strcmp(text, "export not configured"))
+        f.ss_transition_unconfigured_seen = 1;
     if (!strcmp(text, "route ok, ready")) f.ss_dashboard_route_ok_seen = 1;
     if (!strcmp(text, "route error")) f.ss_dashboard_route_error_seen = 1;
     if (!strcmp(text, "dashboard unavailable"))
@@ -7199,6 +7220,244 @@ static void test_status_screen_front_monitor(void)
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
+static void test_status_screen_transition_export(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* Successful auto-export is shown on the Device Status card and in the
+     * exported status report; REFRESH updates the suppression counter, and
+     * USB role and OEM state stay untouched. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.dashboard_monitor_enabled && a.usbtransitionreport_enabled &&
+           a.statusscreen_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_export_valid &&
+           a.transition_auto_exports == 1 &&
+           a.transition_auto_errors == 0 &&
+           a.transition_auto_result == JR_USBTRANSITIONREPORT407_OK &&
+           a.transition_auto_trigger ==
+               JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_ROUTE_ERROR &&
+           a.transition_auto_export_ms == 2000);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_transition_seen && f.ss_transition_ok_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT] ==
+           JR_STATUSSCREEN407_OK);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+        "ok route error T=2000ms exp=1 err=0 sup=0 "
+        "settings.bak.usbtransitions"));
+    int ex = a.statusscreen.export_x + a.statusscreen.export_w / 2;
+    int ey = a.statusscreen.export_y + a.statusscreen.export_h / 2;
+    status_screen_tap(ex, ey);
+    assert(a.statusreport.exports == 1 && a.statusreport.errors == 0);
+    assert(f.backup_status_present &&
+           f.backup_status_length == JR_STATUSREPORT407_PACKAGE_SIZE);
+    const uint8_t *entry = f.backup_status_data +
+        JR_STATUSREPORT407_HEADER_SIZE + 4 +
+        JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT *
+            JR_STATUSREPORT407_CARD_SIZE;
+    assert(entry[0] == (uint8_t)JR_STATUSSCREEN407_OK);
+    assert(!strcmp((const char *)(entry + 1),
+                   "ok route error T=2000ms exp=1 err=0 sup=0 "
+                   "settings.bak.usbtransitions"));
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    /* A suppressed trigger only increments the suppression counter; REFRESH
+     * shows the updated counter while the last attempt stays unchanged. */
+    f.usb_route_fail_slot[0] = 0;
+    f.display_now = 3000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 4000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_suppressed == 1 &&
+           a.transition_auto_exports == 1 &&
+           a.transition_auto_errors == 0 &&
+           a.transition_auto_export_ms == 2000);
+    int rx = a.statusscreen.refresh_x + a.statusscreen.refresh_w / 2;
+    int ry = a.statusscreen.refresh_y + a.statusscreen.refresh_h / 2;
+    status_screen_tap(rx, ry);
+    assert(f.ss_transition_suppressed_seen);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+        "ok route error T=2000ms exp=1 err=0 sup=1 "
+        "settings.bak.usbtransitions"));
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* USB write failure is shown red with the file result; a later retry
+     * after the suppression window updates the card back to OK via REFRESH. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.status_screen_timeout_ms = 20000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.backup_transition_write_fail = 1;
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_exports == 0 &&
+           a.transition_auto_errors == 1 &&
+           a.transition_auto_result == JR_USBTRANSITIONREPORT407_ERR_FILE &&
+           a.transition_auto_trigger ==
+               JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_ROUTE_ERROR &&
+           a.transition_auto_export_ms == 2000);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_transition_error_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT] ==
+           JR_STATUSSCREEN407_ERROR);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+        "usb-file-error route error T=2000ms exp=0 err=1 sup=0 "
+        "settings.bak.usbtransitions"));
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    f.backup_transition_write_fail = 0;
+    f.usb_route_fail_slot[0] = 0;
+    f.display_now = 3000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000 + JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_exports == 1 &&
+           a.transition_auto_errors == 1 &&
+           a.transition_auto_result == JR_USBTRANSITIONREPORT407_OK &&
+           a.transition_auto_export_ms ==
+               2000u + JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS);
+    rx = a.statusscreen.refresh_x + a.statusscreen.refresh_w / 2;
+    ry = a.statusscreen.refresh_y + a.statusscreen.refresh_h / 2;
+    status_screen_tap(rx, ry);
+    assert(f.ss_transition_retry_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT] ==
+           JR_STATUSSCREEN407_OK);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+        "ok route error T=12000ms exp=1 err=1 sup=0 "
+        "settings.bak.usbtransitions"));
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Disabled monitor shows a safe yellow value and clear message. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 0;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.dashboard_monitor_enabled && a.statusscreen_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_transition_disabled_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+        "auto-export disabled"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup path keeps the card on a safe not-configured message. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_path = "";
+    ops.dashboard_monitor_ms = 1000;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.dashboard_monitor_enabled && !a.usbtransitionreport_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_transition_unconfigured_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+        "export not configured"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup callbacks show the same safe message. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    ops.backup_path = NULL;
+    ops.dashboard_monitor_ms = 1000;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.dashboard_monitor_enabled && !a.backup_enabled &&
+           !a.usbtransitionreport_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(f.ss_transition_unconfigured_seen);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(
+        a.statusscreen.detail[JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT],
+        "export not configured"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_status_report_export(void)
 {
     reset_env();
@@ -12433,6 +12692,7 @@ int main(void)
     test_status_screen_dashboard_card();
     test_status_screen_dashboard_monitor();
     test_status_screen_front_monitor();
+    test_status_screen_transition_export();
     test_status_report_export();
     test_usbdiag_screen();
     test_usbdiag_report_export();

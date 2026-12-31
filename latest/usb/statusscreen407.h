@@ -6,11 +6,11 @@
 /* Production on-LCD device status overview. Full-screen dark panel with
  * header "Device Status", a summary card showing the overall status and last
  * update time, a grid of status cards (Boot/Restore, Settings Backup, Event
- * Log, Display/Audio, Front/USB, USB Dashboard) each with a coloured status
- * icon and short detail, a report export feedback line, touch EXPORT REPORT
- * and REFRESH buttons, plus a bottom OEM exit hint. The screen closes through
- * the assembly API/OEM key or after timeout when a platform clock is available
- * and never blocks OEM return. */
+ * Log, Display/Audio, Front/USB, USB Dashboard, Transition Export) each with a
+ * coloured status icon and short detail, a report export feedback line, touch
+ * EXPORT REPORT and REFRESH buttons, plus a bottom OEM exit hint. The screen
+ * closes through the assembly API/OEM key or after timeout when a platform
+ * clock is available and never blocks OEM return. */
 enum {
     JR_STATUSSCREEN407_BG = 0x0841,
     JR_STATUSSCREEN407_CARD = 0x18E3,
@@ -21,8 +21,8 @@ enum {
     JR_STATUSSCREEN407_YELLOW = 0xFFE0,
     JR_STATUSSCREEN407_GRAY = 0x8410,
     JR_STATUSSCREEN407_DEFAULT_TIMEOUT_MS = 15000,
-    JR_STATUSSCREEN407_CARDS = 6,
-    JR_STATUSSCREEN407_DETAIL_MAX = 40
+    JR_STATUSSCREEN407_CARDS = 7,
+    JR_STATUSSCREEN407_DETAIL_MAX = 112
 };
 
 enum jr_statusscreen407_card_id {
@@ -31,7 +31,8 @@ enum jr_statusscreen407_card_id {
     JR_STATUSSCREEN407_CARD_EVENTLOG,
     JR_STATUSSCREEN407_CARD_DISPLAY_AUDIO,
     JR_STATUSSCREEN407_CARD_FRONT_USB,
-    JR_STATUSSCREEN407_CARD_USB_DASHBOARD
+    JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+    JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT
 };
 
 enum jr_statusscreen407_level {

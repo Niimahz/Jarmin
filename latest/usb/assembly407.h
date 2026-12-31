@@ -137,6 +137,14 @@ struct jr_assembly407_port_monitor {
  * triggered by route/IO errors or flapping warnings. */
 enum { JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS = 10000 };
 
+/* Trigger reason recorded with the last automatic transition-history export. */
+enum jr_assembly407_auto_transition_export_trigger {
+    JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_NONE = 0,
+    JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_ROUTE_ERROR,
+    JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_IO_ERROR,
+    JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_FLAP_WARNING
+};
+
 struct jr_assembly407_ops {
     void *ctx;
     const char *state_dir;
@@ -393,6 +401,8 @@ struct jr_assembly407 {
     uint32_t dashboard_last_ms;
     int transition_auto_export_valid;
     uint32_t transition_auto_export_ms;
+    int transition_auto_result;
+    int transition_auto_trigger;
     unsigned transition_auto_exports, transition_auto_errors;
     unsigned transition_auto_suppressed;
     int transition_restore_result;

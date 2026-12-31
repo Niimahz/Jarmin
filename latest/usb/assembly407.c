@@ -920,6 +920,74 @@ static void status_usb_dashboard_card(
     }
 }
 
+static const char *status_transition_export_trigger_name(int trigger)
+{
+    switch (trigger) {
+    case JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_ROUTE_ERROR:
+        return "route error";
+    case JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_IO_ERROR: return "io error";
+    case JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_FLAP_WARNING:
+        return "flap warning";
+    default: return "none";
+    }
+}
+
+static void status_transition_export_card(
+    struct jr_assembly407 *a, struct jr_statusscreen407_snapshot *out)
+{
+    unsigned card = JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT;
+    if (!a || !a->dashboard_monitor_enabled) {
+        status_card_set(out, card, JR_STATUSSCREEN407_UNKNOWN,
+                        "auto-export disabled");
+        return;
+    }
+    if (!a->ops || !a->usbtransitionreport_enabled ||
+        !text_present(a->ops->backup_path)) {
+        status_card_set(out, card, JR_STATUSSCREEN407_UNKNOWN,
+                        "export not configured");
+        return;
+    }
+    if (!a->transition_auto_export_valid) {
+        status_card_set(out, card, JR_STATUSSCREEN407_UNKNOWN,
+                        "no export yet");
+        return;
+    }
+    char detail[JR_STATUSSCREEN407_DETAIL_MAX];
+    detail[0] = 0;
+    size_t used = 0;
+    status_append_text(detail, sizeof detail, &used,
+                       jr_usbtransitionreport407_result_name(
+                           a->transition_auto_result));
+    status_append_text(detail, sizeof detail, &used, " ");
+    status_append_text(detail, sizeof detail, &used,
+                       status_transition_export_trigger_name(
+                           a->transition_auto_trigger));
+    status_append_text(detail, sizeof detail, &used, " T=");
+    status_append_uint(detail, sizeof detail, &used,
+                       (unsigned)a->transition_auto_export_ms);
+    status_append_text(detail, sizeof detail, &used, "ms exp=");
+    status_append_uint(detail, sizeof detail, &used,
+                       a->transition_auto_exports);
+    status_append_text(detail, sizeof detail, &used, " err=");
+    status_append_uint(detail, sizeof detail, &used,
+                       a->transition_auto_errors);
+    status_append_text(detail, sizeof detail, &used, " sup=");
+    status_append_uint(detail, sizeof detail, &used,
+                       a->transition_auto_suppressed);
+    char path[JR_USBTRANSITIONREPORT407_PATH_MAX];
+    if (jr_usbtransitionreport407_path(a->ops->backup_path, path,
+                                       sizeof path)) {
+        status_append_text(detail, sizeof detail, &used, " ");
+        status_append_text(detail, sizeof detail, &used, path);
+    } else {
+        status_append_text(detail, sizeof detail, &used,
+                           " path unavailable");
+    }
+    int level = a->transition_auto_result == JR_USBTRANSITIONREPORT407_OK ?
+        JR_STATUSSCREEN407_OK : JR_STATUSSCREEN407_ERROR;
+    status_card_set(out, card, level, detail);
+}
+
 static int status_screen_collect(void *ctx,
                                  struct jr_statusscreen407_snapshot *out)
 {
@@ -1082,6 +1150,7 @@ static int status_screen_collect(void *ctx,
                         JR_STATUSSCREEN407_UNKNOWN, "no phone");
     }
     status_usb_dashboard_card(a, out);
+    status_transition_export_card(a, out);
     return 1;
 }
 
@@ -1475,7 +1544,7 @@ static void usbtransition_report_fill_log(
 }
 
 static int usbtransition_auto_export(struct jr_assembly407 *a,
-                                     uint32_t now_ms)
+                                     uint32_t now_ms, int trigger)
 {
     if (!a || !a->active || !a->dashboard_monitor_enabled) return 0;
     if (!a->ops || !a->usbtransitionreport_enabled ||
@@ -1489,6 +1558,8 @@ static int usbtransition_auto_export(struct jr_assembly407 *a,
     }
     a->transition_auto_export_valid = 1;
     a->transition_auto_export_ms = now_ms;
+    a->transition_auto_trigger = trigger;
+    a->transition_auto_result = JR_USBTRANSITIONREPORT407_ERR_INPUT;
     char path[JR_USBTRANSITIONREPORT407_PATH_MAX];
     if (!jr_usbtransitionreport407_path(a->ops->backup_path, path,
                                         sizeof path)) {
@@ -1501,6 +1572,7 @@ static int usbtransition_auto_export(struct jr_assembly407 *a,
         dashboard_clock_configured(a->ops), &data);
     int result = jr_usbtransitionreport407_export(&a->usbtransitionreport,
                                                   &data, path);
+    a->transition_auto_result = result;
     usbtransition_report_event(a, result);
     if (result == JR_USBTRANSITIONREPORT407_OK) {
         a->transition_auto_exports++;
@@ -5110,9 +5182,15 @@ static void port_monitor_apply(struct jr_assembly407 *a, unsigned port,
     eventlog_note(a, port_monitor_event_type(port), state);
     int flap_triggered =
         port_monitor_flap_update(a, port, prev_state, state, now_ms);
-    if (state == JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR ||
-        state == JR_ASSEMBLY407_DASHBOARD_IO_ERROR || flap_triggered)
-        (void)usbtransition_auto_export(a, now_ms);
+    int trigger = JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_NONE;
+    if (state == JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR)
+        trigger = JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_ROUTE_ERROR;
+    else if (state == JR_ASSEMBLY407_DASHBOARD_IO_ERROR)
+        trigger = JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_IO_ERROR;
+    else if (flap_triggered)
+        trigger = JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_FLAP_WARNING;
+    if (trigger != JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_NONE)
+        (void)usbtransition_auto_export(a, now_ms, trigger);
 }
 
 static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
