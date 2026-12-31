@@ -526,6 +526,17 @@ int jr_assembly407_selftest_snapshot(
     struct jr_assembly407 *, struct jr_assembly407_selftest_snapshot *);
 const struct jr_assembly407_selftest_snapshot *
 jr_assembly407_selftest_last(const struct jr_assembly407 *);
+/* Export a freshly collected headless self-test snapshot (ten rows, overall,
+ * error count and dashboard probe result) as a versioned CRC32 package next
+ * to backup_path through the existing USB file callbacks. Works without screen
+ * callbacks and does not change OEM state. Returns 1 when written, 0 on USB
+ * file error, -1 when inactive or the path/file callbacks are unavailable. */
+int jr_assembly407_selftest_export(struct jr_assembly407 *);
+int jr_assembly407_selftest_export_result(const struct jr_assembly407 *);
+/* Clear status message: "disabled", "usb not configured", "ok",
+ * "invalid-input" or "usb-file-error". */
+const char *jr_assembly407_selftest_export_message(
+    const struct jr_assembly407 *);
 int jr_assembly407_backup_screen_open(struct jr_assembly407 *);
 int jr_assembly407_backup_screen_close(struct jr_assembly407 *);
 int jr_assembly407_backup_screen_update(struct jr_assembly407 *);

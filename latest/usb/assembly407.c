@@ -3017,6 +3017,36 @@ static void selftest_report_fill(const struct jr_assembly407 *a,
     }
 }
 
+static void selftest_report_fill_snapshot(
+    const struct jr_assembly407_selftest_snapshot *snap,
+    struct jr_selftestreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    out->overall = snap->overall_status;
+    out->error_count = snap->error_count;
+    out->updated_ms = snap->checked_ms;
+    out->have_time = snap->have_time ? 1 : 0;
+    out->dashboard_status = snap->dashboard_status;
+    size_t n = 0;
+    while (snap->dashboard_reason[n] &&
+           n + 1 < JR_SELFTEST407_REASON_MAX) {
+        out->dashboard_reason[n] = snap->dashboard_reason[n];
+        n++;
+    }
+    out->dashboard_reason[n] = 0;
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        out->row_status[row] = snap->row_status[row];
+        out->row_checked_ms[row] = snap->checked_ms;
+        n = 0;
+        while (snap->row_reason[row][n] &&
+               n + 1 < JR_SELFTEST407_REASON_MAX) {
+            out->row_reason[row][n] = snap->row_reason[row][n];
+            n++;
+        }
+        out->row_reason[row][n] = 0;
+    }
+}
+
 static int selftest_save_report(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -4415,6 +4445,51 @@ const struct jr_assembly407_selftest_snapshot *
 jr_assembly407_selftest_last(const struct jr_assembly407 *a)
 {
     return a && a->selftest_last_valid ? &a->selftest_last : NULL;
+}
+
+int jr_assembly407_selftest_export(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->selftestreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        selftest_report_event(a, JR_SELFTESTREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_SELFTESTREPORT407_PATH_MAX];
+    if (!jr_selftestreport407_path(a->ops->backup_path, path, sizeof path)) {
+        selftest_report_event(a, JR_SELFTESTREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_assembly407_selftest_snapshot snap;
+    if (!jr_assembly407_selftest_snapshot(a, &snap)) {
+        selftest_report_event(a, JR_SELFTESTREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_selftestreport407_data data;
+    selftest_report_fill_snapshot(&snap, &data);
+    int result = jr_selftestreport407_export(&a->selftestreport, &data,
+                                             path);
+    selftest_report_event(a, result);
+    if (result == JR_SELFTESTREPORT407_OK) return 1;
+    return result == JR_SELFTESTREPORT407_ERR_INPUT ? -1 : 0;
+}
+
+int jr_assembly407_selftest_export_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->selftestreport_enabled)
+        return JR_SELFTESTREPORT407_ERR_INPUT;
+    return jr_selftestreport407_result(&a->selftestreport);
+}
+
+const char *jr_assembly407_selftest_export_message(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    if (!a->selftestreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path))
+        return "usb not configured";
+    return jr_selftestreport407_result_name(
+        jr_selftestreport407_result(&a->selftestreport));
 }
 
 int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)

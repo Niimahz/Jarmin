@@ -8117,6 +8117,201 @@ static void test_displaytest_screen(void)
     assert(!strcmp(jr_assembly407_displaytest_message(NULL), "disabled"));
 }
 
+static void test_selftest_headless_export(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* Headless self-test export without screen callbacks: fresh snapshot is
+     * collected, written next to backup_path as a versioned CRC32 package and
+     * logged without changing OEM state. */
+    reset_env();
+    setup_usb_board_ops(11);
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "settings.bak";
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.display_time_ms = display_time_ms;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.selftest_enabled && a.selftestreport_enabled &&
+           a.backup_enabled && a.eventlog_enabled);
+    assert(jr_assembly407_selftest_export_result(&a) ==
+           JR_SELFTESTREPORT407_OK);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a), "ok"));
+    unsigned events = jr_assembly407_eventlog_count(&a);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int stage = jr_oem407_stage(&a.oem);
+    assert(jr_assembly407_selftest_export(&a) == 1);
+    assert(a.selftestreport.exports == 1 && a.selftestreport.errors == 0);
+    assert(f.backup_selftest_open_write_calls == 1 &&
+           f.backup_selftest_write_calls == 1 &&
+           f.backup_selftest_close_write_calls == 1 &&
+           f.backup_selftest_present);
+    assert(f.backup_selftest_length == JR_SELFTESTREPORT407_PACKAGE_SIZE);
+    const struct jr_assembly407_selftest_snapshot *snap =
+        jr_assembly407_selftest_last(&a);
+    assert(snap && snap->have_time && snap->checked_ms == 1000);
+    assert(snap->row_status[JR_SELFTEST407_ROW_USB_DASHBOARD] ==
+           JR_SELFTEST407_PASS);
+    assert(!strcmp(snap->dashboard_reason, "slot0 route ok"));
+    const uint8_t *blob = f.backup_selftest_data;
+    assert(blob[0] == 'J' && blob[1] == 'S' && blob[2] == 'T' &&
+           blob[3] == '1');
+    assert(blob[4] == JR_SELFTESTREPORT407_VERSION);
+    assert(blob[5] == JR_SELFTEST407_ROWS);
+    assert(blob[6] == JR_SELFTEST407_REASON_MAX);
+    assert(blob[7] == 1);
+    assert(blob[8] == (1000 & 0xff) && blob[9] == ((1000 >> 8) & 0xff) &&
+           blob[10] == 0 && blob[11] == 0);
+    const uint8_t *body = blob + JR_SELFTESTREPORT407_HEADER_SIZE;
+    assert(body[0] == (uint8_t)snap->overall_status);
+    assert(body[1] == (uint8_t)(snap->error_count & 0xff) &&
+           body[2] == (uint8_t)((snap->error_count >> 8) & 0xff) &&
+           body[3] == 0 && body[4] == 0);
+    assert(body[5] == (uint8_t)snap->dashboard_status);
+    assert(!strcmp((const char *)(body + 6), snap->dashboard_reason));
+    const uint8_t *rows = body + JR_SELFTESTREPORT407_BODY_FIXED_SIZE;
+    for (unsigned row = 0; row < JR_SELFTEST407_ROWS; row++) {
+        const uint8_t *entry =
+            rows + row * JR_SELFTESTREPORT407_ROW_SIZE;
+        assert(entry[0] == (uint8_t)snap->row_status[row]);
+        uint32_t time = (uint32_t)entry[1] |
+            ((uint32_t)entry[2] << 8) | ((uint32_t)entry[3] << 16) |
+            ((uint32_t)entry[4] << 24);
+        assert(time == snap->checked_ms);
+        assert(!strcmp((const char *)(entry + 5),
+                       snap->row_reason[row]));
+    }
+    assert(jr_assembly407_selftest_export_result(&a) ==
+           JR_SELFTESTREPORT407_OK);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a), "ok"));
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    struct jr_eventlog407_record rows_log[JR_EVENTLOG407_MAX_RECORDS];
+    int count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_OK &&
+           rows_log[count - 1].code == 0);
+
+    /* USB open failure is reported clearly and logged. */
+    f.backup_selftest_open_write_fail = 1;
+    assert(jr_assembly407_selftest_export(&a) == 0);
+    assert(a.selftestreport.exports == 1 && a.selftestreport.errors == 1);
+    assert(f.backup_selftest_open_write_calls == 2 &&
+           f.backup_selftest_write_calls == 1 &&
+           f.backup_selftest_close_write_calls == 1);
+    assert(jr_assembly407_selftest_export_result(&a) ==
+           JR_SELFTESTREPORT407_ERR_FILE);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a),
+                   "usb-file-error"));
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR &&
+           rows_log[count - 1].code == JR_SELFTESTREPORT407_ERR_FILE &&
+           rows_log[count - 1].repeat == 1);
+
+    /* USB write failure closes the file and repeats the same error entry. */
+    f.backup_selftest_open_write_fail = 0;
+    f.backup_selftest_write_fail = 1;
+    assert(jr_assembly407_selftest_export(&a) == 0);
+    assert(a.selftestreport.exports == 1 && a.selftestreport.errors == 2);
+    assert(f.backup_selftest_open_write_calls == 3 &&
+           f.backup_selftest_write_calls == 2 &&
+           f.backup_selftest_close_write_calls == 2);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a),
+                   "usb-file-error"));
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 2 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR &&
+           rows_log[count - 1].code == JR_SELFTESTREPORT407_ERR_FILE &&
+           rows_log[count - 1].repeat == 2);
+    f.backup_selftest_write_fail = 0;
+    assert(jr_assembly407_selftest_export(&a) == 1);
+    assert(a.selftestreport.exports == 2 && a.selftestreport.errors == 2);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a), "ok"));
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a), "disabled"));
+
+    /* Missing backup path: clear message, log entry, no write. */
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_open_write = backup_open_write;
+    ops.backup_write = backup_write;
+    ops.backup_close_write = backup_close_write;
+    ops.backup_open_read = backup_open_read;
+    ops.backup_read = backup_read;
+    ops.backup_close_read = backup_close_read;
+    ops.backup_path = "";
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.selftestreport_enabled);
+    assert(jr_assembly407_selftest_export_result(&a) ==
+           JR_SELFTESTREPORT407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a),
+                   "usb not configured"));
+    events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_selftest_export(&a) == -1);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a),
+                   "usb not configured"));
+    assert(f.backup_selftest_open_write_calls == 0);
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows_log,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows_log[count - 1].type ==
+               JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR &&
+           rows_log[count - 1].code == JR_SELFTESTREPORT407_ERR_INPUT);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing USB file callbacks: clear message, no write, OEM intact. */
+    reset_env();
+    ops.settings_read = settings_read;
+    ops.settings_write = settings_write;
+    ops.backup_path = NULL;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.selftestreport_enabled);
+    events = jr_assembly407_eventlog_count(&a);
+    int oem_stage = jr_oem407_stage(&a.oem);
+    assert(jr_assembly407_selftest_export(&a) == -1);
+    assert(!strcmp(jr_assembly407_selftest_export_message(&a),
+                   "usb not configured"));
+    assert(jr_assembly407_eventlog_count(&a) == events + 1);
+    assert(jr_oem407_stage(&a.oem) == oem_stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    assert(jr_assembly407_selftest_export(NULL) == -1);
+    assert(jr_assembly407_selftest_export_result(NULL) ==
+           JR_SELFTESTREPORT407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_selftest_export_message(NULL),
+                   "disabled"));
+}
+
 static void test_dashboard_monitor(void)
 {
     struct jr_boot407_status st;
@@ -8541,6 +8736,7 @@ int main(void)
     test_selftest_headless_snapshot();
     test_selftest_backup_status();
     test_selftest_report_export();
+    test_selftest_headless_export();
     test_backup_screen();
     test_factory_reset();
     test_eventlog_screen();
