@@ -15,6 +15,10 @@ on:
         description: Path passed to check.sh and make-release.sh as the newer CPU0 firmware ZIP (default firmware.zip)
         required: false
         default: ''
+  push:
+    branches: [tx-event-source]
+    paths:
+      - 'latest/release-trigger.txt'
 
 permissions:
   contents: write
@@ -61,7 +65,7 @@ jobs:
           STOCK_MEDIA: ${{ inputs.stock_media || vars.JR_STOCK_MEDIA }}
           FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
           JR_CI_GATE_RESULT: passed
-          JR_RELEASE_TAG: ${{ inputs.version_tag }}
+          JR_RELEASE_TAG: ${{ inputs.version_tag || 'v4.07' }}
         run: |
           sh make-release.sh "${STOCK_MEDIA:-stock.iso}" \
             "${FIRMWARE_ZIP:-firmware.zip}" \
@@ -69,7 +73,7 @@ jobs:
       - name: Generate release summary
         working-directory: latest
         env:
-          RELEASE_TAG: ${{ inputs.version_tag }}
+          RELEASE_TAG: ${{ inputs.version_tag || 'v4.07' }}
         run: |
           python3 -B - <<'PY'
           import hashlib
@@ -145,7 +149,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.version_tag }}
+          RELEASE_TAG: ${{ inputs.version_tag || 'v4.07' }}
         run: |
           set -euo pipefail
           mapfile -t assets < <(find release -maxdepth 1 -type f | sort)

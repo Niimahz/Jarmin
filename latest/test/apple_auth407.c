@@ -383,6 +383,19 @@ static void test_pem_and_binary_formats(void)
     mem.key_len = pkcs8_len;
     assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
     assert_known_signature(jr_apple_auth407_identity(&auth));
+    static const uint8_t compact_prefix[35] = {
+        0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07,
+        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+        0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20
+    };
+    uint8_t compact_key[67];
+    memcpy(compact_key, compact_prefix, sizeof compact_prefix);
+    memcpy(compact_key + sizeof compact_prefix, sample_key, 32);
+    mem.key = compact_key;
+    mem.key_len = sizeof compact_key;
+    assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
+    assert_known_signature(jr_apple_auth407_identity(&auth));
     mem.key = sec1;
     mem.key_len = sec1_len;
     assert(jr_apple_auth407_init(&auth, &cfg) == JR_APPLE_AUTH407_OK);
