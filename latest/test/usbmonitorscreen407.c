@@ -29,6 +29,7 @@ struct fake {
     int reset_result, reset_calls;
     int reset_label_seen, confirm_reset_seen, counters_reset_seen;
     int reset_failed_seen, reset_unavailable_seen;
+    int flap_warning_seen, flap_clear_seen;
 };
 
 static struct fake f;
@@ -51,6 +52,7 @@ static void clear_seen(void)
     f.unconfigured_seen = 0;
     f.reset_label_seen = f.confirm_reset_seen = f.counters_reset_seen = 0;
     f.reset_failed_seen = f.reset_unavailable_seen = 0;
+    f.flap_warning_seen = f.flap_clear_seen = 0;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -133,6 +135,8 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "COUNTERS RESET")) f.counters_reset_seen = 1;
     if (!strcmp(text, "RESET FAILED")) f.reset_failed_seen = 1;
     if (!strcmp(text, "RESET UNAVAILABLE")) f.reset_unavailable_seen = 1;
+    if (!strcmp(text, "FLAP: --")) f.flap_clear_seen = 1;
+    if (!strcmp(text, "FLAP: 3 T=4000ms")) f.flap_warning_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -614,6 +618,42 @@ static void test_reset_counters_confirm(void)
     assert(jr_usbmonitorscreen407_close(&screen) == 1);
 }
 
+static void test_flap_warning_render(void)
+{
+    /* A flapping port shows its warning count/time and a red status icon
+     * while a stable port shows the clear row. */
+    reset_fake();
+    f.snap.ports[1].state = 1;
+    f.snap.ports[1].flapping = 1;
+    f.snap.ports[1].flap_count = 3;
+    f.snap.ports[1].flap_last_ms = 4000;
+    assert(jr_usbmonitorscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbmonitorscreen407_open(&screen) == 1);
+    assert(f.flap_warning_seen && f.flap_clear_seen);
+    assert(f.green_circles == 1 && f.red_circles == 1 &&
+           f.yellow_circles == 0);
+    assert(screen.snapshot.ports[1].flapping == 1 &&
+           screen.snapshot.ports[1].flap_count == 3 &&
+           screen.snapshot.ports[1].flap_last_ms == 4000);
+
+    /* Reset clears the warning/counter while keeping the last state/time. */
+    int sx = screen.reset_x + screen.reset_w / 2;
+    int sy = screen.reset_y + screen.reset_h / 2;
+    tap(sx, sy);
+    tap(sx, sy);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_RESET_OK);
+    assert(!screen.snapshot.ports[1].flapping &&
+           screen.snapshot.ports[1].flap_count == 0 &&
+           screen.snapshot.ports[1].flap_last_ms == 0);
+    assert(screen.snapshot.ports[1].state == 1 &&
+           screen.snapshot.ports[1].have_sample &&
+           screen.snapshot.ports[1].last_ms == 1000);
+    assert(screen.snapshot.ports[0].state == 3 &&
+           !screen.snapshot.ports[0].flapping);
+    assert(jr_usbmonitorscreen407_close(&screen) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
@@ -621,8 +661,9 @@ int main(void)
     test_missing_messages_and_timeout();
     test_export_report_button();
     test_reset_counters_confirm();
+    test_flap_warning_render();
     puts("PASS usbmonitorscreen407: both port cards, recent transitions, "
-         "REFRESH, EXPORT REPORT feedback, RESET confirmation, timeout and "
-         "missing callback/log messages");
+         "REFRESH, EXPORT REPORT feedback, RESET confirmation, flap warning, "
+         "timeout and missing callback/log messages");
     return 0;
 }

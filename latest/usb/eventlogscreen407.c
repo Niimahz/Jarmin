@@ -141,6 +141,10 @@ static const char *event_type_name(unsigned type)
         return "USB MONITOR RESET OK";
     case JR_EVENTLOG407_EVENT_USBMONITOR_RESET_ERROR:
         return "USB MONITOR RESET ERROR";
+    case JR_EVENTLOG407_EVENT_DASHBOARD_FLAP:
+        return "DASHBOARD FLAP";
+    case JR_EVENTLOG407_EVENT_FRONT_FLAP:
+        return "FRONT FLAP";
     default: return "EVENT";
     }
 }

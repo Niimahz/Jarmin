@@ -237,7 +237,8 @@ static void render(struct jr_usbmonitorscreen407 *s)
         int cx = x + 8 + radius;
         int cy = cards_y + 10;
         o->draw_circle(o->ctx, cx, cy, radius, 2, 1,
-                       state_color(p->state));
+                       p->flapping ? JR_USBMONITORSCREEN407_RED :
+                                     state_color(p->state));
         int title_x = cx + radius + 6;
         int title_room = (x + card_w - 6 - title_x) / 6;
         if (title_room < 1) {
@@ -253,10 +254,10 @@ static void render(struct jr_usbmonitorscreen407 *s)
 
         int rows_area = cards_h - 28;
         if (rows_area < 0) rows_area = 0;
-        int line_h = rows_area / 5;
+        int line_h = rows_area / 6;
         if (line_h < 10) line_h = 10;
         if (line_h > 22) line_h = 22;
-        int rows_total = line_h * 5;
+        int rows_total = line_h * 6;
         int row_y = cards_y + 24;
         if (rows_area > rows_total) row_y += (rows_area - rows_total) / 2;
         int row_x = x + 8;
@@ -313,6 +314,25 @@ static void render(struct jr_usbmonitorscreen407 *s)
         draw_clamped(s, row_x, row_y, errors_buf,
                      p->errors ? JR_USBMONITORSCREEN407_RED :
                                  JR_USBMONITORSCREEN407_GRAY,
+                     max_chars);
+        row_y += line_h;
+
+        char flap_buf[40];
+        used = 0;
+        flap_buf[0] = 0;
+        append_text(flap_buf, sizeof flap_buf, &used, "FLAP: ");
+        if (p->flapping) {
+            append_uint(flap_buf, sizeof flap_buf, &used, p->flap_count);
+            append_text(flap_buf, sizeof flap_buf, &used, " T=");
+            append_uint(flap_buf, sizeof flap_buf, &used,
+                        (unsigned)p->flap_last_ms);
+            append_text(flap_buf, sizeof flap_buf, &used, "ms");
+        } else {
+            append_text(flap_buf, sizeof flap_buf, &used, "--");
+        }
+        draw_clamped(s, row_x, row_y, flap_buf,
+                     p->flapping ? JR_USBMONITORSCREEN407_RED :
+                                   JR_USBMONITORSCREEN407_GRAY,
                      max_chars);
     }
 
@@ -458,6 +478,7 @@ static void normalize_snapshot(struct jr_usbmonitorscreen407_snapshot *snap)
     for (unsigned slot = 0; slot < JR_USBMONITORSCREEN407_PORTS; slot++) {
         if (snap->ports[slot].state < 0 || snap->ports[slot].state > 7)
             snap->ports[slot].state = 0;
+        snap->ports[slot].flapping = snap->ports[slot].flapping ? 1 : 0;
     }
     if (snap->event_count > JR_USBMONITORSCREEN407_MAX_EVENTS)
         snap->event_count = JR_USBMONITORSCREEN407_MAX_EVENTS;
@@ -573,6 +594,9 @@ int jr_usbmonitorscreen407_update(struct jr_usbmonitorscreen407 *s)
                         s->snapshot.ports[slot].probes = 0;
                         s->snapshot.ports[slot].transitions = 0;
                         s->snapshot.ports[slot].errors = 0;
+                        s->snapshot.ports[slot].flapping = 0;
+                        s->snapshot.ports[slot].flap_count = 0;
+                        s->snapshot.ports[slot].flap_last_ms = 0;
                     }
                 } else if (result < 0) {
                     s->reset_unavailable++;

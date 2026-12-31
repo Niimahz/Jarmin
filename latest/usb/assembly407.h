@@ -124,6 +124,9 @@ struct jr_assembly407_port_monitor {
     unsigned healthy, pending, route_errors;
     unsigned generation_mismatches, not_ready;
     unsigned io_errors, unavailable;
+    int flapping;
+    unsigned flap_count;
+    uint32_t flap_window_start_ms, flap_last_ms;
     char reason[JR_SELFTEST407_REASON_MAX];
 };
 
@@ -300,6 +303,12 @@ struct jr_assembly407_ops {
     /* Optional periodic read-only dashboard port monitor interval in ms.
      * Zero or a missing platform clock keeps the monitor disabled. */
     uint32_t dashboard_monitor_ms;
+    /* Optional USB port flap detector: a port that switches between healthy
+     * and an error state at least port_monitor_flap_count times within
+     * port_monitor_flap_ms is flagged as flapping. Zero in either field
+     * disables detection. */
+    uint32_t port_monitor_flap_ms;
+    unsigned port_monitor_flap_count;
     /* 4.07 boot interface (tasks, allocator, boot tables, gate, entropy). */
     struct jr_boot407_interface boot;
     /* Optional chain-health report provider and self-test key combo hold
@@ -532,6 +541,15 @@ int jr_assembly407_port_monitor_state(const struct jr_assembly407 *,
 int jr_assembly407_port_monitor_last_result(const struct jr_assembly407 *,
                                             unsigned port);
 const char *jr_assembly407_port_monitor_message(
+    const struct jr_assembly407 *, unsigned port);
+/* Flapping status: 1 while the port is flagged for repeated healthy/error
+ * switches, the switch count in the current window and the time of the last
+ * counted switch. Invalid input/inactive assembly reports 0. */
+int jr_assembly407_port_monitor_flapping(const struct jr_assembly407 *,
+                                         unsigned port);
+unsigned jr_assembly407_port_monitor_flap_count(
+    const struct jr_assembly407 *, unsigned port);
+uint32_t jr_assembly407_port_monitor_flap_last_ms(
     const struct jr_assembly407 *, unsigned port);
 int jr_assembly407_display_idle_update(struct jr_assembly407 *);
 int jr_assembly407_display_idle_state(const struct jr_assembly407 *);

@@ -133,6 +133,7 @@ struct fake {
     int um_reset_label_seen, um_confirm_reset_seen, um_counters_reset_seen;
     int um_reset_failed_seen, um_reset_unavailable_seen;
     int um_probes1_seen, um_trans0_seen;
+    int um_flap_warn_seen, um_flap_clear_seen;
     unsigned dt_red_clears, dt_green_clears, dt_blue_clears;
     unsigned dt_white_clears, dt_black_clears;
     int ud_green_circles, ud_red_circles, ud_yellow_circles;
@@ -930,6 +931,8 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "RESET UNAVAILABLE")) f.um_reset_unavailable_seen = 1;
     if (!strcmp(text, "PROBES: 1")) f.um_probes1_seen = 1;
     if (!strcmp(text, "TRANS: 0")) f.um_trans0_seen = 1;
+    if (!strcmp(text, "FLAP: 3 T=4000ms")) f.um_flap_warn_seen = 1;
+    if (!strcmp(text, "FLAP: --")) f.um_flap_clear_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -10026,6 +10029,296 @@ static void test_usbmonitor_reset_counters(void)
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
+static void test_usbmonitor_flap_detection(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* Repeated healthy/error switches within the configured window raise a
+     * flapping warning with count/time in the port status and live monitor
+     * screen and log a dedicated event once per episode. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.port_monitor_flap_ms = 5000;
+    ops.port_monitor_flap_count = 3;
+    ops.usbmonitor_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.dashboard_monitor_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    f.usb_cfg_writes = 0;
+    f.usb_pulls = 0;
+    f.usb_drains = 0;
+    f.usb_restores = 0;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state == JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           a.port_monitor[0].flap_count == 0 &&
+           !a.port_monitor[0].flapping);
+    assert(!jr_assembly407_port_monitor_flapping(&a, 0) &&
+           jr_assembly407_port_monitor_flap_count(&a, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_last_ms(&a, 0) == 0);
+
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR &&
+           a.port_monitor[0].flap_count == 1 &&
+           a.port_monitor[0].flap_last_ms == 2000 &&
+           !a.port_monitor[0].flapping);
+    assert(!jr_assembly407_port_monitor_flapping(&a, 0) &&
+           jr_assembly407_port_monitor_flap_count(&a, 0) == 1 &&
+           jr_assembly407_port_monitor_flap_last_ms(&a, 0) == 2000);
+
+    f.usb_route_fail_slot[0] = 0;
+    f.display_now = 3000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state == JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           a.port_monitor[0].flap_count == 2 &&
+           a.port_monitor[0].flap_last_ms == 3000 &&
+           !a.port_monitor[0].flapping);
+    assert(a.port_monitor[1].flapping == 0 &&
+           a.port_monitor[1].flap_count == 0);
+    struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
+    int count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    int flaps = 0;
+    for (int i = 0; i < count; i++)
+        if (rows[i].type == JR_EVENTLOG407_EVENT_DASHBOARD_FLAP ||
+            rows[i].type == JR_EVENTLOG407_EVENT_FRONT_FLAP)
+            flaps++;
+    assert(flaps == 0);
+
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 4000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR &&
+           a.port_monitor[0].flap_count == 3 &&
+           a.port_monitor[0].flap_last_ms == 4000 &&
+           a.port_monitor[0].flapping);
+    assert(jr_assembly407_port_monitor_flapping(&a, 0) == 1 &&
+           jr_assembly407_port_monitor_flap_count(&a, 0) == 3 &&
+           jr_assembly407_port_monitor_flap_last_ms(&a, 0) == 4000);
+    assert(!jr_assembly407_port_monitor_flapping(&a, 1) &&
+           jr_assembly407_port_monitor_flap_count(&a, 1) == 0);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count >= 2 &&
+           rows[count - 2].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 2].code == JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_DASHBOARD_FLAP &&
+           rows[count - 1].code == 3 && rows[count - 1].repeat == 1);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    f.um_flap_warn_seen = 0;
+    f.um_flap_clear_seen = 0;
+    assert(jr_assembly407_usbmonitor_screen_open(&a) == 1);
+    assert(a.usbmonitorscreen.snapshot.ports[0].flapping &&
+           a.usbmonitorscreen.snapshot.ports[0].flap_count == 3 &&
+           a.usbmonitorscreen.snapshot.ports[0].flap_last_ms == 4000);
+    assert(!a.usbmonitorscreen.snapshot.ports[1].flapping &&
+           a.usbmonitorscreen.snapshot.ports[1].flap_count == 0);
+    assert(f.um_flap_warn_seen && f.um_flap_clear_seen);
+    assert(jr_assembly407_usbmonitor_screen_close(&a) == 1);
+
+    /* Another switch in the same window increases the counter without a
+     * duplicate flap event; a whole quiet window clears warning and count. */
+    f.usb_route_fail_slot[0] = 0;
+    f.display_now = 5000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].healthy > 0 &&
+           a.port_monitor[0].flap_count == 4 &&
+           a.port_monitor[0].flap_last_ms == 5000 &&
+           a.port_monitor[0].flapping);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    flaps = 0;
+    for (int i = 0; i < count; i++)
+        if (rows[i].type == JR_EVENTLOG407_EVENT_DASHBOARD_FLAP ||
+            rows[i].type == JR_EVENTLOG407_EVENT_FRONT_FLAP)
+            flaps++;
+    assert(flaps == 1);
+
+    f.display_now = 6000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].flapping &&
+           a.port_monitor[0].flap_count == 4 &&
+           a.port_monitor[0].flap_last_ms == 5000);
+    f.display_now = 7000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(!a.port_monitor[0].flapping &&
+           a.port_monitor[0].flap_count == 0 &&
+           a.port_monitor[0].flap_last_ms == 0);
+    assert(!jr_assembly407_port_monitor_flapping(&a, 0) &&
+           jr_assembly407_port_monitor_flap_count(&a, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_last_ms(&a, 0) == 0);
+    f.um_flap_warn_seen = 0;
+    f.um_flap_clear_seen = 0;
+    assert(jr_assembly407_usbmonitor_screen_open(&a) == 1);
+    assert(!a.usbmonitorscreen.snapshot.ports[0].flapping &&
+           a.usbmonitorscreen.snapshot.ports[0].flap_count == 0);
+    assert(!f.um_flap_warn_seen && f.um_flap_clear_seen);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 7000) == 1);
+    assert(jr_assembly407_button_update(&a, 7029) == 1);
+    assert(jr_assembly407_button_update(&a, 7030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 7100) == 1);
+    assert(jr_assembly407_button_update(&a, 7129) == 1);
+    assert(jr_assembly407_button_update(&a, 7130) == 1);
+    assert(!jr_assembly407_usbmonitor_screen_running(&a) &&
+           !a.display.idle_inhibited);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* No false alarm: switches spread over longer than the window reset the
+     * counter at window end and never reach the threshold. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.port_monitor_flap_ms = 2000;
+    ops.port_monitor_flap_count = 3;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[1] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].flap_count == 1 &&
+           !a.port_monitor[1].flapping);
+    f.usb_route_fail_slot[1] = 0;
+    f.display_now = 3000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].flap_count == 2 &&
+           !a.port_monitor[1].flapping);
+    f.usb_route_fail_slot[1] = 1;
+    f.display_now = 4000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].flap_count == 1 &&
+           a.port_monitor[1].flap_last_ms == 4000 &&
+           !a.port_monitor[1].flapping);
+    assert(!jr_assembly407_port_monitor_flapping(&a, 1) &&
+           jr_assembly407_port_monitor_flap_count(&a, 1) == 1);
+    f.usb_route_fail_slot[1] = 0;
+    f.display_now = 5000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].flap_count == 2 &&
+           !a.port_monitor[1].flapping);
+    f.display_now = 7000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].flap_count == 0 &&
+           a.port_monitor[1].flap_last_ms == 0 &&
+           !a.port_monitor[1].flapping);
+    assert(a.port_monitor[0].flap_count == 0 &&
+           !a.port_monitor[0].flapping);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    flaps = 0;
+    for (int i = 0; i < count; i++)
+        if (rows[i].type == JR_EVENTLOG407_EVENT_DASHBOARD_FLAP ||
+            rows[i].type == JR_EVENTLOG407_EVENT_FRONT_FLAP)
+            flaps++;
+    assert(flaps == 0);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing configuration leaves the existing monitor behaviour intact:
+     * transitions still count/log, no flap state or flap event appears. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.port_monitor_flap_ms = 5000;
+    ops.port_monitor_flap_count = 0;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.dashboard_monitor_enabled);
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    for (int i = 0; i < 4; i++) {
+        f.usb_route_fail_slot[0] = (i % 2) == 0;
+        f.display_now = (uint32_t)(2000 + i * 1000);
+        assert(jr_assembly407_dashboard_update(&a) == 1);
+    }
+    assert(a.port_monitor[0].transitions == 5 &&
+           a.port_monitor[0].state == JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           a.port_monitor[0].flapping == 0 &&
+           a.port_monitor[0].flap_count == 0 &&
+           a.port_monitor[0].flap_last_ms == 0);
+    assert(jr_assembly407_port_monitor_flapping(&a, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_count(&a, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_last_ms(&a, 0) == 0);
+    assert(jr_assembly407_port_monitor_flapping(NULL, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_count(NULL, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_last_ms(NULL, 0) == 0);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    flaps = 0;
+    int port_events = 0;
+    for (int i = 0; i < count; i++) {
+        if (rows[i].type == JR_EVENTLOG407_EVENT_DASHBOARD_FLAP ||
+            rows[i].type == JR_EVENTLOG407_EVENT_FRONT_FLAP)
+            flaps++;
+        if (rows[i].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT)
+            port_events++;
+    }
+    assert(flaps == 0 && port_events >= 4);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing platform clock keeps the monitor disabled without crash,
+     * probes or flap state. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.display_time_ms = NULL;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.port_monitor_flap_ms = 5000;
+    ops.port_monitor_flap_count = 3;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.dashboard_monitor_enabled);
+    assert(jr_assembly407_dashboard_update(&a) == 0);
+    assert(a.port_monitor[0].probes == 0 &&
+           a.port_monitor[0].flapping == 0 &&
+           a.port_monitor[0].flap_count == 0 &&
+           a.port_monitor[0].flap_last_ms == 0);
+    assert(jr_assembly407_port_monitor_flapping(&a, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_count(&a, 0) == 0 &&
+           jr_assembly407_port_monitor_flap_last_ms(&a, 0) == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_dashboard_monitor(void)
 {
     struct jr_boot407_status st;
@@ -10469,6 +10762,7 @@ int main(void)
     test_usbmonitor_screen();
     test_usbmonitor_report_export();
     test_usbmonitor_reset_counters();
+    test_usbmonitor_flap_detection();
     test_dashboard_monitor();
     test_eventlog_integration();
     test_eventlog_backup_restore();

@@ -1250,6 +1250,9 @@ static int usbmonitor_collect(
         out->ports[slot].errors = m->route_errors +
             m->generation_mismatches + m->not_ready + m->io_errors +
             m->unavailable;
+        out->ports[slot].flapping = m->flapping ? 1 : 0;
+        out->ports[slot].flap_count = m->flap_count;
+        out->ports[slot].flap_last_ms = m->flap_last_ms;
     }
     if (!a->eventlog_enabled) {
         out->log_available = 0;
@@ -4634,14 +4637,83 @@ static int port_monitor_event_type(unsigned port)
         JR_EVENTLOG407_EVENT_FRONT_PORT;
 }
 
+static int port_monitor_flap_event_type(unsigned port)
+{
+    return port == 0 ? JR_EVENTLOG407_EVENT_DASHBOARD_FLAP :
+        JR_EVENTLOG407_EVENT_FRONT_FLAP;
+}
+
+static int port_monitor_flap_enabled(const struct jr_assembly407 *a)
+{
+    return a && a->ops && a->dashboard_monitor_enabled &&
+        a->ops->port_monitor_flap_ms && a->ops->port_monitor_flap_count;
+}
+
+/* Mode 1 healthy, mode 2 error, 0 neutral (disabled/pending). */
+static int port_state_mode(int state)
+{
+    if (state == JR_ASSEMBLY407_DASHBOARD_HEALTHY) return 1;
+    switch (state) {
+    case JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR:
+    case JR_ASSEMBLY407_DASHBOARD_MISMATCH:
+    case JR_ASSEMBLY407_DASHBOARD_NOT_READY:
+    case JR_ASSEMBLY407_DASHBOARD_IO_ERROR:
+    case JR_ASSEMBLY407_DASHBOARD_UNAVAILABLE:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
+static void port_monitor_flap_clear(struct jr_assembly407_port_monitor *m)
+{
+    m->flapping = 0;
+    m->flap_count = 0;
+    m->flap_window_start_ms = 0;
+    m->flap_last_ms = 0;
+}
+
+/* Stable for a whole window clears the warning and flap counter. */
+static void port_monitor_flap_tick(struct jr_assembly407 *a, unsigned port,
+                                   uint32_t now_ms)
+{
+    if (!port_monitor_flap_enabled(a)) return;
+    struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
+    if (!m->flap_count && !m->flapping) return;
+    if (!m->flap_count ||
+        (uint32_t)(now_ms - m->flap_window_start_ms) >=
+            a->ops->port_monitor_flap_ms)
+        port_monitor_flap_clear(m);
+}
+
+static void port_monitor_flap_update(struct jr_assembly407 *a, unsigned port,
+                                     int prev_state, int new_state,
+                                     uint32_t now_ms)
+{
+    if (!port_monitor_flap_enabled(a)) return;
+    int prev_mode = port_state_mode(prev_state);
+    int new_mode = port_state_mode(new_state);
+    if (!prev_mode || !new_mode || prev_mode == new_mode) return;
+    struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
+    if (!m->flap_count) m->flap_window_start_ms = now_ms;
+    m->flap_count++;
+    m->flap_last_ms = now_ms;
+    if (m->flap_count >= a->ops->port_monitor_flap_count && !m->flapping) {
+        m->flapping = 1;
+        eventlog_note(a, port_monitor_flap_event_type(port),
+                      (int)m->flap_count);
+    }
+}
+
 static void port_monitor_apply(struct jr_assembly407 *a, unsigned port,
                                int last_result, int state,
-                               const char *reason)
+                               const char *reason, uint32_t now_ms)
 {
     struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
     m->last_result = last_result;
     usbdiag_copy_text(m->reason, sizeof m->reason, reason);
     if (state == m->state) return;
+    int prev_state = m->state;
     m->state = state;
     m->transitions++;
     switch (state) {
@@ -4670,6 +4742,7 @@ static void port_monitor_apply(struct jr_assembly407 *a, unsigned port,
         break;
     }
     eventlog_note(a, port_monitor_event_type(port), state);
+    port_monitor_flap_update(a, port, prev_state, state, now_ms);
 }
 
 static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
@@ -4701,7 +4774,8 @@ static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
                 "unavailable";
         }
     }
-    port_monitor_apply(a, port, last_result, state, reason);
+    port_monitor_flap_tick(a, port, now_ms);
+    port_monitor_apply(a, port, last_result, state, reason, now_ms);
 }
 
 int jr_assembly407_dashboard_update(struct jr_assembly407 *a)
@@ -4739,6 +4813,7 @@ int jr_assembly407_port_monitor_reset(struct jr_assembly407 *a)
         m->not_ready = 0;
         m->io_errors = 0;
         m->unavailable = 0;
+        port_monitor_flap_clear(m);
     }
     port_monitor_reset_event(a, 1);
     return 1;
@@ -4786,6 +4861,27 @@ const char *jr_assembly407_port_monitor_message(
 {
     const struct jr_assembly407_port_monitor *m = port_monitor_get(a, port);
     return m && m->reason[0] ? m->reason : "disabled";
+}
+
+int jr_assembly407_port_monitor_flapping(const struct jr_assembly407 *a,
+                                         unsigned port)
+{
+    const struct jr_assembly407_port_monitor *m = port_monitor_get(a, port);
+    return m && m->flapping ? 1 : 0;
+}
+
+unsigned jr_assembly407_port_monitor_flap_count(
+    const struct jr_assembly407 *a, unsigned port)
+{
+    const struct jr_assembly407_port_monitor *m = port_monitor_get(a, port);
+    return m ? m->flap_count : 0;
+}
+
+uint32_t jr_assembly407_port_monitor_flap_last_ms(
+    const struct jr_assembly407 *a, unsigned port)
+{
+    const struct jr_assembly407_port_monitor *m = port_monitor_get(a, port);
+    return m ? m->flap_last_ms : 0;
 }
 
 int jr_assembly407_usb_guard_update(struct jr_assembly407 *a)

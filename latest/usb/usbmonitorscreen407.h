@@ -6,7 +6,8 @@
 /* Production on-LCD live USB port monitor screen. Full-screen dark panel with
  * header "USB Port Monitor", two large cards "DASHBOARD (SLOT 0)" and
  * "FRONT (SLOT 1)" each with a coloured status icon and rows for the last
- * result, last check time, probe count, transition count and error count, a
+ * result, last check time, probe count, transition count, error count and
+ * flapping warning (counter/time), a
  * "RECENT TRANSITIONS" list of the newest port transition events from the
  * event log, a report export/reset feedback line, bottom touch "EXPORT
  * REPORT", "RESET" and "REFRESH" buttons and the OEM exit hint. RESET uses a
@@ -36,6 +37,9 @@ struct jr_usbmonitorscreen407_port {
     int have_sample;
     uint32_t last_ms;
     unsigned probes, transitions, errors;
+    int flapping;
+    unsigned flap_count;
+    uint32_t flap_last_ms;
 };
 
 struct jr_usbmonitorscreen407_event {
