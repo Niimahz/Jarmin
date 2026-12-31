@@ -10299,6 +10299,11 @@ static void test_usbmonitor_flap_detection(void)
     reset_env();
     setup_backup_screen_ops();
     ops.display_time_ms = NULL;
+    ops.backlight = NULL;
+    ops.backlight_normal = 0;
+    ops.backlight_dim = 0;
+    ops.idle_dim_ms = 0;
+    ops.idle_off_ms = 0;
     ops.eventlog_read = eventlog_read;
     ops.eventlog_write = eventlog_write;
     ops.dashboard_monitor_ms = 1000;
