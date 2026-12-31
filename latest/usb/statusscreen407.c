@@ -199,6 +199,7 @@ static void render(struct jr_statusscreen407 *s)
     if (gap < 2) gap = 2;
     if (gap > 8) gap = 8;
     int rows = (JR_STATUSSCREEN407_CARDS + 1) / 2;
+    if ((JR_STATUSSCREEN407_CARDS % 2) == 0) rows++;
     int card_h = cards_h / rows;
     if (card_h < 18) card_h = 18;
     int card_w = (width - margin * 2 - gap) / 2;
@@ -246,13 +247,12 @@ static void render(struct jr_statusscreen407 *s)
     }
 
     for (unsigned card = 0; card < JR_STATUSSCREEN407_CARDS; card++) {
-        int row = (int)(card / 2);
-        int col = (int)(card % 2);
+        int full_last = card == JR_STATUSSCREEN407_CARDS - 1;
+        int row = full_last ? rows - 1 : (int)(card / 2);
+        int col = full_last ? 0 : (int)(card % 2);
         int x = margin + col * (card_w + gap);
         int y = cards_start + row * card_h;
-        int w = (JR_STATUSSCREEN407_CARDS % 2) == 1 &&
-            card == JR_STATUSSCREEN407_CARDS - 1 ?
-            width - margin * 2 : card_w;
+        int w = full_last ? width - margin * 2 : card_w;
         int h = card_h - 2;
         if (h < 16) h = 16;
         if (y + h > footer_y - 1) h = footer_y - 1 - y;
