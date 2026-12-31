@@ -5,28 +5,32 @@
 #include "statusreport407.h"
 #include "selftestreport407.h"
 #include "usbdiagreport407.h"
+#include "usbtransitionreport407.h"
 #include "eventlog407.h"
 
 /* Versioned CRC32 complete diagnostic bundle exported through the shared USB
- * file callbacks. The package header records the version and the four-section
+ * file callbacks. The package header records the version and the five-section
  * count, followed by a fixed descriptor table and one separate payload section
  * for the device status report, the headless self-test snapshot, the both-port
- * USB diagnostics report and the rotating event log snapshot. It is written
- * next to the settings backup path ("<backup path>.diag"). */
+ * USB diagnostics report, the USB port transition history (ALL filter) and the
+ * rotating event log snapshot. It is written next to the settings backup path
+ * ("<backup path>.diag") and needs no screen callbacks. */
 enum {
-    JR_DIAGBUNDLE407_VERSION = 1,
+    JR_DIAGBUNDLE407_VERSION = 2,
     JR_DIAGBUNDLE407_HEADER_SIZE = 16,
     JR_DIAGBUNDLE407_SECTION_DESC_SIZE = 8,
-    JR_DIAGBUNDLE407_SECTIONS = 4,
+    JR_DIAGBUNDLE407_SECTIONS = 5,
     JR_DIAGBUNDLE407_SECTION_STATUS = 1,
     JR_DIAGBUNDLE407_SECTION_SELFTEST = 2,
     JR_DIAGBUNDLE407_SECTION_USBDIAG = 3,
     JR_DIAGBUNDLE407_SECTION_EVENTLOG = 4,
+    JR_DIAGBUNDLE407_SECTION_TRANSITIONS = 5,
     JR_DIAGBUNDLE407_MAX_PACKAGE_SIZE = JR_DIAGBUNDLE407_HEADER_SIZE +
         JR_DIAGBUNDLE407_SECTIONS * JR_DIAGBUNDLE407_SECTION_DESC_SIZE +
         JR_STATUSREPORT407_PACKAGE_SIZE +
         JR_SELFTESTREPORT407_PACKAGE_SIZE +
         JR_USBDIAGREPORT407_PACKAGE_SIZE +
+        JR_USBTRANSITIONREPORT407_PACKAGE_SIZE +
         JR_EVENTLOG407_PACKAGE_MAX_SIZE,
     JR_DIAGBUNDLE407_PATH_MAX = 160
 };
@@ -65,7 +69,7 @@ int jr_diagbundle407_init(struct jr_diagbundle407 *,
                           const struct jr_diagbundle407_ops *);
 /* Derive the bundle path next to the settings backup path. */
 int jr_diagbundle407_path(const char *backup_path, char *out, size_t cap);
-/* Encode all four required sections into one versioned CRC32 bundle. A
+/* Encode all five required sections into one versioned CRC32 bundle. A
  * missing, duplicate, unknown or empty section fails with ERR_SECTION. */
 int jr_diagbundle407_encode(const struct jr_diagbundle407_section *sections,
                             unsigned count, uint32_t created_ms,

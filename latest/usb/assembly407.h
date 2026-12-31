@@ -35,6 +35,7 @@
 #include "usbmonitorreport407.h"
 #include "usbtransitionscreen407.h"
 #include "usbtransitionreport407.h"
+#include "usbalertscreen407.h"
 #include "diagbundle407.h"
 #include "target407.h"
 
@@ -73,7 +74,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_USBDIAG_SCREEN = -33,
     JR_ASSEMBLY407_ERR_DISPLAYTEST_SCREEN = -34,
     JR_ASSEMBLY407_ERR_USBMONITOR_SCREEN = -35,
-    JR_ASSEMBLY407_ERR_USBTRANSITION_SCREEN = -36
+    JR_ASSEMBLY407_ERR_USBTRANSITION_SCREEN = -36,
+    JR_ASSEMBLY407_ERR_USBALERTS_SCREEN = -37
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -130,6 +132,10 @@ struct jr_assembly407_port_monitor {
     int flapping;
     unsigned flap_count;
     uint32_t flap_window_start_ms, flap_last_ms;
+    /* Last automatic transition-history export triggered by this port. */
+    int export_valid;
+    uint32_t export_ms;
+    int export_result, export_trigger;
     char reason[JR_SELFTEST407_REASON_MAX];
 };
 
@@ -303,6 +309,10 @@ struct jr_assembly407_ops {
      * uses JR_USBTRANSITIONSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock
      * is available. */
     uint32_t usbtransitions_screen_timeout_ms;
+    /* Optional timeout for the USB Port Alerts screen. A zero timeout uses
+     * JR_USBALERTSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock is
+     * available. */
+    uint32_t usbalerts_screen_timeout_ms;
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -387,6 +397,9 @@ struct jr_assembly407 {
     int displaytestscreen_enabled;
     int usbmonitorscreen_enabled;
     int usbtransitionscreen_enabled;
+    int usbalertscreen_enabled;
+    int usbalerts_combo_active, usbalerts_combo_suppress;
+    uint32_t usbalerts_combo_since_ms;
     int statusreport_enabled;
     int selftestreport_enabled;
     int usbdiagreport_enabled;
@@ -444,6 +457,7 @@ struct jr_assembly407 {
     struct jr_displaytest407 displaytestscreen;
     struct jr_usbmonitorscreen407 usbmonitorscreen;
     struct jr_usbtransitionscreen407 usbtransitionscreen;
+    struct jr_usbalertscreen407 usbalertscreen;
     struct jr_statusreport407 statusreport;
     struct jr_selftestreport407 selftestreport;
     struct jr_usbdiagreport407 usbdiagreport;
@@ -475,6 +489,7 @@ struct jr_assembly407 {
     struct jr_displaytest407_ops displaytestscreen_ops;
     struct jr_usbmonitorscreen407_ops usbmonitorscreen_ops;
     struct jr_usbtransitionscreen407_ops usbtransitionscreen_ops;
+    struct jr_usbalertscreen407_ops usbalertscreen_ops;
     struct jr_statusreport407_ops statusreport_ops;
     struct jr_selftestreport407_ops selftestreport_ops;
     struct jr_usbdiagreport407_ops usbdiagreport_ops;
@@ -620,7 +635,8 @@ int jr_assembly407_selftest_export_result(const struct jr_assembly407 *);
 const char *jr_assembly407_selftest_export_message(
     const struct jr_assembly407 *);
 /* Export the complete diagnostic bundle (device status report, headless
- * self-test snapshot, both-port USB diagnostics report and event log snapshot)
+ * self-test snapshot, both-port USB diagnostics report, USB port transition
+ * history with the ALL filter and event log snapshot)
  * as one versioned CRC32 package next to backup_path through the existing USB
  * file callbacks. Returns 1 when written, 0 on USB file error, -1 when
  * inactive, the path/file callbacks are unavailable or a section is missing.
@@ -674,6 +690,22 @@ int jr_assembly407_usbtransitions_screen_running(
  * when enabled without a touch callback, otherwise "ready". */
 const char *jr_assembly407_usbtransitions_message(
     const struct jr_assembly407 *);
+/* Production USB Port Alerts screen: recent route/IO errors and flap warnings
+ * of both monitored ports, the last monitor result and the last automatic
+ * transition-history export of each port, a touch REFRESH and OEM/timeout exit.
+ * It never changes the USB role or blocks OEM return; a missing snapshot
+ * callback, monitor, touch callback or event log shows an explicit message. */
+int jr_assembly407_alerts_screen_open(struct jr_assembly407 *);
+int jr_assembly407_alerts_screen_close(struct jr_assembly407 *);
+int jr_assembly407_alerts_screen_update(struct jr_assembly407 *);
+int jr_assembly407_alerts_screen_running(const struct jr_assembly407 *);
+/* Re-read the alert snapshot without opening the screen. Returns 1 when
+ * collected, 0 when invalid input, inactive assembly or unavailable. */
+int jr_assembly407_alerts_screen_refresh(struct jr_assembly407 *);
+/* Screen availability message: "disabled" when inactive, "display
+ * unavailable" when the screen callbacks are missing, "touch callback missing"
+ * when enabled without a touch callback, otherwise "ready". */
+const char *jr_assembly407_alerts_message(const struct jr_assembly407 *);
 /* Restore the USB port transition history from the versioned CRC32 package
  * next to backup_path ("<backup_path>.usbtransitions") through the existing
  * USB file read callbacks. A validated package replaces only the dashboard/

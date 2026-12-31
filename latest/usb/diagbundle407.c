@@ -52,7 +52,7 @@ static uint32_t package_crc(const uint8_t *blob, size_t length)
 static int valid_section_type(unsigned type)
 {
     return type >= JR_DIAGBUNDLE407_SECTION_STATUS &&
-        type <= JR_DIAGBUNDLE407_SECTION_EVENTLOG;
+        type <= JR_DIAGBUNDLE407_SECTION_TRANSITIONS;
 }
 
 int jr_diagbundle407_path(const char *backup_path, char *out, size_t cap)

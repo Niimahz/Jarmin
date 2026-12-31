@@ -123,6 +123,16 @@ struct fake {
     int dt_save_label_seen, dt_report_saved_seen, dt_save_failed_seen;
     int dt_unconfigured_seen;
     int um_header_seen, um_dash_seen, um_front_seen, um_refresh_seen;
+    int ua_header_seen, ua_refresh_seen, ua_exit_seen, ua_dash_seen;
+    int ua_front_seen, ua_active_seen, ua_clear_seen, ua_disabled_seen;
+    int ua_unavail_seen, ua_touch_missing_seen, ua_log_unavail_seen;
+    int ua_log_corrupt_seen, ua_no_alerts_seen, ua_recent_seen;
+    int ua_count1_seen, ua_count0_seen, ua_export_disabled_seen;
+    int ua_no_export_seen, ua_export_ok_seen, ua_export_err_seen;
+    int ua_trigger_io_seen, ua_state_err_seen, ua_state_ok_seen;
+    int ua_alert_io_seen, ua_alert_none_seen, ua_flap_seen;
+    int ua_port_export_none_seen, ua_check_3000_seen, ua_event_seen;
+    int ua_port_export_err_seen;
     int um_exit_seen, um_active_seen, um_disabled_seen, um_unavailable_seen;
     int um_log_unavail_seen, um_no_events_seen, um_touch_missing_seen;
     int um_last_ok_seen, um_last_route_error_seen, um_last_disabled_seen;
@@ -1006,6 +1016,40 @@ static void screen_text(void *ctx, int x, int y, const char *text,
         f.ut_stats_unavail_seen = 1;
     if (!strcmp(text, "DASHBOARD: 0 EV, 0 ERR, LAST --"))
         f.ut_stats_zero_seen = 1;
+    if (!strcmp(text, "USB Port Alerts")) f.ua_header_seen = 1;
+    if (!strcmp(text, "REFRESH")) f.ua_refresh_seen = 1;
+    if (!strcmp(text, "OEM KEY: EXIT")) f.ua_exit_seen = 1;
+    if (!strcmp(text, "DASHBOARD (SLOT 0)")) f.ua_dash_seen = 1;
+    if (!strcmp(text, "FRONT (SLOT 1)")) f.ua_front_seen = 1;
+    if (!strcmp(text, "ALERTS ACTIVE")) f.ua_active_seen = 1;
+    if (!strcmp(text, "NO ACTIVE ALERTS")) f.ua_clear_seen = 1;
+    if (!strcmp(text, "MONITOR DISABLED")) f.ua_disabled_seen = 1;
+    if (!strcmp(text, "MONITOR UNAVAILABLE")) f.ua_unavail_seen = 1;
+    if (!strcmp(text, "TOUCH CALLBACK MISSING"))
+        f.ua_touch_missing_seen = 1;
+    if (!strcmp(text, "LOG UNAVAILABLE")) f.ua_log_unavail_seen = 1;
+    if (!strcmp(text, "LOG CORRUPT")) f.ua_log_corrupt_seen = 1;
+    if (!strcmp(text, "NO RECENT ALERTS")) f.ua_no_alerts_seen = 1;
+    if (!strcmp(text, "RECENT ALERTS")) f.ua_recent_seen = 1;
+    if (!strcmp(text, "ACTIVE ALERTS: 1")) f.ua_count1_seen = 1;
+    if (!strcmp(text, "ACTIVE ALERTS: 0")) f.ua_count0_seen = 1;
+    if (!strcmp(text, "EXPORT DISABLED")) f.ua_export_disabled_seen = 1;
+    if (!strcmp(text, "NO EXPORT YET")) f.ua_no_export_seen = 1;
+    if (!strcmp(text, "LAST EXPORT: ok T=2000ms"))
+        f.ua_export_ok_seen = 1;
+    if (!strcmp(text, "LAST EXPORT: usb-file-error T=2000ms"))
+        f.ua_export_err_seen = 1;
+    if (!strcmp(text, "EXPORT: usb-file-error T=2000ms"))
+        f.ua_port_export_err_seen = 1;
+    if (!strcmp(text, "TRIGGER: io error")) f.ua_trigger_io_seen = 1;
+    if (!strcmp(text, "STATE: route error")) f.ua_state_err_seen = 1;
+    if (!strcmp(text, "STATE: ok")) f.ua_state_ok_seen = 1;
+    if (!strcmp(text, "ALERT: io error")) f.ua_alert_io_seen = 1;
+    if (!strcmp(text, "ALERT: --")) f.ua_alert_none_seen = 1;
+    if (!strcmp(text, "FLAP: 3 T=4000ms")) f.ua_flap_seen = 1;
+    if (!strcmp(text, "EXPORT: --")) f.ua_port_export_none_seen = 1;
+    if (!strcmp(text, "CHECK: 3000ms")) f.ua_check_3000_seen = 1;
+    if (strstr(text, "FRONT: route error")) f.ua_event_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -9454,7 +9498,8 @@ static void test_diag_bundle_export(void)
     size_t offset = JR_DIAGBUNDLE407_HEADER_SIZE +
         JR_DIAGBUNDLE407_SECTIONS * JR_DIAGBUNDLE407_SECTION_DESC_SIZE;
     int seen_status = 0, seen_selftest = 0, seen_usbdiag = 0;
-    int seen_eventlog = 0;
+    int seen_eventlog = 0, seen_transitions = 0;
+    struct jr_usbtransitionreport407_data transitions_pkg;
     for (unsigned i = 0; i < JR_DIAGBUNDLE407_SECTIONS; i++) {
         const uint8_t *desc = blob + JR_DIAGBUNDLE407_HEADER_SIZE +
             i * JR_DIAGBUNDLE407_SECTION_DESC_SIZE;
@@ -9481,6 +9526,18 @@ static void test_diag_bundle_export(void)
             assert(payload[JR_USBDIAGREPORT407_HEADER_SIZE] == 0);
             assert(payload[JR_USBDIAGREPORT407_HEADER_SIZE +
                            JR_USBDIAGREPORT407_PORT_SIZE] == 1);
+        } else if (desc[0] == JR_DIAGBUNDLE407_SECTION_TRANSITIONS) {
+            seen_transitions = 1;
+            assert(length == JR_USBTRANSITIONREPORT407_PACKAGE_SIZE);
+            assert(payload[0] == 'J' && payload[1] == 'U' &&
+                   payload[2] == 'T' && payload[3] == '1');
+            assert(payload[4] == JR_USBTRANSITIONREPORT407_VERSION);
+            assert(payload[5] == JR_USBTRANSITIONSCREEN407_FILTER_ALL);
+            assert(jr_usbtransitionreport407_decode(payload, length,
+                                                    &transitions_pkg) ==
+                   JR_USBTRANSITIONREPORT407_OK);
+            assert(transitions_pkg.event_count <=
+                   JR_USBTRANSITIONSCREEN407_MAX_RECORDS);
         } else if (desc[0] == JR_DIAGBUNDLE407_SECTION_EVENTLOG) {
             seen_eventlog = 1;
             assert(length >= JR_EVENTLOG407_PACKAGE_HEADER_SIZE);
@@ -9496,7 +9553,8 @@ static void test_diag_bundle_export(void)
         }
         offset += length;
     }
-    assert(seen_status && seen_selftest && seen_usbdiag && seen_eventlog);
+    assert(seen_status && seen_selftest && seen_usbdiag && seen_eventlog &&
+           seen_transitions);
     assert(offset == f.backup_diag_length);
     assert(f.usb_cfg_writes == cfg_writes && f.usb_pulls == pulls &&
            f.usb_drains == drains && f.usb_restores == restores);
@@ -9669,6 +9727,341 @@ static void usbmonitor_screen_tap(int x, int y)
     f.touch_y = (uint16_t)y;
     f.touch_pressed = 0;
     assert(jr_assembly407_usbmonitor_screen_update(&a) == 1);
+}
+
+static void usbalerts_screen_tap(int x, int y)
+{
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 1;
+    assert(jr_assembly407_alerts_screen_update(&a) == 1);
+    f.touch_available = 1;
+    f.touch_x = (uint16_t)x;
+    f.touch_y = (uint16_t)y;
+    f.touch_pressed = 0;
+    assert(jr_assembly407_alerts_screen_update(&a) == 1);
+}
+
+static void usbalerts_clear_seen(void)
+{
+    f.ua_header_seen = f.ua_refresh_seen = f.ua_exit_seen = 0;
+    f.ua_dash_seen = f.ua_front_seen = f.ua_active_seen = 0;
+    f.ua_clear_seen = f.ua_disabled_seen = f.ua_unavail_seen = 0;
+    f.ua_touch_missing_seen = f.ua_log_unavail_seen = 0;
+    f.ua_log_corrupt_seen = f.ua_no_alerts_seen = f.ua_recent_seen = 0;
+    f.ua_count1_seen = f.ua_count0_seen = f.ua_export_disabled_seen = 0;
+    f.ua_no_export_seen = f.ua_export_ok_seen = f.ua_export_err_seen = 0;
+    f.ua_trigger_io_seen = f.ua_state_err_seen = f.ua_state_ok_seen = 0;
+    f.ua_alert_io_seen = f.ua_alert_none_seen = f.ua_flap_seen = 0;
+    f.ua_port_export_none_seen = f.ua_check_3000_seen = 0;
+    f.ua_event_seen = f.ua_port_export_err_seen = 0;
+}
+
+static void test_usbalerts_screen(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* Active route error with a successful automatic history export: both
+     * port cards, the summary and the recent alert list render, REFRESH
+     * re-reads the read-only monitor and the OEM key closes the screen. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.usalerts_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usalertscreen_enabled && a.dashboard_monitor_enabled &&
+           a.eventlog_enabled && a.usbtransitionreport_enabled);
+    assert(!strcmp(jr_assembly407_alerts_message(&a), "ready"));
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[1] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].state ==
+           JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(a.transition_auto_exports == 1 &&
+           a.transition_auto_result == JR_USBTRANSITIONREPORT407_OK &&
+           a.transition_auto_trigger ==
+               JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_ROUTE_ERROR);
+    assert(a.port_monitor[1].export_valid &&
+           a.port_monitor[1].export_ms == 2000 &&
+           a.port_monitor[1].export_result ==
+               JR_USBTRANSITIONREPORT407_OK &&
+           a.port_monitor[1].export_trigger ==
+               JR_ASSEMBLY407_AUTO_EXPORT_TRIGGER_ROUTE_ERROR &&
+           !a.port_monitor[0].export_valid);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    f.usb_route_calls = 0;
+    f.usb_cfg_writes = 0;
+    f.usb_pulls = 0;
+    f.usb_drains = 0;
+    f.usb_restores = 0;
+    usbalerts_clear_seen();
+    assert(jr_assembly407_alerts_screen_open(&a) == 1);
+    assert(jr_assembly407_alerts_screen_running(&a) &&
+           a.display.idle_inhibited);
+    assert(f.ua_header_seen && f.ua_dash_seen && f.ua_front_seen &&
+           f.ua_refresh_seen && f.ua_exit_seen && f.ua_active_seen &&
+           f.ua_recent_seen);
+    assert(f.ua_count1_seen && f.ua_export_ok_seen && f.ua_state_err_seen &&
+           f.ua_state_ok_seen);
+    assert(f.ua_event_seen && f.ua_port_export_none_seen &&
+           f.ua_alert_none_seen);
+    assert(a.usalertscreen.snapshot.monitor_enabled &&
+           a.usalertscreen.snapshot.log_available &&
+           a.usalertscreen.snapshot.export_valid &&
+           a.usalertscreen.snapshot.active_alerts == 1 &&
+           a.usalertscreen.snapshot.ports[1].state ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR &&
+           a.usalertscreen.snapshot.ports[1].alerts == 1 &&
+           a.usalertscreen.snapshot.ports[1].export_valid &&
+           a.usalertscreen.snapshot.alert_count >= 1);
+    assert(f.usb_route_calls == 0 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    int rx = a.usalertscreen.refresh_x +
+        a.usalertscreen.refresh_w / 2;
+    int ry = a.usalertscreen.refresh_y +
+        a.usalertscreen.refresh_h / 2;
+    assert(rx > 0 && ry > 0);
+
+    /* REFRESH probes read-only and shows the recovered, alert-free state. */
+    f.usb_route_fail_slot[1] = 0;
+    f.display_now = 3000;
+    usbalerts_clear_seen();
+    usbalerts_screen_tap(rx, ry);
+    assert(a.usalertscreen.refreshes == 2 && f.usb_route_calls == 2);
+    assert(f.ua_header_seen && f.ua_clear_seen && f.ua_count0_seen &&
+           f.ua_check_3000_seen && f.ua_state_ok_seen);
+    assert(a.usalertscreen.snapshot.ports[1].state ==
+           JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           a.usalertscreen.snapshot.active_alerts == 0);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 && f.usb_drains == 0 &&
+           f.usb_restores == 0 && !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_alerts_screen_running(&a));
+
+    f.display_now = 6999;
+    assert(jr_assembly407_alerts_screen_update(&a) == 1);
+    f.display_now = 7000;
+    assert(jr_assembly407_alerts_screen_update(&a) == 0);
+    assert(!jr_assembly407_alerts_screen_running(&a) &&
+           !a.display.idle_inhibited && a.usalertscreen.timeouts == 1);
+
+    /* Reopen then OEM short press closes only the screen; OEM state and the
+     * rear camera are untouched and shutdown returns to OEM. */
+    assert(jr_assembly407_alerts_screen_open(&a) == 1);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_alerts_screen_running(&a) &&
+           !a.display.idle_inhibited);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+    assert(!strcmp(jr_assembly407_alerts_message(&a), "disabled"));
+
+    /* A failing USB write shows the red file-error result on the triggering
+     * port card and in the summary while monitoring keeps running. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.usalerts_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.backup_transition_write_fail = 1;
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_errors == 1 &&
+           a.transition_auto_result ==
+               JR_USBTRANSITIONREPORT407_ERR_FILE);
+    assert(a.port_monitor[0].export_valid &&
+           a.port_monitor[0].export_result ==
+               JR_USBTRANSITIONREPORT407_ERR_FILE);
+    stage = jr_oem407_stage(&a.oem);
+    f.usb_route_calls = 0;
+    usbalerts_clear_seen();
+    assert(jr_assembly407_alerts_screen_open(&a) == 1);
+    assert(f.ua_export_err_seen && f.ua_port_export_err_seen &&
+           f.ua_count1_seen && f.ua_active_seen);
+    assert(a.usalertscreen.snapshot.export_result ==
+               JR_USBTRANSITIONREPORT407_ERR_FILE &&
+           a.usalertscreen.snapshot.ports[0].export_result ==
+               JR_USBTRANSITIONREPORT407_ERR_FILE);
+    assert(f.usb_route_calls == 0 && f.rear == rear &&
+           jr_oem407_stage(&a.oem) == stage);
+    f.backup_transition_write_fail = 0;
+    rx = a.usalertscreen.refresh_x + a.usalertscreen.refresh_w / 2;
+    ry = a.usalertscreen.refresh_y + a.usalertscreen.refresh_h / 2;
+    usbalerts_screen_tap(rx, ry);
+    assert(a.usalertscreen.refreshes == 2 &&
+           jr_assembly407_alerts_screen_running(&a));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Monitor disabled but history export configured: explicit disabled
+     * status with no export yet and no active alerts. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 0;
+    ops.usalerts_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usalertscreen_enabled && !a.dashboard_monitor_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    usbalerts_clear_seen();
+    assert(jr_assembly407_alerts_screen_open(&a) == 1);
+    assert(f.ua_disabled_seen && f.ua_no_export_seen && f.ua_count0_seen);
+    assert(!a.usalertscreen.snapshot.monitor_enabled &&
+           a.usalertscreen.snapshot.export_enabled &&
+           !a.usalertscreen.snapshot.export_valid &&
+           a.usalertscreen.snapshot.active_alerts == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing event log: explicit message while both port cards still render. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.dashboard_monitor_ms = 1000;
+    ops.usalerts_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usalertscreen_enabled && !a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    usbalerts_clear_seen();
+    assert(jr_assembly407_alerts_screen_open(&a) == 1);
+    assert(f.ua_log_unavail_seen && f.ua_dash_seen && f.ua_front_seen &&
+           f.ua_no_export_seen);
+    assert(!a.usalertscreen.snapshot.log_available);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing touch callback: the screen reports it and stays read-only. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.usalerts_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usalertscreen_enabled);
+    a.usalertscreen_ops.touch_read = NULL;
+    assert(!strcmp(jr_assembly407_alerts_message(&a),
+                   "touch callback missing"));
+    usbalerts_clear_seen();
+    assert(jr_assembly407_alerts_screen_open(&a) == 1);
+    assert(f.ua_touch_missing_seen && f.ua_header_seen);
+    assert(a.usalertscreen.touch_errors == 0 &&
+           a.usalertscreen.touch_events == 0);
+    assert(jr_assembly407_alerts_screen_close(&a) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Holding both volume keys without the OEM key opens the alerts screen
+     * without changing audio settings or opening another combo screen. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.usalerts_screen_timeout_ms = 20000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usalertscreen_enabled && a.button_enabled &&
+           a.volkeys_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    const struct jr_settings407_data *d = jr_assembly407_settings(&a);
+    assert(d);
+    unsigned gain = d->output_gain;
+    int muted = d->output_muted;
+    int writes = f.settings_write_calls;
+    f.button_raw = 0;
+    f.volume_mask = JR_VOLKEY407_UP | JR_VOLKEY407_DOWN;
+    assert(jr_assembly407_button_update(&a, 5000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5000) == 1);
+    assert(jr_assembly407_button_update(&a, 5029) == 1);
+    assert(jr_assembly407_button_update(&a, 5030) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5030) == 1);
+    assert(!jr_assembly407_alerts_screen_running(&a));
+    assert(jr_assembly407_button_update(&a, 5100) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 5100) == 1);
+    assert(jr_assembly407_alerts_screen_running(&a));
+    assert(a.usalerts_combo_suppress);
+    assert(!jr_assembly407_selftest_running(&a) &&
+           !jr_assembly407_eventlog_screen_running(&a) &&
+           !jr_assembly407_usbdiag_screen_running(&a) &&
+           !jr_assembly407_displaytest_screen_running(&a) &&
+           !jr_assembly407_status_screen_running(&a) &&
+           !jr_assembly407_usbmonitor_screen_running(&a) &&
+           !jr_assembly407_usbtransitions_screen_running(&a));
+    d = jr_assembly407_settings(&a);
+    assert(d && d->output_gain == gain && d->output_muted == muted &&
+           f.settings_write_calls == writes);
+
+    /* Releasing the keys clears the combo without closing the screen; a
+     * second hold reopens only after the screen is closed. */
+    f.volume_mask = 0;
+    assert(jr_assembly407_volume_keys_update(&a, 5600) == 1);
+    assert(jr_assembly407_alerts_screen_running(&a) &&
+           !a.usalerts_combo_suppress);
+    assert(jr_assembly407_alerts_screen_close(&a) == 1);
+    f.volume_mask = JR_VOLKEY407_UP | JR_VOLKEY407_DOWN;
+    assert(jr_assembly407_volume_keys_update(&a, 6000) == 1);
+    assert(jr_assembly407_volume_keys_update(&a, 6100) == 1);
+    assert(jr_assembly407_alerts_screen_running(&a));
+    f.volume_mask = 0;
+    assert(jr_assembly407_volume_keys_update(&a, 7000) == 1);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    assert(jr_assembly407_alerts_screen_open(NULL) == 0);
+    assert(jr_assembly407_alerts_screen_close(NULL) == 0);
+    assert(jr_assembly407_alerts_screen_update(NULL) == -1);
+    assert(jr_assembly407_alerts_screen_running(NULL) == 0);
+    assert(jr_assembly407_alerts_screen_refresh(NULL) == 0);
+    assert(!strcmp(jr_assembly407_alerts_message(NULL), "disabled"));
 }
 
 static void test_usbmonitor_screen(void)
@@ -12703,6 +13096,7 @@ int main(void)
     test_usbmonitor_reset_counters();
     test_usbmonitor_flap_detection();
     test_usbtransition_screen();
+    test_usbalerts_screen();
     test_usbtransition_report_export();
     test_usbtransition_clear();
     test_usbtransition_auto_export();

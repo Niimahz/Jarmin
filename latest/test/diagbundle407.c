@@ -18,6 +18,7 @@ static struct jr_diagbundle407_ops ops;
 static uint8_t status_payload[8];
 static uint8_t selftest_payload[16];
 static uint8_t usbdiag_payload[24];
+static uint8_t transitions_payload[20];
 static uint8_t eventlog_payload[32];
 
 static int open_write_cb(void *ctx, const char *path)
@@ -68,6 +69,8 @@ static void reset_payloads(void)
         selftest_payload[i] = (uint8_t)('A' + i);
     for (size_t i = 0; i < sizeof usbdiag_payload; i++)
         usbdiag_payload[i] = (uint8_t)(i * 3u);
+    for (size_t i = 0; i < sizeof transitions_payload; i++)
+        transitions_payload[i] = (uint8_t)(0x40u + i);
     for (size_t i = 0; i < sizeof eventlog_payload; i++)
         eventlog_payload[i] = (uint8_t)(0xf0u - i);
 }
@@ -86,6 +89,9 @@ static void fill_sections(struct jr_diagbundle407_section *sections)
     sections[3].type = JR_DIAGBUNDLE407_SECTION_EVENTLOG;
     sections[3].data = eventlog_payload;
     sections[3].length = sizeof eventlog_payload;
+    sections[4].type = JR_DIAGBUNDLE407_SECTION_TRANSITIONS;
+    sections[4].data = transitions_payload;
+    sections[4].length = sizeof transitions_payload;
 }
 
 static uint32_t crc32_bytes(uint32_t crc, const uint8_t *p, size_t n)
@@ -111,7 +117,8 @@ static size_t expected_length(void)
     return JR_DIAGBUNDLE407_HEADER_SIZE +
         JR_DIAGBUNDLE407_SECTIONS * JR_DIAGBUNDLE407_SECTION_DESC_SIZE +
         sizeof status_payload + sizeof selftest_payload +
-        sizeof usbdiag_payload + sizeof eventlog_payload;
+        sizeof usbdiag_payload + sizeof transitions_payload +
+        sizeof eventlog_payload;
 }
 
 static void test_path_and_init(void)
@@ -191,11 +198,12 @@ static void test_encode_and_validate(void)
     assert(get_u32(blob + 8) == 0x11223344u);
     const uint8_t *expected_data[JR_DIAGBUNDLE407_SECTIONS] = {
         status_payload, selftest_payload, usbdiag_payload,
-        eventlog_payload
+        transitions_payload, eventlog_payload
     };
     size_t expected_sizes[JR_DIAGBUNDLE407_SECTIONS] = {
         sizeof status_payload, sizeof selftest_payload,
-        sizeof usbdiag_payload, sizeof eventlog_payload
+        sizeof usbdiag_payload, sizeof transitions_payload,
+        sizeof eventlog_payload
     };
     size_t offset = JR_DIAGBUNDLE407_HEADER_SIZE +
         JR_DIAGBUNDLE407_SECTIONS * JR_DIAGBUNDLE407_SECTION_DESC_SIZE;
@@ -243,35 +251,45 @@ static void test_missing_sections_and_validation_errors(void)
     size_t length = 0;
 
     /* Missing section list entry, duplicate, unknown, empty and null data. */
-    assert(jr_diagbundle407_encode(sections, 3, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(sections, JR_DIAGBUNDLE407_SECTIONS - 1u,
+                                   1, 1, blob, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_ERR_SECTION);
     assert(length == 0);
-    struct jr_diagbundle407_section bad[4];
+    struct jr_diagbundle407_section bad[JR_DIAGBUNDLE407_SECTIONS];
     memcpy(bad, sections, sizeof bad);
     bad[3].type = JR_DIAGBUNDLE407_SECTION_STATUS;
-    assert(jr_diagbundle407_encode(bad, 4, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(bad, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_ERR_SECTION);
     memcpy(bad, sections, sizeof bad);
     bad[1].type = 9;
-    assert(jr_diagbundle407_encode(bad, 4, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(bad, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_ERR_SECTION);
     memcpy(bad, sections, sizeof bad);
     bad[2].length = 0;
-    assert(jr_diagbundle407_encode(bad, 4, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(bad, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_ERR_SECTION);
     memcpy(bad, sections, sizeof bad);
     bad[0].data = NULL;
-    assert(jr_diagbundle407_encode(bad, 4, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(bad, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_ERR_SECTION);
-    assert(jr_diagbundle407_encode(NULL, 4, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(NULL, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_ERR_INPUT);
-    assert(jr_diagbundle407_encode(sections, 4, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(sections, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, sizeof blob,
                                    NULL) == JR_DIAGBUNDLE407_ERR_INPUT);
-    assert(jr_diagbundle407_encode(sections, 4, 1, 1, NULL, sizeof blob,
+    assert(jr_diagbundle407_encode(sections, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   NULL, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_ERR_INPUT);
-    assert(jr_diagbundle407_encode(sections, 4, 1, 1, blob, 64,
+    assert(jr_diagbundle407_encode(sections, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, 64,
                                    &length) == JR_DIAGBUNDLE407_ERR_SIZE);
-    assert(jr_diagbundle407_encode(sections, 4, 1, 1, blob, sizeof blob,
+    assert(jr_diagbundle407_encode(sections, JR_DIAGBUNDLE407_SECTIONS, 1, 1,
+                                   blob, sizeof blob,
                                    &length) == JR_DIAGBUNDLE407_OK);
     size_t total = length;
 
@@ -334,7 +352,8 @@ static void test_export_and_file_errors(void)
     struct jr_diagbundle407_section sections[
         JR_DIAGBUNDLE407_SECTIONS];
     fill_sections(sections);
-    assert(jr_diagbundle407_export(&bundle, sections, 4, 0x55667788u, 1,
+    assert(jr_diagbundle407_export(&bundle, sections,
+                                   JR_DIAGBUNDLE407_SECTIONS, 0x55667788u, 1,
                                    "settings.bak.diag") ==
            JR_DIAGBUNDLE407_OK);
     assert(f.open_calls == 1 && f.write_calls == 1 &&
@@ -349,7 +368,9 @@ static void test_export_and_file_errors(void)
            jr_diagbundle407_result(&bundle) == JR_DIAGBUNDLE407_OK);
 
     /* Missing section is rejected before opening the USB file. */
-    assert(jr_diagbundle407_export(&bundle, sections, 3, 0x55667788u, 1,
+    assert(jr_diagbundle407_export(&bundle, sections,
+                                   JR_DIAGBUNDLE407_SECTIONS - 1u,
+                                   0x55667788u, 1,
                                    "settings.bak.diag") ==
            JR_DIAGBUNDLE407_ERR_SECTION);
     assert(f.open_calls == 1 && f.write_calls == 1 &&
@@ -359,22 +380,28 @@ static void test_export_and_file_errors(void)
            JR_DIAGBUNDLE407_ERR_SECTION);
 
     /* Invalid arguments. */
-    assert(jr_diagbundle407_export(NULL, sections, 4, 0, 1,
+    assert(jr_diagbundle407_export(NULL, sections, JR_DIAGBUNDLE407_SECTIONS,
+                                   0, 1,
                                    "settings.bak.diag") ==
            JR_DIAGBUNDLE407_ERR_INPUT);
-    assert(jr_diagbundle407_export(&bundle, NULL, 4, 0, 1,
+    assert(jr_diagbundle407_export(&bundle, NULL, JR_DIAGBUNDLE407_SECTIONS,
+                                   0, 1,
                                    "settings.bak.diag") ==
            JR_DIAGBUNDLE407_ERR_INPUT);
-    assert(jr_diagbundle407_export(&bundle, sections, 4, 0, 1, NULL) ==
+    assert(jr_diagbundle407_export(&bundle, sections,
+                                   JR_DIAGBUNDLE407_SECTIONS, 0, 1,
+                                   NULL) ==
            JR_DIAGBUNDLE407_ERR_INPUT);
-    assert(jr_diagbundle407_export(&bundle, sections, 4, 0, 1, "") ==
+    assert(jr_diagbundle407_export(&bundle, sections,
+                                   JR_DIAGBUNDLE407_SECTIONS, 0, 1, "") ==
            JR_DIAGBUNDLE407_ERR_INPUT);
     assert(f.open_calls == 1 && bundle.errors == 4 &&
            jr_diagbundle407_result(&bundle) ==
            JR_DIAGBUNDLE407_ERR_INPUT);
 
     f.open_fail = 1;
-    assert(jr_diagbundle407_export(&bundle, sections, 4, 0, 1,
+    assert(jr_diagbundle407_export(&bundle, sections,
+                                   JR_DIAGBUNDLE407_SECTIONS, 0, 1,
                                    "settings.bak.diag") ==
            JR_DIAGBUNDLE407_ERR_FILE);
     assert(f.open_calls == 2 && f.write_calls == 1 &&
@@ -385,7 +412,8 @@ static void test_export_and_file_errors(void)
     f.open_fail = 0;
 
     f.write_fail = 1;
-    assert(jr_diagbundle407_export(&bundle, sections, 4, 0, 1,
+    assert(jr_diagbundle407_export(&bundle, sections,
+                                   JR_DIAGBUNDLE407_SECTIONS, 0, 1,
                                    "settings.bak.diag") ==
            JR_DIAGBUNDLE407_ERR_FILE);
     assert(f.open_calls == 3 && f.write_calls == 2 &&
@@ -395,7 +423,8 @@ static void test_export_and_file_errors(void)
            JR_DIAGBUNDLE407_ERR_FILE);
     f.write_fail = 0;
 
-    assert(jr_diagbundle407_export(&bundle, sections, 4, 0, 1,
+    assert(jr_diagbundle407_export(&bundle, sections,
+                                   JR_DIAGBUNDLE407_SECTIONS, 0, 1,
                                    "settings.bak.diag") ==
            JR_DIAGBUNDLE407_OK);
     assert(bundle.exports == 2 && bundle.errors == 6 &&
