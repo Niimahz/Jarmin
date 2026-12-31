@@ -6722,7 +6722,7 @@ static void test_status_screen_dashboard_monitor(void)
     assert(!strcmp(
         a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
         "ok T=1000ms tr=1 e=0"));
-    assert(f.usb_route_calls == 3 && f.usb_cfg_writes == 0 &&
+    assert(f.usb_route_calls == 4 && f.usb_cfg_writes == 0 &&
            f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0 &&
            !f.usb_board_dev.owned);
     assert(f.rear == rear && f.rear_set_calls == rear_sets &&
@@ -6734,7 +6734,7 @@ static void test_status_screen_dashboard_monitor(void)
     assert(a.port_monitor[0].probes == 3 &&
            a.port_monitor[0].transitions == 1 &&
            a.port_monitor[0].healthy == 1);
-    assert(f.usb_route_calls == 4);
+    assert(f.usb_route_calls == 6);
     assert(!strcmp(
         a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
         "ok T=1000ms tr=1 e=0"));
@@ -6754,7 +6754,7 @@ static void test_status_screen_dashboard_monitor(void)
     assert(!strcmp(
         a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
         "route error T=2000ms tr=2 e=1"));
-    assert(f.usb_route_calls == 5 && f.usb_cfg_writes == 0 &&
+    assert(f.usb_route_calls == 8 && f.usb_cfg_writes == 0 &&
            f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0 &&
            !f.usb_board_dev.owned);
     assert(f.rear == rear && f.rear_set_calls == rear_sets &&
@@ -6768,7 +6768,7 @@ static void test_status_screen_dashboard_monitor(void)
     assert(!strcmp(
         a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
         "route error T=2000ms tr=2 e=1"));
-    assert(f.usb_route_calls == 6);
+    assert(f.usb_route_calls == 10);
 
     /* Recovery keeps the error counter and updates result/time. */
     f.usb_route_fail = 0;
@@ -6786,7 +6786,7 @@ static void test_status_screen_dashboard_monitor(void)
     assert(!strcmp(
         a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
         "ok T=3000ms tr=3 e=1"));
-    assert(f.usb_route_calls == 7 && f.usb_cfg_writes == 0 &&
+    assert(f.usb_route_calls == 12 && f.usb_cfg_writes == 0 &&
            f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0 &&
            !f.usb_board_dev.owned);
     assert(f.rear == rear && f.rear_set_calls == rear_sets &&
@@ -6821,6 +6821,185 @@ static void test_status_screen_dashboard_monitor(void)
     assert(!strcmp(
         a.statusscreen.detail[JR_STATUSSCREEN407_CARD_USB_DASHBOARD],
         "dashboard unavailable"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
+static void test_status_screen_front_monitor(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+
+    /* With the periodic monitor active the FRONT/USB card shows the slot 1
+     * last result, check time and transition/error counters; REFRESH performs
+     * a read-only probe without changing USB role or OEM state. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.dashboard_monitor_enabled && a.statusscreen_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    int stage = jr_oem407_stage(&a.oem);
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[1].state == JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(a.port_monitor[1].probes == 1 &&
+           a.port_monitor[1].transitions == 1 &&
+           a.port_monitor[1].healthy == 1 &&
+           a.port_monitor[1].have_sample &&
+           a.port_monitor[1].last_ms == 1000);
+    assert(f.usb_route_calls == 2);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(a.port_monitor[1].probes == 2 &&
+           a.port_monitor[1].transitions == 1 &&
+           a.port_monitor[1].healthy == 1 &&
+           a.port_monitor[1].last_ms == 1000);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_FRONT_USB] ==
+           JR_STATUSSCREEN407_OK);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "ok T=1000ms tr=1 e=0"));
+    assert(f.usb_route_calls == 4 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    int rx = a.statusscreen.refresh_x + a.statusscreen.refresh_w / 2;
+    int ry = a.statusscreen.refresh_y + a.statusscreen.refresh_h / 2;
+    status_screen_tap(rx, ry);
+    assert(a.port_monitor[1].probes == 3 &&
+           a.port_monitor[1].transitions == 1 &&
+           a.port_monitor[1].healthy == 1);
+    assert(f.usb_route_calls == 6);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_FRONT_USB] ==
+           JR_STATUSSCREEN407_OK);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "ok T=1000ms tr=1 e=0"));
+
+    /* Front route error is shown red with its counters and check time while
+     * the dashboard port remains healthy. */
+    f.usb_route_fail_slot[1] = 1;
+    f.display_now = 2000;
+    status_screen_tap(rx, ry);
+    assert(a.port_monitor[1].state ==
+           JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(a.port_monitor[1].probes == 4 &&
+           a.port_monitor[1].transitions == 2 &&
+           a.port_monitor[1].route_errors == 1 &&
+           a.port_monitor[1].last_ms == 2000);
+    assert(a.port_monitor[0].state ==
+           JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(a.port_monitor[0].transitions == 1 &&
+           a.port_monitor[0].route_errors == 0);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_FRONT_USB] ==
+           JR_STATUSSCREEN407_ERROR);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "route error T=2000ms tr=2 e=1"));
+    assert(f.usb_route_calls == 8 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    /* Repeated identical state: probe count rises, counters do not. */
+    status_screen_tap(rx, ry);
+    assert(a.port_monitor[1].probes == 5 &&
+           a.port_monitor[1].transitions == 2 &&
+           a.port_monitor[1].route_errors == 1);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "route error T=2000ms tr=2 e=1"));
+    assert(f.usb_route_calls == 10);
+
+    /* Recovery keeps the error counter and updates result/time. */
+    f.usb_route_fail_slot[1] = 0;
+    f.display_now = 3000;
+    status_screen_tap(rx, ry);
+    assert(a.port_monitor[1].state ==
+           JR_ASSEMBLY407_DASHBOARD_HEALTHY);
+    assert(a.port_monitor[1].probes == 6 &&
+           a.port_monitor[1].transitions == 3 &&
+           a.port_monitor[1].healthy == 2 &&
+           a.port_monitor[1].route_errors == 1 &&
+           a.port_monitor[1].last_ms == 3000);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_FRONT_USB] ==
+           JR_STATUSSCREEN407_OK);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "ok T=3000ms tr=3 e=1"));
+    assert(f.usb_route_calls == 12 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Monitor disabled: the FRONT/USB card keeps its existing live status
+     * behaviour and the front monitor counters stay untouched. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.dashboard_monitor_ms = 0;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.dashboard_monitor_enabled && a.statusscreen_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    f.usb_route_calls = 0;
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(a.port_monitor[1].probes == 0 &&
+           a.port_monitor[1].transitions == 0);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_FRONT_USB] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "no phone"));
+    assert(f.usb_route_calls == 1 && f.usb_cfg_writes == 0 &&
+           f.usb_pulls == 0 && f.usb_drains == 0 && f.usb_restores == 0);
+    rx = a.statusscreen.refresh_x + a.statusscreen.refresh_w / 2;
+    ry = a.statusscreen.refresh_y + a.statusscreen.refresh_h / 2;
+    status_screen_tap(rx, ry);
+    assert(a.port_monitor[1].probes == 0 &&
+           a.port_monitor[1].transitions == 0);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "no phone"));
+    assert(f.usb_route_calls == 2);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing platform clock also keeps the monitor disabled and preserves
+     * the existing FRONT/USB card behaviour. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.display_time_ms = NULL;
+    ops.backlight = NULL;
+    ops.backlight_normal = 0;
+    ops.backlight_dim = 0;
+    ops.idle_dim_ms = 0;
+    ops.idle_off_ms = 0;
+    ops.ambient_read = NULL;
+    ops.ambient_min = 0;
+    ops.ambient_max = 0;
+    ops.dashboard_monitor_ms = 1000;
+    ops.status_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.dashboard_monitor_enabled && a.statusscreen_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    assert(jr_assembly407_status_screen_open(&a) == 1);
+    assert(a.port_monitor[1].probes == 0 &&
+           a.port_monitor[1].transitions == 0);
+    assert(a.statusscreen.level[JR_STATUSSCREEN407_CARD_FRONT_USB] ==
+           JR_STATUSSCREEN407_UNKNOWN);
+    assert(!strcmp(a.statusscreen.detail[JR_STATUSSCREEN407_CARD_FRONT_USB],
+                   "no phone"));
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
@@ -9458,6 +9637,7 @@ int main(void)
     test_status_screen();
     test_status_screen_dashboard_card();
     test_status_screen_dashboard_monitor();
+    test_status_screen_front_monitor();
     test_status_report_export();
     test_usbdiag_screen();
     test_usbdiag_report_export();

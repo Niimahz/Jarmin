@@ -749,34 +749,42 @@ static int status_dashboard_state_level(int state)
     }
 }
 
+static void status_port_monitor_card(
+    struct jr_assembly407 *a, unsigned port, unsigned card,
+    struct jr_statusscreen407_snapshot *out)
+{
+    uint32_t now = platform_dashboard_time_ms(a);
+    dashboard_monitor_probe_port(a, port, now);
+    const struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
+    char detail[JR_STATUSSCREEN407_DETAIL_MAX];
+    detail[0] = 0;
+    size_t used = 0;
+    status_append_text(detail, sizeof detail, &used,
+                       status_dashboard_state_name(m->state));
+    status_append_text(detail, sizeof detail, &used, " T=");
+    if (m->have_sample) {
+        status_append_uint(detail, sizeof detail, &used,
+                           (unsigned)m->last_ms);
+        status_append_text(detail, sizeof detail, &used, "ms");
+    } else {
+        status_append_text(detail, sizeof detail, &used, "--");
+    }
+    status_append_text(detail, sizeof detail, &used, " tr=");
+    status_append_uint(detail, sizeof detail, &used, m->transitions);
+    unsigned errors = m->route_errors + m->generation_mismatches +
+        m->not_ready + m->io_errors + m->unavailable;
+    status_append_text(detail, sizeof detail, &used, " e=");
+    status_append_uint(detail, sizeof detail, &used, errors);
+    status_card_set(out, card, status_dashboard_state_level(m->state),
+                    detail);
+}
+
 static void status_usb_dashboard_card(
     struct jr_assembly407 *a, struct jr_statusscreen407_snapshot *out)
 {
     if (a && a->active && a->dashboard_monitor_enabled) {
-        uint32_t now = platform_dashboard_time_ms(a);
-        dashboard_monitor_probe_port(a, 0, now);
-        const struct jr_assembly407_port_monitor *m = &a->port_monitor[0];
-        char detail[JR_STATUSSCREEN407_DETAIL_MAX];
-        detail[0] = 0;
-        size_t used = 0;
-        status_append_text(detail, sizeof detail, &used,
-                           status_dashboard_state_name(m->state));
-        status_append_text(detail, sizeof detail, &used, " T=");
-        if (m->have_sample) {
-            status_append_uint(detail, sizeof detail, &used,
-                               (unsigned)m->last_ms);
-            status_append_text(detail, sizeof detail, &used, "ms");
-        } else {
-            status_append_text(detail, sizeof detail, &used, "--");
-        }
-        status_append_text(detail, sizeof detail, &used, " tr=");
-        status_append_uint(detail, sizeof detail, &used, m->transitions);
-        unsigned errors = m->route_errors + m->generation_mismatches +
-            m->not_ready + m->io_errors + m->unavailable;
-        status_append_text(detail, sizeof detail, &used, " e=");
-        status_append_uint(detail, sizeof detail, &used, errors);
-        status_card_set(out, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
-                        status_dashboard_state_level(m->state), detail);
+        status_port_monitor_card(a, 0, JR_STATUSSCREEN407_CARD_USB_DASHBOARD,
+                                 out);
         return;
     }
     if (!a || !a->ops || !a->ops->usb_board) {
@@ -939,7 +947,10 @@ static int status_screen_collect(void *ctx,
                         JR_STATUSSCREEN407_OK, "ready");
     }
 
-    if (health) {
+    if (a && a->active && a->dashboard_monitor_enabled) {
+        status_port_monitor_card(a, 1, JR_STATUSSCREEN407_CARD_FRONT_USB,
+                                 out);
+    } else if (health) {
         if (health->route == JR_FRONT_CARPLAY) {
             status_card_set(out, JR_STATUSSCREEN407_CARD_FRONT_USB,
                             JR_STATUSSCREEN407_OK, "carplay");
