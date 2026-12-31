@@ -125,6 +125,10 @@ static const char *event_type_name(unsigned type)
         return "USB DIAG REPORT OK";
     case JR_EVENTLOG407_EVENT_USBDIAG_REPORT_ERROR:
         return "USB DIAG REPORT ERROR";
+    case JR_EVENTLOG407_EVENT_DIAG_BUNDLE_OK:
+        return "DIAG BUNDLE OK";
+    case JR_EVENTLOG407_EVENT_DIAG_BUNDLE_ERROR:
+        return "DIAG BUNDLE ERROR";
     default: return "EVENT";
     }
 }
@@ -146,6 +150,7 @@ static int event_severity(unsigned type, int32_t code)
     case JR_EVENTLOG407_EVENT_STATUS_REPORT_ERROR:
     case JR_EVENTLOG407_EVENT_SELFTEST_REPORT_ERROR:
     case JR_EVENTLOG407_EVENT_USBDIAG_REPORT_ERROR:
+    case JR_EVENTLOG407_EVENT_DIAG_BUNDLE_ERROR:
         return SEVERITY_ERROR;
     case JR_EVENTLOG407_EVENT_IPHONE_CONNECT:
     case JR_EVENTLOG407_EVENT_SETTINGS_BACKUP_OK:
@@ -155,6 +160,7 @@ static int event_severity(unsigned type, int32_t code)
     case JR_EVENTLOG407_EVENT_STATUS_REPORT_OK:
     case JR_EVENTLOG407_EVENT_SELFTEST_REPORT_OK:
     case JR_EVENTLOG407_EVENT_USBDIAG_REPORT_OK:
+    case JR_EVENTLOG407_EVENT_DIAG_BUNDLE_OK:
         return SEVERITY_INFO;
     case JR_EVENTLOG407_EVENT_SETTINGS_RESTORE_OK:
         return code ? SEVERITY_WARN : SEVERITY_INFO;

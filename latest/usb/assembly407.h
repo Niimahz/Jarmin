@@ -30,6 +30,7 @@
 #include "usbdiagscreen407.h"
 #include "usbdiagreport407.h"
 #include "displaytestscreen407.h"
+#include "diagbundle407.h"
 #include "target407.h"
 
 struct jr_chain_health;
@@ -347,6 +348,7 @@ struct jr_assembly407 {
     int statusreport_enabled;
     int selftestreport_enabled;
     int usbdiagreport_enabled;
+    int diagbundle_enabled;
     int selftest_last_valid;
     struct jr_assembly407_selftest_snapshot selftest_last;
     int dashboard_monitor_enabled;
@@ -391,6 +393,7 @@ struct jr_assembly407 {
     struct jr_statusreport407 statusreport;
     struct jr_selftestreport407 selftestreport;
     struct jr_usbdiagreport407 usbdiagreport;
+    struct jr_diagbundle407 diagbundle;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
     struct jr_backupscreen407 backupscreen;
@@ -416,6 +419,7 @@ struct jr_assembly407 {
     struct jr_statusreport407_ops statusreport_ops;
     struct jr_selftestreport407_ops selftestreport_ops;
     struct jr_usbdiagreport407_ops usbdiagreport_ops;
+    struct jr_diagbundle407_ops diagbundle_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
     struct jr_backupscreen407_ops backupscreen_ops;
@@ -538,6 +542,19 @@ int jr_assembly407_selftest_export_result(const struct jr_assembly407 *);
 /* Clear status message: "disabled", "usb not configured", "ok",
  * "invalid-input" or "usb-file-error". */
 const char *jr_assembly407_selftest_export_message(
+    const struct jr_assembly407 *);
+/* Export the complete diagnostic bundle (device status report, headless
+ * self-test snapshot, both-port USB diagnostics report and event log snapshot)
+ * as one versioned CRC32 package next to backup_path through the existing USB
+ * file callbacks. Returns 1 when written, 0 on USB file error, -1 when
+ * inactive, the path/file callbacks are unavailable or a section is missing.
+ * Never changes the USB role or OEM state. */
+int jr_assembly407_diag_export(struct jr_assembly407 *);
+int jr_assembly407_diag_export_result(const struct jr_assembly407 *);
+/* Clear status message: "disabled", "usb not configured", "ok",
+ * "invalid-input", "missing-section", "usb-file-error" or another specific
+ * bundle result name. */
+const char *jr_assembly407_diag_export_message(
     const struct jr_assembly407 *);
 int jr_assembly407_backup_screen_open(struct jr_assembly407 *);
 int jr_assembly407_backup_screen_close(struct jr_assembly407 *);

@@ -168,6 +168,15 @@ static void usbdiag_report_event(struct jr_assembly407 *a, int result)
                       result);
 }
 
+static void diag_bundle_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_DIAGBUNDLE407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_DIAG_BUNDLE_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_DIAG_BUNDLE_ERROR, result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -987,6 +996,42 @@ static void status_report_fill(const struct jr_assembly407 *a,
         }
         out->detail[card][n] = 0;
     }
+}
+
+static void status_report_fill_snapshot(
+    const struct jr_statusscreen407_snapshot *snap, uint32_t updated_ms,
+    int have_time, struct jr_statusreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    out->updated_ms = updated_ms;
+    out->have_time = have_time ? 1 : 0;
+    out->overall = JR_STATUSSCREEN407_UNKNOWN;
+    if (!snap) return;
+    int any_ok = 0, any_unknown = 0, any_warn = 0, any_error = 0;
+    for (unsigned card = 0; card < JR_STATUSSCREEN407_CARDS; card++) {
+        int level = snap->level[card];
+        out->level[card] = level;
+        size_t n = 0;
+        while (snap->detail[card][n] &&
+               n + 1 < JR_STATUSSCREEN407_DETAIL_MAX) {
+            out->detail[card][n] = snap->detail[card][n];
+            n++;
+        }
+        out->detail[card][n] = 0;
+        if (level == JR_STATUSSCREEN407_ERROR) any_error = 1;
+        else if (level == JR_STATUSSCREEN407_WARN) any_warn = 1;
+        else if (level == JR_STATUSSCREEN407_UNKNOWN) any_unknown = 1;
+        else any_ok = 1;
+    }
+    if (any_error)
+        out->overall = JR_STATUSSCREEN407_ERROR;
+    else if (any_warn)
+        out->overall = JR_STATUSSCREEN407_WARN;
+    else if (any_unknown)
+        out->overall = any_ok ? JR_STATUSSCREEN407_WARN :
+            JR_STATUSSCREEN407_UNKNOWN;
+    else
+        out->overall = JR_STATUSSCREEN407_OK;
 }
 
 static int status_screen_export(void *ctx)
@@ -3546,6 +3591,20 @@ static int prepare_usbdiagreport(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_diagbundle(struct jr_assembly407 *a,
+                              const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_diagbundle407_ops *o = &a->diagbundle_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_diagbundle407_init(&a->diagbundle, o) == 0)
+        a->diagbundle_enabled = 1;
+    return 1;
+}
+
 static int prepare_autobackup(struct jr_assembly407 *a,
                               const struct jr_assembly407_ops *ops)
 {
@@ -3803,6 +3862,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_usbdiagreport(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
                     "assembly-usbdiag-report");
+    if (!prepare_diagbundle(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-diag-bundle");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))
@@ -4586,6 +4648,113 @@ const char *jr_assembly407_selftest_export_message(
         return "usb not configured";
     return jr_selftestreport407_result_name(
         jr_selftestreport407_result(&a->selftestreport));
+}
+
+int jr_assembly407_diag_export(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->diagbundle_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        diag_bundle_event(a, JR_DIAGBUNDLE407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_DIAGBUNDLE407_PATH_MAX];
+    if (!jr_diagbundle407_path(a->ops->backup_path, path, sizeof path)) {
+        diag_bundle_event(a, JR_DIAGBUNDLE407_ERR_INPUT);
+        return -1;
+    }
+    int have_time = screen_clock_configured(a->ops) ? 1 : 0;
+    uint32_t now = have_time ? platform_selftest_time_ms(a) : 0;
+    struct jr_diagbundle407_section sections[JR_DIAGBUNDLE407_SECTIONS];
+    clear_bytes(sections, sizeof sections);
+    unsigned count = 0;
+
+    uint8_t status_blob[JR_STATUSREPORT407_PACKAGE_SIZE];
+    size_t status_len = 0;
+    struct jr_statusscreen407_snapshot status_snap;
+    if (status_screen_collect(a, &status_snap)) {
+        struct jr_statusreport407_data data;
+        status_report_fill_snapshot(&status_snap, now, have_time, &data);
+        if (jr_statusreport407_encode(&data, status_blob,
+                                      sizeof status_blob,
+                                      &status_len) ==
+                JR_STATUSREPORT407_OK && status_len) {
+            sections[count].type = JR_DIAGBUNDLE407_SECTION_STATUS;
+            sections[count].data = status_blob;
+            sections[count].length = status_len;
+            count++;
+        }
+    }
+
+    uint8_t selftest_blob[JR_SELFTESTREPORT407_PACKAGE_SIZE];
+    size_t selftest_len = 0;
+    struct jr_assembly407_selftest_snapshot selftest_snap;
+    if (jr_assembly407_selftest_snapshot(a, &selftest_snap)) {
+        struct jr_selftestreport407_data data;
+        selftest_report_fill_snapshot(&selftest_snap, &data);
+        if (jr_selftestreport407_encode(&data, selftest_blob,
+                                        sizeof selftest_blob,
+                                        &selftest_len) ==
+                JR_SELFTESTREPORT407_OK && selftest_len) {
+            sections[count].type = JR_DIAGBUNDLE407_SECTION_SELFTEST;
+            sections[count].data = selftest_blob;
+            sections[count].length = selftest_len;
+            count++;
+        }
+    }
+
+    uint8_t usbdiag_blob[JR_USBDIAGREPORT407_PACKAGE_SIZE];
+    size_t usbdiag_len = 0;
+    struct jr_usbdiagreport407_data usbdiag;
+    clear_bytes(&usbdiag, sizeof usbdiag);
+    usbdiag.checked_ms = now;
+    usbdiag.have_time = have_time;
+    for (unsigned slot = 0; slot < JR_USBDIAGSCREEN407_PORTS; slot++)
+        usbdiag_fill_port(a, &usbdiag.ports[slot], slot);
+    if (jr_usbdiagreport407_encode(&usbdiag, usbdiag_blob,
+                                   sizeof usbdiag_blob, &usbdiag_len) ==
+            JR_USBDIAGREPORT407_OK && usbdiag_len) {
+        sections[count].type = JR_DIAGBUNDLE407_SECTION_USBDIAG;
+        sections[count].data = usbdiag_blob;
+        sections[count].length = usbdiag_len;
+        count++;
+    }
+
+    uint8_t eventlog_blob[JR_EVENTLOG407_PACKAGE_MAX_SIZE];
+    size_t eventlog_len = 0;
+    if (a->eventlog_enabled &&
+        jr_eventlog407_export(&a->eventlog, eventlog_blob,
+                              sizeof eventlog_blob, &eventlog_len) ==
+            JR_EVENTLOG407_PACKAGE_OK && eventlog_len) {
+        sections[count].type = JR_DIAGBUNDLE407_SECTION_EVENTLOG;
+        sections[count].data = eventlog_blob;
+        sections[count].length = eventlog_len;
+        count++;
+    }
+
+    int result = jr_diagbundle407_export(&a->diagbundle, sections, count,
+                                         now, have_time, path);
+    diag_bundle_event(a, result);
+    if (result == JR_DIAGBUNDLE407_OK) return 1;
+    return result == JR_DIAGBUNDLE407_ERR_FILE ? 0 : -1;
+}
+
+int jr_assembly407_diag_export_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->diagbundle_enabled)
+        return JR_DIAGBUNDLE407_ERR_INPUT;
+    return jr_diagbundle407_result(&a->diagbundle);
+}
+
+const char *jr_assembly407_diag_export_message(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    if (!a->diagbundle_enabled || !a->ops ||
+        !text_present(a->ops->backup_path))
+        return "usb not configured";
+    return jr_diagbundle407_result_name(
+        jr_diagbundle407_result(&a->diagbundle));
 }
 
 int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)

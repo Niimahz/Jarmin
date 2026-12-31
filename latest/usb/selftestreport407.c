@@ -101,30 +101,29 @@ static void put_reason(uint8_t *dst, const char *reason)
     dst[n] = 0;
 }
 
-int jr_selftestreport407_export(struct jr_selftestreport407 *r,
-                                const struct jr_selftestreport407_data *data,
-                                const char *path)
+int jr_selftestreport407_encode(const struct jr_selftestreport407_data *data,
+                                uint8_t *out, size_t cap, size_t *length)
 {
-    if (!r || !r->active || !r->ops || !data || !text_present(path))
-        return fail(r, JR_SELFTESTREPORT407_ERR_INPUT);
+    if (length) *length = 0;
+    if (!data || !out || !length || cap < JR_SELFTESTREPORT407_PACKAGE_SIZE)
+        return JR_SELFTESTREPORT407_ERR_INPUT;
     if (!valid_status(data->overall) ||
         !valid_status(data->dashboard_status))
-        return fail(r, JR_SELFTESTREPORT407_ERR_INPUT);
+        return JR_SELFTESTREPORT407_ERR_INPUT;
     for (unsigned i = 0; i < JR_SELFTEST407_ROWS; i++)
         if (!valid_status(data->row_status[i]))
-            return fail(r, JR_SELFTESTREPORT407_ERR_INPUT);
-    uint8_t blob[JR_SELFTESTREPORT407_PACKAGE_SIZE];
-    clear_bytes(blob, sizeof blob);
-    blob[0] = 'J';
-    blob[1] = 'S';
-    blob[2] = 'T';
-    blob[3] = '1';
-    blob[4] = JR_SELFTESTREPORT407_VERSION;
-    blob[5] = JR_SELFTEST407_ROWS;
-    blob[6] = JR_SELFTEST407_REASON_MAX;
-    blob[7] = data->have_time ? 1 : 0;
-    put_u32(blob + 8, data->updated_ms);
-    uint8_t *body = blob + JR_SELFTESTREPORT407_HEADER_SIZE;
+            return JR_SELFTESTREPORT407_ERR_INPUT;
+    clear_bytes(out, JR_SELFTESTREPORT407_PACKAGE_SIZE);
+    out[0] = 'J';
+    out[1] = 'S';
+    out[2] = 'T';
+    out[3] = '1';
+    out[4] = JR_SELFTESTREPORT407_VERSION;
+    out[5] = JR_SELFTEST407_ROWS;
+    out[6] = JR_SELFTEST407_REASON_MAX;
+    out[7] = data->have_time ? 1 : 0;
+    put_u32(out + 8, data->updated_ms);
+    uint8_t *body = out + JR_SELFTESTREPORT407_HEADER_SIZE;
     body[0] = (uint8_t)data->overall;
     put_u32(body + 1, (uint32_t)data->error_count);
     body[5] = (uint8_t)data->dashboard_status;
@@ -137,14 +136,29 @@ int jr_selftestreport407_export(struct jr_selftestreport407 *r,
         put_reason(entry + 5, data->row_reason[row]);
     }
     uint32_t crc = 0xffffffffu;
-    crc = crc32_update(crc, blob, 12);
+    crc = crc32_update(crc, out, 12);
     crc = crc32_update(crc, body,
                        JR_SELFTESTREPORT407_PACKAGE_SIZE -
                        JR_SELFTESTREPORT407_HEADER_SIZE);
-    put_u32(blob + 12, crc ^ 0xffffffffu);
+    put_u32(out + 12, crc ^ 0xffffffffu);
+    *length = JR_SELFTESTREPORT407_PACKAGE_SIZE;
+    return JR_SELFTESTREPORT407_OK;
+}
+
+int jr_selftestreport407_export(struct jr_selftestreport407 *r,
+                                const struct jr_selftestreport407_data *data,
+                                const char *path)
+{
+    if (!r || !r->active || !r->ops || !data || !text_present(path))
+        return fail(r, JR_SELFTESTREPORT407_ERR_INPUT);
+    uint8_t blob[JR_SELFTESTREPORT407_PACKAGE_SIZE];
+    size_t length = 0;
+    if (jr_selftestreport407_encode(data, blob, sizeof blob, &length) !=
+        JR_SELFTESTREPORT407_OK)
+        return fail(r, JR_SELFTESTREPORT407_ERR_INPUT);
     if (!r->ops->open_write(r->ops->ctx, path))
         return fail(r, JR_SELFTESTREPORT407_ERR_FILE);
-    int ok = r->ops->write(r->ops->ctx, blob, sizeof blob) == 1;
+    int ok = r->ops->write(r->ops->ctx, blob, length) == 1;
     r->ops->close_write(r->ops->ctx);
     if (!ok) return fail(r, JR_SELFTESTREPORT407_ERR_FILE);
     r->exports++;

@@ -48,6 +48,9 @@ int jr_usbdiagreport407_init(struct jr_usbdiagreport407 *,
                              const struct jr_usbdiagreport407_ops *);
 /* Derive the report path next to the settings backup path. */
 int jr_usbdiagreport407_path(const char *backup_path, char *out, size_t cap);
+/* Encode the versioned CRC32 report package into a caller buffer. */
+int jr_usbdiagreport407_encode(const struct jr_usbdiagreport407_data *data,
+                               uint8_t *out, size_t cap, size_t *length);
 int jr_usbdiagreport407_export(struct jr_usbdiagreport407 *,
                                const struct jr_usbdiagreport407_data *,
                                const char *path);
