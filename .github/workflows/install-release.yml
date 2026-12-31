@@ -1,0 +1,159 @@
+name: Install Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: Version tag for the GitHub Release (for example v4.07)
+        required: true
+        default: v4.07
+      stock_media:
+        description: Path passed to check.sh and make-release.sh as the stock media image (default stock.iso in latest/)
+        required: false
+        default: ''
+      firmware_zip:
+        description: Path passed to check.sh and make-release.sh as the newer CPU0 firmware ZIP (default firmware.zip)
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish install release
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install toolchains and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-sh-elf gcc-arm-none-eabi
+          python -m pip install --upgrade pip
+          python -m pip install unicorn pyelftools capstone
+      - name: Fetch private build inputs
+        working-directory: latest
+        env:
+          JR_PRIVATE_INPUTS_REPO: ${{ vars.JR_PRIVATE_INPUTS_REPO }}
+          JR_PRIVATE_INPUTS_REF: ${{ vars.JR_PRIVATE_INPUTS_REF }}
+          JR_PRIVATE_INPUTS_ASSET: ${{ vars.JR_PRIVATE_INPUTS_ASSET }}
+          JR_PRIVATE_INPUTS_TOKEN: ${{ secrets.JR_PRIVATE_INPUTS_TOKEN }}
+        run: python3 -B test/private_inputs.py
+      - name: Build ARM receiver image
+        working-directory: latest
+        run: sh build.sh
+      - name: Run chain check
+        working-directory: latest
+        env:
+          STOCK_MEDIA: ${{ inputs.stock_media || vars.JR_STOCK_MEDIA }}
+          FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
+        run: |
+          sh check.sh "${STOCK_MEDIA:-stock.iso}" "${FIRMWARE_ZIP:-firmware.zip}"
+      - name: Build install package and release bundle
+        working-directory: latest
+        env:
+          STOCK_MEDIA: ${{ inputs.stock_media || vars.JR_STOCK_MEDIA }}
+          FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
+        run: |
+          sh make-release.sh "${STOCK_MEDIA:-stock.iso}" \
+            "${FIRMWARE_ZIP:-firmware.zip}" \
+            receiver-407-usb.LAB.elf release
+      - name: Generate release summary
+        working-directory: latest
+        env:
+          RELEASE_TAG: ${{ inputs.version_tag }}
+        run: |
+          python3 -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          import zlib
+          from pathlib import Path
+
+          root = Path('release')
+          required = (
+              'jarmin-install-50.00.07.jrm',
+              'manifest.json',
+              'SHA256SUMS',
+          )
+          missing = [name for name in required if not (root / name).is_file()]
+          if missing:
+              raise SystemExit('missing release files: ' + ', '.join(missing))
+          files = sorted(path for path in root.iterdir()
+                         if path.is_file())
+          rows = []
+          for path in files:
+              data = path.read_bytes()
+              rows.append({
+                  'name': path.name,
+                  'size': len(data),
+                  'crc32': '%08x' % (zlib.crc32(data) & 0xffffffff),
+                  'sha256': hashlib.sha256(data).hexdigest(),
+              })
+          summary = {
+              'format': 'jarmin-install-release-summary-v1',
+              'tag': os.environ.get('RELEASE_TAG', ''),
+              'commit': os.environ.get('GITHUB_SHA', ''),
+              'files': rows,
+          }
+          Path('release-summary.json').write_text(
+              json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+          lines = [
+              '## Install Release Bundle',
+              '',
+              '- Version tag: `%s`' % summary['tag'],
+              '- Commit: `%s`' % summary['commit'],
+              '',
+              '| File | Size (bytes) | CRC32 | SHA256 |',
+              '| --- | ---: | --- | --- |',
+          ]
+          for row in rows:
+              lines.append(
+                  '| `{name}` | {size} | `0x{crc32}` | `{sha256}` |'.format(
+                      **row))
+          step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if step_summary:
+              with open(step_summary, 'a', encoding='utf-8') as handle:
+                  handle.write('\n'.join(lines) + '\n\n')
+          print('\n'.join(lines))
+          PY
+      - name: Upload install release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarmin-install-release
+          path: |
+            latest/release/jarmin-install-50.00.07.jrm
+            latest/release/manifest.json
+            latest/release/SHA256SUMS
+            latest/release/jarmin-4.07-release.zip
+            latest/release/jarmin-407.bin
+            latest/release/VERSION
+            latest/release-summary.json
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        working-directory: latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.version_tag }}
+        run: |
+          set -euo pipefail
+          mapfile -t assets < <(find release -maxdepth 1 -type f | sort)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "No release files found" >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --title "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
+              --notes "Jarmin 4.07 install package built from commit $GITHUB_SHA (workflow run $GITHUB_RUN_ID)."
+          fi
