@@ -289,7 +289,9 @@ static void test_render_active_alerts(void)
     f.snap.export_valid = 0;
     f.snap.ports[0].state = 1;
     f.snap.ports[0].flapping = 0;
+    f.snap.ports[0].export_valid = 0;
     f.snap.ports[1].state = 1;
+    f.snap.ports[1].export_valid = 0;
     f.snap.ports[1].last_alert[0] = 0;
     f.snap.alert_count = 0;
     f.now = 7000;
