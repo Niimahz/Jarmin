@@ -29,6 +29,7 @@
 #include "statusreport407.h"
 #include "usbdiagscreen407.h"
 #include "usbdiagreport407.h"
+#include "displaytestscreen407.h"
 #include "target407.h"
 
 struct jr_chain_health;
@@ -63,7 +64,8 @@ enum jr_assembly407_error {
     JR_ASSEMBLY407_ERR_EVENTLOG_SCREEN = -30,
     JR_ASSEMBLY407_ERR_STATUS_SCREEN = -31,
     JR_ASSEMBLY407_ERR_TARGET = -32,
-    JR_ASSEMBLY407_ERR_USBDIAG_SCREEN = -33
+    JR_ASSEMBLY407_ERR_USBDIAG_SCREEN = -33,
+    JR_ASSEMBLY407_ERR_DISPLAYTEST_SCREEN = -34
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -264,6 +266,10 @@ struct jr_assembly407_ops {
      * uses JR_USBDIAGSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock is
      * available. */
     uint32_t usbdiag_screen_timeout_ms;
+    /* Optional timeout for the Display & Touch Test screen. A zero timeout
+     * uses JR_DISPLAYTESTSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock is
+     * available. */
+    uint32_t displaytest_screen_timeout_ms;
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -318,6 +324,8 @@ struct jr_assembly407 {
     uint32_t eventlog_combo_since_ms;
     int usbdiag_combo_active, usbdiag_combo_suppress;
     uint32_t usbdiag_combo_since_ms;
+    int displaytest_combo_active, displaytest_combo_suppress;
+    uint32_t displaytest_combo_since_ms;
     int backup_last_attempted, backup_last_result;
     int backup_last_have_time;
     uint32_t backup_last_ms;
@@ -333,6 +341,7 @@ struct jr_assembly407 {
     int eventlogscreen_enabled;
     int statusscreen_enabled;
     int usbdiagscreen_enabled;
+    int displaytestscreen_enabled;
     int statusreport_enabled;
     int selftestreport_enabled;
     int usbdiagreport_enabled;
@@ -376,6 +385,7 @@ struct jr_assembly407 {
     struct jr_eventlogscreen407 eventlogscreen;
     struct jr_statusscreen407 statusscreen;
     struct jr_usbdiag407 usbdiagscreen;
+    struct jr_displaytest407 displaytestscreen;
     struct jr_statusreport407 statusreport;
     struct jr_selftestreport407 selftestreport;
     struct jr_usbdiagreport407 usbdiagreport;
@@ -400,6 +410,7 @@ struct jr_assembly407 {
     struct jr_eventlogscreen407_ops eventlogscreen_ops;
     struct jr_statusscreen407_ops statusscreen_ops;
     struct jr_usbdiag407_ops usbdiagscreen_ops;
+    struct jr_displaytest407_ops displaytestscreen_ops;
     struct jr_statusreport407_ops statusreport_ops;
     struct jr_selftestreport407_ops selftestreport_ops;
     struct jr_usbdiagreport407_ops usbdiagreport_ops;
@@ -531,6 +542,14 @@ int jr_assembly407_usbdiag_screen_open(struct jr_assembly407 *);
 int jr_assembly407_usbdiag_screen_close(struct jr_assembly407 *);
 int jr_assembly407_usbdiag_screen_update(struct jr_assembly407 *);
 int jr_assembly407_usbdiag_screen_running(const struct jr_assembly407 *);
+int jr_assembly407_displaytest_screen_open(struct jr_assembly407 *);
+int jr_assembly407_displaytest_screen_close(struct jr_assembly407 *);
+int jr_assembly407_displaytest_screen_update(struct jr_assembly407 *);
+int jr_assembly407_displaytest_screen_running(const struct jr_assembly407 *);
+/* Screen availability message: "disabled" when inactive, "display
+ * unavailable" when the screen callbacks are missing, "touch callback missing"
+ * when enabled without a touch callback, otherwise "ready". */
+const char *jr_assembly407_displaytest_message(const struct jr_assembly407 *);
 int jr_assembly407_eventlog_record(struct jr_assembly407 *, unsigned type,
                                    int code);
 int jr_assembly407_eventlog_flush(struct jr_assembly407 *);
