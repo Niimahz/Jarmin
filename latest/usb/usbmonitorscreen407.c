@@ -64,6 +64,26 @@ static void draw_centered(struct jr_usbmonitorscreen407 *s, const char *text,
     o->draw_text(o->ctx, x, y, text, color, scale);
 }
 
+static void draw_button_label(struct jr_usbmonitorscreen407 *s, int x, int y,
+                              int w, const char *label, int scale)
+{
+    if (!s || !s->ops || !s->ops->draw_text || !label) return;
+    int max_chars = (w - 4) / (6 * scale);
+    if (max_chars < 1) max_chars = 1;
+    char buffer[32];
+    int n = 0;
+    while (label[n] && n < max_chars && n + 1 < (int)sizeof buffer) {
+        buffer[n] = label[n];
+        n++;
+    }
+    buffer[n] = 0;
+    if (!n) return;
+    int text_x = x + (w - n * 6 * scale) / 2;
+    if (text_x < 0) text_x = 0;
+    s->ops->draw_text(s->ops->ctx, text_x, y, buffer,
+                      JR_USBMONITORSCREEN407_WHITE, scale);
+}
+
 static const char *state_name(int state)
 {
     switch (state) {
@@ -112,17 +132,25 @@ static const char *feedback_text(int feedback)
         return "EXPORT FAILED";
     case JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE:
         return "USB NOT CONFIGURED";
+    case JR_USBMONITORSCREEN407_FEEDBACK_RESET_OK: return "COUNTERS RESET";
+    case JR_USBMONITORSCREEN407_FEEDBACK_RESET_FAILED:
+        return "RESET FAILED";
+    case JR_USBMONITORSCREEN407_FEEDBACK_RESET_UNAVAILABLE:
+        return "RESET UNAVAILABLE";
     default: return "";
     }
 }
 
 static uint32_t feedback_color(int feedback)
 {
-    if (feedback == JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_OK)
+    if (feedback == JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_OK ||
+        feedback == JR_USBMONITORSCREEN407_FEEDBACK_RESET_OK)
         return JR_USBMONITORSCREEN407_GREEN;
-    if (feedback == JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_FAILED)
+    if (feedback == JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_FAILED ||
+        feedback == JR_USBMONITORSCREEN407_FEEDBACK_RESET_FAILED)
         return JR_USBMONITORSCREEN407_RED;
-    if (feedback == JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE)
+    if (feedback == JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_UNAVAILABLE ||
+        feedback == JR_USBMONITORSCREEN407_FEEDBACK_RESET_UNAVAILABLE)
         return JR_USBMONITORSCREEN407_YELLOW;
     return JR_USBMONITORSCREEN407_GRAY;
 }
@@ -157,8 +185,8 @@ static void render(struct jr_usbmonitorscreen407 *s)
     if (actions_h > 24) actions_h = 24;
     int actions_y = footer_y - actions_h - 2;
     if (actions_y < msg_y + msg_h) actions_y = msg_y + msg_h;
-    int feedback_h = s->feedback != JR_USBMONITORSCREEN407_FEEDBACK_READY ?
-        10 : 0;
+    int feedback_h = (s->reset_pending ||
+        s->feedback != JR_USBMONITORSCREEN407_FEEDBACK_READY) ? 10 : 0;
     int cards_y = msg_y + msg_h + 2 + feedback_h;
     int available_h = actions_y - cards_y - 4;
     if (available_h < 70) available_h = 70;
@@ -185,9 +213,14 @@ static void render(struct jr_usbmonitorscreen407 *s)
     draw_centered(s, "USB Port Monitor", header_y,
                   JR_USBMONITORSCREEN407_WHITE, header_scale);
     draw_centered(s, status_message(s), msg_y, status_color(s), 1);
-    if (feedback_h)
-        draw_centered(s, feedback_text(s->feedback), msg_y + msg_h,
-                      feedback_color(s->feedback), 1);
+    if (feedback_h) {
+        if (s->reset_pending)
+            draw_centered(s, "TAP AGAIN TO CONFIRM RESET", msg_y + msg_h,
+                          JR_USBMONITORSCREEN407_YELLOW, 1);
+        else
+            draw_centered(s, feedback_text(s->feedback), msg_y + msg_h,
+                          feedback_color(s->feedback), 1);
+    }
 
     for (unsigned slot = 0; slot < JR_USBMONITORSCREEN407_PORTS; slot++) {
         const struct jr_usbmonitorscreen407_port *p = &s->snapshot.ports[slot];
@@ -334,10 +367,11 @@ static void render(struct jr_usbmonitorscreen407 *s)
     int button_gap = margin;
     if (button_gap < 4) button_gap = 4;
     int total_w = width - margin * 2;
-    int button_w = (total_w - button_gap) / 2;
+    int button_w = (total_w - button_gap * 2) / 3;
     if (button_w < 20) button_w = 20;
     int export_x = margin;
-    int refresh_x = margin + button_w + button_gap;
+    int reset_x = export_x + button_w + button_gap;
+    int refresh_x = reset_x + button_w + button_gap;
     if (refresh_x + button_w > width - margin) {
         button_w = width - margin - refresh_x;
         if (button_w < 20) button_w = 20;
@@ -346,38 +380,38 @@ static void render(struct jr_usbmonitorscreen407 *s)
     s->export_y = actions_y;
     s->export_w = button_w;
     s->export_h = actions_h;
+    s->reset_x = reset_x;
+    s->reset_y = actions_y;
+    s->reset_w = button_w;
+    s->reset_h = actions_h;
     s->refresh_x = refresh_x;
     s->refresh_y = actions_y;
     s->refresh_w = button_w;
     s->refresh_h = actions_h;
     o->fill_rect(o->ctx, s->export_x, s->export_y, s->export_w, s->export_h,
                  JR_USBMONITORSCREEN407_BUTTON);
+    o->fill_rect(o->ctx, s->reset_x, s->reset_y, s->reset_w, s->reset_h,
+                 s->reset_pending ?
+                 JR_USBMONITORSCREEN407_BUTTON_ACTIVE :
+                 JR_USBMONITORSCREEN407_BUTTON);
     o->fill_rect(o->ctx, s->refresh_x, s->refresh_y, s->refresh_w,
                  s->refresh_h, JR_USBMONITORSCREEN407_BUTTON);
     int button_scale = actions_h >= 20 && width >= 420 ? 2 : 1;
-    const char *export_label = "EXPORT REPORT";
-    int export_label_w = text_length(export_label) * 6 * button_scale;
-    if (export_label_w > s->export_w - 4) {
-        button_scale = 1;
-        export_label_w = text_length(export_label) * 6;
+    if (button_scale == 2) {
+        const int pad = 4;
+        if (text_length("EXPORT REPORT") * 12 > button_w - pad ||
+            text_length("RESET") * 12 > button_w - pad ||
+            text_length("REFRESH") * 12 > button_w - pad)
+            button_scale = 1;
     }
     int label_y = actions_y + (actions_h - 8 * button_scale) / 2;
     if (label_y < actions_y + 1) label_y = actions_y + 1;
-    int export_text_x = s->export_x + (s->export_w - export_label_w) / 2;
-    if (export_text_x < 0) export_text_x = 0;
-    o->draw_text(o->ctx, export_text_x, label_y, export_label,
-                 JR_USBMONITORSCREEN407_WHITE, button_scale);
-    const char *label = "REFRESH";
-    int label_scale = button_scale;
-    int label_w = text_length(label) * 6 * label_scale;
-    if (label_w > s->refresh_w - 4) {
-        label_scale = 1;
-        label_w = text_length(label) * 6;
-    }
-    int label_x = s->refresh_x + (s->refresh_w - label_w) / 2;
-    if (label_x < 0) label_x = 0;
-    o->draw_text(o->ctx, label_x, label_y, label,
-                 JR_USBMONITORSCREEN407_WHITE, label_scale);
+    draw_button_label(s, s->export_x, label_y, s->export_w,
+                      "EXPORT REPORT", button_scale);
+    draw_button_label(s, s->reset_x, label_y, s->reset_w, "RESET",
+                      button_scale);
+    draw_button_label(s, s->refresh_x, label_y, s->refresh_w, "REFRESH",
+                      button_scale);
 
     o->fill_rect(o->ctx, margin, footer_y, width - margin * 2, footer_h,
                  JR_USBMONITORSCREEN407_CARD);
@@ -465,6 +499,7 @@ int jr_usbmonitorscreen407_open(struct jr_usbmonitorscreen407 *s)
     s->open = 1;
     s->touch_down = 0;
     s->feedback = JR_USBMONITORSCREEN407_FEEDBACK_READY;
+    s->reset_pending = 0;
     s->have_time = s->ops->time_ms != NULL;
     s->opened_ms = s->have_time ? s->ops->time_ms(s->ops->ctx) : 0;
     (void)jr_usbmonitorscreen407_refresh(s);
@@ -478,6 +513,7 @@ int jr_usbmonitorscreen407_close(struct jr_usbmonitorscreen407 *s)
     int was_open = s->open;
     s->open = 0;
     s->touch_down = 0;
+    s->reset_pending = 0;
     return was_open;
 }
 
@@ -510,13 +546,50 @@ int jr_usbmonitorscreen407_update(struct jr_usbmonitorscreen407 *s)
         }
         if (s->touch_down) continue;
         s->touch_down = 1;
-        if ((int)x >= s->refresh_x && (int)y >= s->refresh_y &&
+        int in_refresh = (int)x >= s->refresh_x && (int)y >= s->refresh_y &&
             (int)x < s->refresh_x + s->refresh_w &&
-            (int)y < s->refresh_y + s->refresh_h) {
+            (int)y < s->refresh_y + s->refresh_h;
+        int in_export = (int)x >= s->export_x && (int)y >= s->export_y &&
+            (int)x < s->export_x + s->export_w &&
+            (int)y < s->export_y + s->export_h;
+        int in_reset = (int)x >= s->reset_x && (int)y >= s->reset_y &&
+            (int)x < s->reset_x + s->reset_w &&
+            (int)y < s->reset_y + s->reset_h;
+        if (in_reset) {
+            if (!s->reset_pending) {
+                s->reset_pending = 1;
+                render(s);
+            } else {
+                s->reset_pending = 0;
+                s->reset_attempts++;
+                int result = s->ops->reset_counters ?
+                    s->ops->reset_counters(s->ops->ctx) : -1;
+                if (result == 1) {
+                    s->reset_ok++;
+                    s->feedback =
+                        JR_USBMONITORSCREEN407_FEEDBACK_RESET_OK;
+                    for (unsigned slot = 0;
+                         slot < JR_USBMONITORSCREEN407_PORTS; slot++) {
+                        s->snapshot.ports[slot].probes = 0;
+                        s->snapshot.ports[slot].transitions = 0;
+                        s->snapshot.ports[slot].errors = 0;
+                    }
+                } else if (result < 0) {
+                    s->reset_unavailable++;
+                    s->feedback =
+                        JR_USBMONITORSCREEN407_FEEDBACK_RESET_UNAVAILABLE;
+                } else {
+                    s->reset_errors++;
+                    s->feedback =
+                        JR_USBMONITORSCREEN407_FEEDBACK_RESET_FAILED;
+                }
+                render(s);
+            }
+        } else if (in_refresh) {
+            s->reset_pending = 0;
             (void)jr_usbmonitorscreen407_refresh(s);
-        } else if ((int)x >= s->export_x && (int)y >= s->export_y &&
-                   (int)x < s->export_x + s->export_w &&
-                   (int)y < s->export_y + s->export_h) {
+        } else if (in_export) {
+            s->reset_pending = 0;
             s->export_attempts++;
             int result = s->ops->export_report ?
                 s->ops->export_report(s->ops->ctx) : -1;
@@ -531,6 +604,9 @@ int jr_usbmonitorscreen407_update(struct jr_usbmonitorscreen407 *s)
                 s->export_errors++;
                 s->feedback = JR_USBMONITORSCREEN407_FEEDBACK_EXPORT_FAILED;
             }
+            render(s);
+        } else if (s->reset_pending) {
+            s->reset_pending = 0;
             render(s);
         }
     }

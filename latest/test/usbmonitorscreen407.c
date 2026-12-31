@@ -26,6 +26,9 @@ struct fake {
     int export_result, export_calls;
     int export_label_seen, report_saved_seen, export_failed_seen;
     int unconfigured_seen;
+    int reset_result, reset_calls;
+    int reset_label_seen, confirm_reset_seen, counters_reset_seen;
+    int reset_failed_seen, reset_unavailable_seen;
 };
 
 static struct fake f;
@@ -46,6 +49,8 @@ static void clear_seen(void)
     f.recent_seen = f.event_dash_err_seen = f.event_front_ok_seen = 0;
     f.export_label_seen = f.report_saved_seen = f.export_failed_seen = 0;
     f.unconfigured_seen = 0;
+    f.reset_label_seen = f.confirm_reset_seen = f.counters_reset_seen = 0;
+    f.reset_failed_seen = f.reset_unavailable_seen = 0;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -122,6 +127,12 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
     if (!strcmp(text, "EXPORT FAILED")) f.export_failed_seen = 1;
     if (!strcmp(text, "USB NOT CONFIGURED")) f.unconfigured_seen = 1;
+    if (!strcmp(text, "RESET")) f.reset_label_seen = 1;
+    if (!strcmp(text, "TAP AGAIN TO CONFIRM RESET"))
+        f.confirm_reset_seen = 1;
+    if (!strcmp(text, "COUNTERS RESET")) f.counters_reset_seen = 1;
+    if (!strcmp(text, "RESET FAILED")) f.reset_failed_seen = 1;
+    if (!strcmp(text, "RESET UNAVAILABLE")) f.reset_unavailable_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -164,6 +175,13 @@ static int export_cb(void *ctx)
     assert(ctx == &f);
     f.export_calls++;
     return f.export_result;
+}
+
+static int reset_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.reset_calls++;
+    return f.reset_result;
 }
 
 static void fill_snapshot(void)
@@ -214,10 +232,12 @@ static void reset_fake(void)
     ops.time_ms = time_cb;
     ops.collect = collect_cb;
     ops.export_report = export_cb;
+    ops.reset_counters = reset_cb;
     ops.timeout_ms = 5000;
     f.now = 1000;
     f.collect_result = 1;
     f.export_result = 1;
+    f.reset_result = 1;
     fill_snapshot();
 }
 
@@ -489,14 +509,120 @@ static void test_export_report_button(void)
     assert(jr_usbmonitorscreen407_close(&screen) == 1);
 }
 
+static void test_reset_counters_confirm(void)
+{
+    /* RESET requires a second tap; a tap elsewhere cancels without change. */
+    reset_fake();
+    assert(jr_usbmonitorscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbmonitorscreen407_open(&screen) == 1);
+    assert(f.reset_label_seen);
+    int sx = screen.reset_x + screen.reset_w / 2;
+    int sy = screen.reset_y + screen.reset_h / 2;
+    int rx = screen.refresh_x + screen.refresh_w / 2;
+    int ry = screen.refresh_y + screen.refresh_h / 2;
+    assert(sx > 0 && sy > 0 && rx > sx && ry > 0);
+    struct jr_usbmonitorscreen407_snapshot before = screen.snapshot;
+    unsigned collect_before = (unsigned)f.collect_calls;
+    tap(sx, sy);
+    assert(f.reset_calls == 0 && screen.reset_pending == 1);
+    assert(f.confirm_reset_seen);
+    assert(!memcmp(&before, &screen.snapshot, sizeof before));
+    tap(320, 200);
+    assert(screen.reset_pending == 0 && f.reset_calls == 0);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_READY);
+    assert(!memcmp(&before, &screen.snapshot, sizeof before));
+    assert((unsigned)f.collect_calls == collect_before);
+
+    /* Confirming resets the displayed counters and keeps last state/time. */
+    tap(sx, sy);
+    tap(sx, sy);
+    assert(f.reset_calls == 1);
+    assert(screen.reset_attempts == 1 && screen.reset_ok == 1 &&
+           screen.reset_errors == 0 && screen.reset_unavailable == 0);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_RESET_OK);
+    assert(f.counters_reset_seen);
+    assert((unsigned)f.collect_calls == collect_before);
+    for (unsigned slot = 0; slot < JR_USBMONITORSCREEN407_PORTS; slot++) {
+        assert(screen.snapshot.ports[slot].probes == 0 &&
+               screen.snapshot.ports[slot].transitions == 0 &&
+               screen.snapshot.ports[slot].errors == 0);
+        assert(screen.snapshot.ports[slot].state ==
+                   before.ports[slot].state &&
+               screen.snapshot.ports[slot].have_sample ==
+                   before.ports[slot].have_sample &&
+               screen.snapshot.ports[slot].last_ms ==
+                   before.ports[slot].last_ms);
+    }
+    assert(screen.snapshot.event_count == before.event_count &&
+           screen.snapshot.monitor_enabled &&
+           screen.snapshot.log_available);
+    assert(jr_usbmonitorscreen407_running(&screen));
+
+    /* Source error and missing callback show explicit feedback without
+     * breaking REFRESH or closing. */
+    f.reset_result = 0;
+    tap(sx, sy);
+    tap(sx, sy);
+    assert(f.reset_calls == 2);
+    assert(screen.reset_attempts == 2 && screen.reset_errors == 1);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_RESET_FAILED);
+    assert(f.reset_failed_seen);
+    assert(jr_usbmonitorscreen407_running(&screen));
+    f.reset_result = -1;
+    tap(sx, sy);
+    tap(sx, sy);
+    assert(screen.reset_attempts == 3 && screen.reset_unavailable == 1);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_RESET_UNAVAILABLE);
+    assert(f.reset_unavailable_seen);
+    tap(rx, ry);
+    assert((unsigned)f.collect_calls == collect_before + 1);
+    assert(jr_usbmonitorscreen407_running(&screen));
+
+    /* Closing clears a pending confirmation and opening starts clean. */
+    tap(sx, sy);
+    assert(screen.reset_pending == 1);
+    assert(jr_usbmonitorscreen407_close(&screen) == 1);
+    assert(screen.reset_pending == 0);
+    assert(jr_usbmonitorscreen407_open(&screen) == 1);
+    assert(screen.reset_pending == 0);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_READY);
+    assert(jr_usbmonitorscreen407_close(&screen) == 1);
+
+    /* Missing reset callback reports unavailable and leaves the snapshot. */
+    reset_fake();
+    ops.reset_counters = NULL;
+    assert(jr_usbmonitorscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbmonitorscreen407_open(&screen) == 1);
+    sx = screen.reset_x + screen.reset_w / 2;
+    sy = screen.reset_y + screen.reset_h / 2;
+    before = screen.snapshot;
+    tap(sx, sy);
+    tap(sx, sy);
+    assert(screen.reset_attempts == 1 && screen.reset_unavailable == 1 &&
+           screen.reset_ok == 0 && screen.reset_errors == 0);
+    assert(jr_usbmonitorscreen407_feedback(&screen) ==
+           JR_USBMONITORSCREEN407_FEEDBACK_RESET_UNAVAILABLE);
+    assert(f.reset_unavailable_seen);
+    assert(!memcmp(&before, &screen.snapshot, sizeof before));
+    assert(screen.refreshes == 1 && screen.renders >= 2);
+    assert(jr_usbmonitorscreen407_running(&screen));
+    assert(jr_usbmonitorscreen407_close(&screen) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
     test_render_cards_events_and_refresh();
     test_missing_messages_and_timeout();
     test_export_report_button();
+    test_reset_counters_confirm();
     puts("PASS usbmonitorscreen407: both port cards, recent transitions, "
-         "REFRESH, EXPORT REPORT feedback, timeout and missing callback/log "
-         "messages");
+         "REFRESH, EXPORT REPORT feedback, RESET confirmation, timeout and "
+         "missing callback/log messages");
     return 0;
 }

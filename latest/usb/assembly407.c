@@ -197,6 +197,16 @@ static void usbmonitor_report_event(struct jr_assembly407 *a, int result)
                       result);
 }
 
+static void port_monitor_reset_event(struct jr_assembly407 *a, int ok)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (ok)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBMONITOR_RESET_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBMONITOR_RESET_ERROR,
+                      JR_ASSEMBLY407_ERR_INPUT);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -1316,6 +1326,13 @@ static int usbmonitor_screen_export(void *ctx)
     usbmonitor_report_event(a, result);
     if (result == JR_USBMONITORREPORT407_OK) return 1;
     return result == JR_USBMONITORREPORT407_ERR_INPUT ? -1 : 0;
+}
+
+static int usbmonitor_screen_reset(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->usbmonitorscreen_enabled) return -1;
+    return jr_assembly407_port_monitor_reset(a) ? 1 : 0;
 }
 
 static void usbdiag_report_fill(const struct jr_assembly407 *a,
@@ -3762,6 +3779,7 @@ static int prepare_usbmonitorscreen(struct jr_assembly407 *a,
         platform_selftest_time_ms : NULL;
     o->collect = usbmonitor_collect;
     o->export_report = usbmonitor_screen_export;
+    o->reset_counters = usbmonitor_screen_reset;
     o->timeout_ms = ops->usbmonitor_screen_timeout_ms;
     if (jr_usbmonitorscreen407_init(&a->usbmonitorscreen, o) != 0) return 0;
     a->usbmonitorscreen_enabled = 1;
@@ -4700,6 +4718,29 @@ int jr_assembly407_dashboard_update(struct jr_assembly407 *a)
     a->dashboard_last_ms = now;
     for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++)
         dashboard_monitor_probe_port(a, port, now);
+    return 1;
+}
+
+int jr_assembly407_port_monitor_reset(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return 0;
+    if (!a->dashboard_monitor_enabled || !a->ops) {
+        port_monitor_reset_event(a, 0);
+        return 0;
+    }
+    for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
+        struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
+        m->probes = 0;
+        m->transitions = 0;
+        m->healthy = 0;
+        m->pending = 0;
+        m->route_errors = 0;
+        m->generation_mismatches = 0;
+        m->not_ready = 0;
+        m->io_errors = 0;
+        m->unavailable = 0;
+    }
+    port_monitor_reset_event(a, 1);
     return 1;
 }
 

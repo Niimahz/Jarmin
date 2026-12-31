@@ -517,6 +517,11 @@ int jr_assembly407_usb_guard_state(const struct jr_assembly407 *);
  * separate counters and logs transitions once per state change without
  * repeated identical records. The dashboard API addresses port 0. */
 int jr_assembly407_dashboard_update(struct jr_assembly407 *);
+/* Zero the probe/transition/error counters of both monitored ports while
+ * keeping the last state/result and last check time so the next periodic
+ * probe counts from scratch. Returns 1 when reset, 0 when inactive or the
+ * monitor is unavailable; the result is recorded in the event log. */
+int jr_assembly407_port_monitor_reset(struct jr_assembly407 *);
 int jr_assembly407_dashboard_state(const struct jr_assembly407 *);
 int jr_assembly407_dashboard_last_result(const struct jr_assembly407 *);
 const char *jr_assembly407_dashboard_message(const struct jr_assembly407 *);
