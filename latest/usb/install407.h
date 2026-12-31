@@ -17,8 +17,10 @@
  * from package lengths. */
 enum {
     JR_INSTALL407_HEADER_SIZE = 128,
-    JR_INSTALL407_RECORD_SIZE = 80,
-    JR_INSTALL407_RECORD_VERSION = 2,
+    JR_INSTALL407_RECORD_SIZE = 112,
+    JR_INSTALL407_RECORD_VERSION = 3,
+    JR_INSTALL407_RECORD_V2_SIZE = 80,
+    JR_INSTALL407_ID_BYTES = 16,
     JR_INSTALL407_FLAG_JARMIN = 1,
     JR_INSTALL407_FLAG_STOCK_CPU0 = 2,
     JR_INSTALL407_FLAG_STOCK_GCD = 4,
@@ -50,7 +52,8 @@ enum jr_install407_error {
     JR_INSTALL407_ERR_IO = -35,
     JR_INSTALL407_ERR_VERIFY = -36,
     JR_INSTALL407_ERR_RECOVERY = -37,
-    JR_INSTALL407_ERR_STATE = -38
+    JR_INSTALL407_ERR_STATE = -38,
+    JR_INSTALL407_ERR_ENTROPY = -39
 };
 
 struct jr_install407_header {
@@ -63,6 +66,7 @@ struct jr_install407_header {
 };
 
 struct jr_install407_record {
+    uint32_t version;
     uint32_t active_slot, state;
     uint32_t boot_attempts, boot_limit;
     uint32_t jarmin_crc32, jarmin_size;
@@ -72,6 +76,8 @@ struct jr_install407_record {
     uint32_t stock_cpu0_crc32, stock_cpu0_size;
     uint32_t stock_gcd_crc32, stock_gcd_size;
     uint32_t sequence;
+    uint8_t installation_id[JR_INSTALL407_ID_BYTES];
+    uint8_t trial_id[JR_INSTALL407_ID_BYTES];
 };
 
 struct jr_install407_device {
@@ -79,11 +85,14 @@ struct jr_install407_device {
 };
 
 /* Runtime health evidence captured by the actually running trial build.
- * record_sequence and boot_attempts bind the report to the current trial
- * selection; the image identity fields bind it to the running build and the
+ * installation_id and trial_id bind the report to the current installation
+ * and boot attempt; record_sequence and boot_attempts bind it to the current
+ * trial selection; image identity fields bind it to the running build and the
  * loaded package. initialized must be 1 and health_result 0 only after the
  * application's runtime initialization and health checks succeeded. */
 struct jr_install407_runtime_evidence {
+    uint8_t installation_id[JR_INSTALL407_ID_BYTES];
+    uint8_t trial_id[JR_INSTALL407_ID_BYTES];
     uint32_t record_sequence;
     uint32_t boot_attempts;
     uint32_t jarmin_crc32, jarmin_size;
@@ -116,6 +125,11 @@ struct jr_install407_ops {
     int (*flash_erase)(void *, uint32_t offset, size_t len);
     int (*flash_write)(void *, uint32_t offset, const uint8_t *buffer,
                        size_t len);
+    /* Platform secure random source used for unique installation and trial
+     * identifiers. Returns 1 only after filling len bytes with fresh entropy.
+     * If unavailable or failing, install/boot fail safely and confirmation is
+     * rejected. */
+    int (*entropy)(void *, uint8_t *buffer, size_t len);
 };
 
 struct jr_install407 {

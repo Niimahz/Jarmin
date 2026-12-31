@@ -19,8 +19,26 @@ struct fake {
     int fail_write_offset, fail_write_offset_remaining;
     int corrupt_write_remaining;
     int fail_erase_at, fail_write_at, torn_write_at;
+    int entropy_fail;
     unsigned reads, writes, erases, erase_calls, write_calls;
 };
+
+static uint32_t entropy_serial;
+
+static int fake_entropy(void *ctx, uint8_t *out, size_t len)
+{
+    struct fake *f = ctx;
+    assert(ctx == &f && out && len);
+    if (f->entropy_fail) return 0;
+    entropy_serial++;
+    uint32_t x = entropy_serial * 2654435761u + 0x9e3779b9u;
+    for (size_t i = 0; i < len; i++) {
+        out[i] = (uint8_t)(x >> ((i & 3u) * 8u));
+        x = x * 1664525u + 1013904223u;
+    }
+    if (len) out[0] |= 1u;
+    return 1;
+}
 
 static uint32_t crc32_calc(const uint8_t *p, size_t n)
 {
@@ -192,6 +210,7 @@ static void fill_ops_layout(struct jr_install407_ops *ops,
     ops->flash_read = flash_read;
     ops->flash_erase = flash_erase;
     ops->flash_write = flash_write;
+    ops->entropy = fake_entropy;
     memset(layout, 0, sizeof *layout);
     layout->jarmin_slot_offset = SLOT_OFF;
     layout->jarmin_slot_size = SLOT_SIZE;
@@ -249,9 +268,47 @@ static void erase_records(void)
     memset(fake.flash + REC_OFF, 0xff, REC_SIZE);
 }
 
+static void write_fake_record(unsigned copy, uint32_t sequence, uint32_t state,
+                              uint32_t attempts,
+                              const uint8_t installation_id[16],
+                              const uint8_t trial_id[16])
+{
+    uint8_t raw[JR_INSTALL407_RECORD_SIZE];
+    memset(raw, 0, sizeof raw);
+    put_le32(raw, 0x324D524Au);
+    put_le16(raw + 4, JR_INSTALL407_RECORD_VERSION);
+    put_le16(raw + 6, JR_INSTALL407_RECORD_SIZE);
+    put_le32(raw + 8, (state == JR_INSTALL407_STATE_STOCK ||
+                       state == JR_INSTALL407_STATE_RESCUE) ?
+        JR_INSTALL407_SLOT_STOCK : JR_INSTALL407_SLOT_JARMIN);
+    put_le32(raw + 12, state);
+    put_le32(raw + 16, attempts);
+    put_le32(raw + 20, JR_INSTALL407_BOOT_LIMIT);
+    put_le32(raw + 24, crc32_calc(jarm_bytes, sizeof jarm_bytes));
+    put_le32(raw + 28, JARM_SIZE);
+    put_le32(raw + 32, 407);
+    put_le32(raw + 36, 500007);
+    put_le32(raw + 40, 0);
+    put_le32(raw + 44, 0x80100000u);
+    put_le32(raw + 48, 0x80100010u);
+    put_le32(raw + 52, crc32_calc(cpu0_bytes, sizeof cpu0_bytes));
+    put_le32(raw + 56, CPU0_SIZE);
+    put_le32(raw + 60, crc32_calc(gcd_bytes, sizeof gcd_bytes));
+    put_le32(raw + 64, GCD_SIZE);
+    put_le32(raw + 68, sequence);
+    memcpy(raw + 72, installation_id, 16);
+    memcpy(raw + 88, trial_id, 16);
+    uint32_t crc = crc32_calc(raw, JR_INSTALL407_RECORD_SIZE);
+    put_le32(raw + 108, crc);
+    memcpy(fake.flash + REC_OFF + copy * ERASE_SIZE, raw, sizeof raw);
+}
+
 static void make_runtime_evidence(struct jr_install407_runtime_evidence *ev)
 {
     memset(ev, 0, sizeof *ev);
+    memcpy(ev->installation_id, dev.record.installation_id,
+           JR_INSTALL407_ID_BYTES);
+    memcpy(ev->trial_id, dev.record.trial_id, JR_INSTALL407_ID_BYTES);
     ev->record_sequence = dev.record.sequence;
     ev->boot_attempts = dev.record.boot_attempts;
     ev->jarmin_crc32 = dev.record.jarmin_crc32;
@@ -903,6 +960,145 @@ static void test_runtime_confirmation(void)
     assert(dev.record.state == JR_INSTALL407_STATE_CONFIRMED);
 }
 
+static void test_installation_and_trial_binding(void)
+{
+    uint32_t slot = 99;
+    struct jr_install407_runtime_evidence old, fresh, previous_trial;
+
+    /* P0-G reproduction: erasing both records and reinstalling identical
+     * firmware restarts sequence/attempt numbers; identifiers must still
+     * reject the previous installation's runtime evidence. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    make_runtime_evidence(&old);
+    assert(dev.record.sequence == 2 && dev.record.boot_attempts == 1);
+    uint8_t old_install[16], old_trial[16];
+    memcpy(old_install, dev.record.installation_id, sizeof old_install);
+    memcpy(old_trial, dev.record.trial_id, sizeof old_trial);
+    erase_records();
+    restart_dev();
+    assert(jr_install407_install(&dev) == 0);
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(dev.record.sequence == old.record_sequence &&
+           dev.record.boot_attempts == old.boot_attempts);
+    assert(memcmp(dev.record.installation_id, old_install, 16) != 0);
+    assert(memcmp(dev.record.trial_id, old_trial, 16) != 0);
+    assert(jr_install407_confirm_runtime(&dev, &old) ==
+           JR_INSTALL407_ERR_STATE);
+    assert(dev.record.state == JR_INSTALL407_STATE_TRIAL);
+    make_runtime_evidence(&fresh);
+    assert(jr_install407_confirm_runtime(&dev, &fresh) == 0);
+    assert(dev.record.state == JR_INSTALL407_STATE_CONFIRMED);
+
+    /* Evidence from an earlier trial attempt has a different trial id. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    make_runtime_evidence(&previous_trial);
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    assert(memcmp(dev.record.installation_id,
+                  previous_trial.installation_id, 16) == 0);
+    assert(memcmp(dev.record.trial_id, previous_trial.trial_id, 16) != 0);
+    assert(jr_install407_confirm_runtime(&dev, &previous_trial) ==
+           JR_INSTALL407_ERR_STATE);
+    make_runtime_evidence(&fresh);
+    assert(jr_install407_confirm_runtime(&dev, &fresh) == 0);
+
+    /* Cold restart creates a fresh trial id; evidence from before restart
+     * must not confirm the new boot. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    make_runtime_evidence(&old);
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(jr_install407_confirm_runtime(&dev, &old) ==
+           JR_INSTALL407_ERR_STATE);
+    make_runtime_evidence(&fresh);
+    assert(jr_install407_confirm_runtime(&dev, &fresh) == 0);
+
+    /* Interrupted metadata write (torn record write) leaves the previous
+     * record valid; the next trial gets a new identifier and old evidence
+     * is rejected. */
+    install_trial();
+    assert(jr_install407_boot_select(&dev, &slot) == 0);
+    make_runtime_evidence(&old);
+    fake.write_calls = 0;
+    fake.torn_write_at = 1;
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_IO);
+    assert(slot == JR_INSTALL407_SLOT_STOCK);
+    fake.torn_write_at = 0;
+    restart_dev();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(memcmp(dev.record.trial_id, old.trial_id, 16) != 0);
+    assert(jr_install407_confirm_runtime(&dev, &old) ==
+           JR_INSTALL407_ERR_STATE);
+    make_runtime_evidence(&fresh);
+    assert(jr_install407_confirm_runtime(&dev, &fresh) == 0);
+
+    /* Unavailable entropy: install fails before writing, trial boot falls
+     * back safely to validated stock, and confirmation is rejected. */
+    reset_fake();
+    init_407();
+    assert(jr_install407_load_package(&dev, (uint32_t)fake.package_len) == 0);
+    fake.entropy_fail = 1;
+    unsigned writes = fake.writes, erases = fake.erases;
+    assert(jr_install407_install(&dev) == JR_INSTALL407_ERR_ENTROPY);
+    assert(fake.writes == writes && fake.erases == erases);
+    fake.entropy_fail = 0;
+    assert(jr_install407_install(&dev) == 0);
+    fake.entropy_fail = 1;
+    assert(jr_install407_boot_select(&dev, &slot) ==
+           JR_INSTALL407_ERR_ENTROPY);
+    assert(slot == JR_INSTALL407_SLOT_STOCK);
+    assert(jr_install407_validate_stock(&dev) == 0);
+    make_runtime_evidence(&fresh);
+    assert(jr_install407_confirm_runtime(&dev, &fresh) ==
+           JR_INSTALL407_ERR_STATE);
+    fake.entropy_fail = 0;
+    assert(jr_install407_install(&dev) == 0);
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    make_runtime_evidence(&fresh);
+    assert(jr_install407_confirm_runtime(&dev, &fresh) == 0);
+
+    /* Counter rollover: sequence 0xffffffff -> 1 must remain newer than the
+     * previous copy under serial-number comparison. */
+    reset_fake();
+    init_407_without_package();
+    memcpy(fake.flash + SLOT_OFF, jarm_bytes, sizeof jarm_bytes);
+    erase_records();
+    uint8_t installation_id[16] = {0x11};
+    uint8_t trial_id[16] = {0x22};
+    write_fake_record(0, 0xfffffffeu, JR_INSTALL407_STATE_CONFIRMED, 0,
+                      installation_id, trial_id);
+    write_fake_record(1, 0xffffffffu, JR_INSTALL407_STATE_CONFIRMED, 0,
+                      installation_id, trial_id);
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(dev.record.sequence == 0xffffffffu);
+    reset_fake();
+    init_407_without_package();
+    memcpy(fake.flash + SLOT_OFF, jarm_bytes, sizeof jarm_bytes);
+    erase_records();
+    memcpy(cpu0_bytes, fake.flash + CPU0_OFF, sizeof cpu0_bytes);
+    memcpy(gcd_bytes, fake.flash + GCD_OFF, sizeof gcd_bytes);
+    write_fake_record(0, 0xfffffffeu, JR_INSTALL407_STATE_TRIAL, 1,
+                      installation_id, trial_id);
+    write_fake_record(1, 0xffffffffu, JR_INSTALL407_STATE_TRIAL, 1,
+                      installation_id, trial_id);
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(dev.record.sequence == 1u && dev.record.boot_attempts == 2);
+    init_407_without_package();
+    assert(jr_install407_boot_select(&dev, &slot) == 0 &&
+           slot == JR_INSTALL407_SLOT_JARMIN);
+    assert(dev.record.sequence == 2u && dev.record.boot_attempts == 3);
+}
+
 static void test_fault_points_and_restart(void)
 {
     /* Measure the operation count of a clean recovery. */
@@ -994,11 +1190,13 @@ int main(void)
     test_install_confirm_trial();
     test_invalid_and_missing_records();
     test_runtime_confirmation();
+    test_installation_and_trial_binding();
     test_recover_stock();
     test_fault_points_and_restart();
     test_install_fault_points();
     puts("PASS install407: package checksum/version, redundant records, "
          "geometry-aligned flash, invalid-record rescue, runtime-bound "
-         "confirmation evidence, rescue recovery and fault-point restarts");
+         "installation/trial evidence, rescue recovery and fault-point "
+         "restarts");
     return 0;
 }

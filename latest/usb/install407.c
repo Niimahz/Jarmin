@@ -134,22 +134,40 @@ static void serialize_record(const struct jr_install407_record *r,
     put_le32(out + 60, r->stock_gcd_crc32);
     put_le32(out + 64, r->stock_gcd_size);
     put_le32(out + 68, r->sequence);
+    for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++) {
+        out[72 + i] = r->installation_id[i];
+        out[88 + i] = r->trial_id[i];
+    }
     uint32_t crc = crc32_bytes(out, JR_INSTALL407_RECORD_SIZE);
-    put_le32(out + 76, crc);
+    put_le32(out + 108, crc);
 }
 
 static int parse_record(const uint8_t in[JR_INSTALL407_RECORD_SIZE],
                         struct jr_install407_record *r)
 {
-    if (get_le32(in) != JR_INSTALL407_RECORD_MAGIC ||
-        get_le16(in + 4) != JR_INSTALL407_RECORD_VERSION ||
-        get_le16(in + 6) != JR_INSTALL407_RECORD_SIZE) return 0;
+    if (get_le32(in) != JR_INSTALL407_RECORD_MAGIC) return 0;
+    uint16_t version = get_le16(in + 4);
+    uint16_t size = get_le16(in + 6);
+    size_t record_size = 0;
+    size_t crc_offset = 0;
+    if (version == JR_INSTALL407_RECORD_VERSION &&
+        size == JR_INSTALL407_RECORD_SIZE) {
+        record_size = JR_INSTALL407_RECORD_SIZE;
+        crc_offset = 108;
+    } else if (version == 2 && size == JR_INSTALL407_RECORD_V2_SIZE) {
+        record_size = JR_INSTALL407_RECORD_V2_SIZE;
+        crc_offset = 76;
+    } else {
+        return 0;
+    }
     uint8_t copy[JR_INSTALL407_RECORD_SIZE];
-    for (unsigned i = 0; i < sizeof copy; i++) copy[i] = in[i];
-    put_le32(copy + 76, 0);
-    uint32_t stored_crc = get_le32(in + 76);
-    if (stored_crc != crc32_bytes(copy, sizeof copy)) return 0;
+    clear_bytes(copy, sizeof copy);
+    for (size_t i = 0; i < record_size; i++) copy[i] = in[i];
+    put_le32(copy + crc_offset, 0);
+    uint32_t stored_crc = get_le32(in + crc_offset);
+    if (stored_crc != crc32_bytes(copy, record_size)) return 0;
     clear_bytes(r, sizeof *r);
+    r->version = version;
     r->active_slot = get_le32(in + 8);
     r->state = get_le32(in + 12);
     r->boot_attempts = get_le32(in + 16);
@@ -166,6 +184,12 @@ static int parse_record(const uint8_t in[JR_INSTALL407_RECORD_SIZE],
     r->stock_gcd_crc32 = get_le32(in + 60);
     r->stock_gcd_size = get_le32(in + 64);
     r->sequence = get_le32(in + 68);
+    if (version == JR_INSTALL407_RECORD_VERSION) {
+        for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++) {
+            r->installation_id[i] = in[72 + i];
+            r->trial_id[i] = in[88 + i];
+        }
+    }
     return 1;
 }
 
@@ -437,6 +461,31 @@ static uint32_t record_copy_offset(const struct jr_install407 *d,
         d->layout.erase_size;
 }
 
+static int sequence_is_newer(uint32_t candidate, uint32_t current)
+{
+    return (int32_t)(candidate - current) > 0;
+}
+
+static int id_nonzero(const uint8_t id[JR_INSTALL407_ID_BYTES])
+{
+    uint8_t any = 0;
+    for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++) any |= id[i];
+    return any != 0;
+}
+
+static int make_unique_id(struct jr_install407 *d,
+                          uint8_t out[JR_INSTALL407_ID_BYTES])
+{
+    if (!out) return JR_INSTALL407_ERR_INPUT;
+    clear_bytes(out, JR_INSTALL407_ID_BYTES);
+    if (!d || !d->ops || !d->ops->entropy)
+        return JR_INSTALL407_ERR_ENTROPY;
+    if (d->ops->entropy(d->ops->ctx, out, JR_INSTALL407_ID_BYTES) != 1 ||
+        !id_nonzero(out))
+        return JR_INSTALL407_ERR_ENTROPY;
+    return JR_INSTALL407_OK;
+}
+
 static int scan_records(struct jr_install407 *d,
                         struct jr_install407_record *best,
                         unsigned *best_copy, uint32_t *best_seq,
@@ -459,7 +508,7 @@ static int scan_records(struct jr_install407 *d,
         struct jr_install407_record r;
         if (!parse_record(raw, &r) || !jr_install407_record_valid(&r))
             continue;
-        if (!*have || r.sequence >= *best_seq) {
+        if (!*have || sequence_is_newer(r.sequence, *best_seq)) {
             *best = r;
             *best_copy = copy;
             *best_seq = r.sequence;
@@ -535,6 +584,7 @@ static int write_record(struct jr_install407 *d,
     if (!next_seq) next_seq = 1u;
     struct jr_install407_record out = *r;
     out.sequence = next_seq;
+    out.version = JR_INSTALL407_RECORD_VERSION;
     uint8_t raw[JR_INSTALL407_RECORD_SIZE];
     serialize_record(&out, raw);
     uint32_t offset = record_copy_offset(d, target);
@@ -589,6 +639,7 @@ static void fill_stock_record(const struct jr_install407 *d,
                               struct jr_install407_record *r)
 {
     clear_bytes(r, sizeof *r);
+    r->version = JR_INSTALL407_RECORD_VERSION;
     r->active_slot = JR_INSTALL407_SLOT_STOCK;
     r->state = state;
     r->boot_attempts = 0;
@@ -624,6 +675,8 @@ static void make_stock_like(const struct jr_install407 *d,
                       source->radio_release, source->stock_cpu0_crc32,
                       source->stock_cpu0_size, source->stock_gcd_crc32,
                       source->stock_gcd_size, source->package_crc32, r);
+    for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++)
+        r->installation_id[i] = source->installation_id[i];
 }
 
 static int stock_valid_for_record(struct jr_install407 *d,
@@ -644,12 +697,16 @@ int jr_install407_install(struct jr_install407 *d)
     if (rc != JR_INSTALL407_OK) return rc;
     rc = jr_install407_validate_stock(d);
     if (rc != JR_INSTALL407_OK) return rc;
+    uint8_t installation_id[JR_INSTALL407_ID_BYTES];
+    rc = make_unique_id(d, installation_id);
+    if (rc != JR_INSTALL407_OK) return rc;
     rc = write_blob(d, d->header.jarmin_offset,
                     d->layout.jarmin_slot_offset, d->header.jarmin_size,
                     d->header.jarmin_crc32);
     if (rc != JR_INSTALL407_OK) return rc;
     struct jr_install407_record rec;
     clear_bytes(&rec, sizeof rec);
+    rec.version = JR_INSTALL407_RECORD_VERSION;
     rec.active_slot = JR_INSTALL407_SLOT_JARMIN;
     rec.state = JR_INSTALL407_STATE_TRIAL;
     rec.boot_attempts = 0;
@@ -665,6 +722,10 @@ int jr_install407_install(struct jr_install407 *d)
     rec.stock_cpu0_size = d->header.stock_cpu0_size;
     rec.stock_gcd_crc32 = d->header.stock_gcd_crc32;
     rec.stock_gcd_size = d->header.stock_gcd_size;
+    for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++) {
+        rec.installation_id[i] = installation_id[i];
+        rec.trial_id[i] = 0;
+    }
     rc = write_record(d, &rec);
     if (rc != JR_INSTALL407_OK) return rc;
     d->record = rec;
@@ -716,6 +777,7 @@ static int select_without_record(struct jr_install407 *d, uint32_t *slot,
     if (!d->package_loaded) return read_rc;
     struct jr_install407_record rescue;
     make_stock_from_header(d, JR_INSTALL407_STATE_RESCUE, &rescue);
+    (void)make_unique_id(d, rescue.installation_id);
     int rc = write_record(d, &rescue);
     if (rc == JR_INSTALL407_OK) {
         d->record = rescue;
@@ -770,7 +832,20 @@ int jr_install407_boot_select(struct jr_install407 *d, uint32_t *slot)
     if (rec.boot_attempts >= rec.boot_limit)
         return fallback_selection(d, &rec, slot);
     struct jr_install407_record updated = rec;
+    updated.version = JR_INSTALL407_RECORD_VERSION;
     updated.boot_attempts++;
+    if (!id_nonzero(updated.installation_id)) {
+        rc = make_unique_id(d, updated.installation_id);
+        if (rc != JR_INSTALL407_OK) {
+            int wrc = fallback_selection(d, &rec, slot);
+            return wrc == JR_INSTALL407_OK ? rc : wrc;
+        }
+    }
+    rc = make_unique_id(d, updated.trial_id);
+    if (rc != JR_INSTALL407_OK) {
+        int wrc = fallback_selection(d, &rec, slot);
+        return wrc == JR_INSTALL407_OK ? rc : wrc;
+    }
     rc = write_record(d, &updated);
     if (rc != JR_INSTALL407_OK) {
         *slot = stock_valid_for_record(d, &rec) ?
@@ -799,6 +874,15 @@ static int runtime_evidence_check(
     if (rec.garmin_version != d->device.garmin_version ||
         rec.radio_release != d->device.radio_release)
         return JR_INSTALL407_ERR_VERSION;
+    if (!id_nonzero(rec.installation_id) || !id_nonzero(rec.trial_id) ||
+        !id_nonzero(ev->installation_id) || !id_nonzero(ev->trial_id))
+        return JR_INSTALL407_ERR_STATE;
+    int ids_match = 1;
+    for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++) {
+        if (rec.installation_id[i] != ev->installation_id[i] ||
+            rec.trial_id[i] != ev->trial_id[i]) ids_match = 0;
+    }
+    if (!ids_match) return JR_INSTALL407_ERR_STATE;
     if (!ev->initialized || ev->health_result != 0)
         return JR_INSTALL407_ERR_STATE;
     if (ev->jarmin_crc32 != rec.jarmin_crc32 ||
@@ -911,8 +995,13 @@ int jr_install407_recover_stock(struct jr_install407 *d, int restore_images)
     clear_runtime_evidence(d);
     int rc = verify_payloads(d);
     if (rc != JR_INSTALL407_OK) return rc;
+    uint8_t installation_id[JR_INSTALL407_ID_BYTES];
+    if (make_unique_id(d, installation_id) != JR_INSTALL407_OK)
+        clear_bytes(installation_id, sizeof installation_id);
     struct jr_install407_record rescue;
     make_stock_from_header(d, JR_INSTALL407_STATE_RESCUE, &rescue);
+    for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++)
+        rescue.installation_id[i] = installation_id[i];
     rc = write_record(d, &rescue);
     if (rc != JR_INSTALL407_OK) return JR_INSTALL407_ERR_RECOVERY;
     d->record = rescue;
@@ -933,6 +1022,8 @@ int jr_install407_recover_stock(struct jr_install407 *d, int restore_images)
     if (rc != JR_INSTALL407_OK) return rc;
     struct jr_install407_record stock;
     make_stock_from_header(d, JR_INSTALL407_STATE_STOCK, &stock);
+    for (unsigned i = 0; i < JR_INSTALL407_ID_BYTES; i++)
+        stock.installation_id[i] = installation_id[i];
     rc = write_record(d, &stock);
     if (rc != JR_INSTALL407_OK) return JR_INSTALL407_ERR_RECOVERY;
     d->record = stock;

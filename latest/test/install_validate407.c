@@ -116,6 +116,14 @@ static int flash_write(void *ctx, uint32_t offset, const uint8_t *buffer,
     return 1;
 }
 
+static int validate_entropy(void *ctx, uint8_t *out, size_t len)
+{
+    (void)ctx;
+    if (!out || !len) return 0;
+    for (size_t i = 0; i < len; i++) out[i] = (uint8_t)(0x51u + i);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4 || argc > 7) {
@@ -178,6 +186,7 @@ int main(int argc, char **argv)
     ops.flash_read = flash_read;
     ops.flash_erase = flash_erase;
     ops.flash_write = flash_write;
+    ops.entropy = validate_entropy;
     struct jr_install407_device device;
     device.hwid = hwid;
     device.garmin_version = garmin;
