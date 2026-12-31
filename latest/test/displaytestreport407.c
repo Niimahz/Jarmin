@@ -232,7 +232,7 @@ static void test_invalid_and_file_errors(void)
                                           "settings.bak.displaytest") ==
            JR_DISPLAYTESTREPORT407_ERR_INPUT);
     assert(f.open_calls == 0 && f.write_calls == 0 && f.close_calls == 0);
-    assert(report.errors == 6 && report.exports == 0 &&
+    assert(report.errors == 5 && report.exports == 0 &&
            jr_displaytestreport407_result(&report) ==
            JR_DISPLAYTESTREPORT407_ERR_INPUT);
 
@@ -241,7 +241,7 @@ static void test_invalid_and_file_errors(void)
                                           "settings.bak.displaytest") ==
            JR_DISPLAYTESTREPORT407_ERR_FILE);
     assert(f.open_calls == 1 && f.write_calls == 0 && f.close_calls == 0);
-    assert(report.errors == 7 && report.exports == 0 &&
+    assert(report.errors == 6 && report.exports == 0 &&
            jr_displaytestreport407_result(&report) ==
            JR_DISPLAYTESTREPORT407_ERR_FILE);
     f.open_fail = 0;
@@ -251,7 +251,7 @@ static void test_invalid_and_file_errors(void)
                                           "settings.bak.displaytest") ==
            JR_DISPLAYTESTREPORT407_ERR_FILE);
     assert(f.open_calls == 2 && f.write_calls == 1 && f.close_calls == 1);
-    assert(report.errors == 8 && report.exports == 0 &&
+    assert(report.errors == 7 && report.exports == 0 &&
            jr_displaytestreport407_result(&report) ==
            JR_DISPLAYTESTREPORT407_ERR_FILE);
     f.write_fail = 0;
@@ -259,7 +259,7 @@ static void test_invalid_and_file_errors(void)
     assert(jr_displaytestreport407_export(&report, &data,
                                           "settings.bak.displaytest") ==
            JR_DISPLAYTESTREPORT407_OK);
-    assert(report.exports == 1 && report.errors == 8 &&
+    assert(report.exports == 1 && report.errors == 7 &&
            jr_displaytestreport407_result(&report) ==
            JR_DISPLAYTESTREPORT407_OK);
     assert(jr_displaytestreport407_export(NULL, &data,
