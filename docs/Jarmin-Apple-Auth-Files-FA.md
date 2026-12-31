@@ -1,7 +1,11 @@
 # JARMIN 4.07 — احراز هویت Apple با فایل‌های دستی
 
 این سند قرارداد فایل‌های گواهی و کلید امضای Apple را برای provider هویت مشخص می‌کند.
-هیچ کلید یا گواهی ساختگی در کد هاردکد نشده و provider بدون هر دو فایل معتبر فعال نمی‌شود.
+هیچ کلید یا گواهی ساختگی در کد هاردکد نشده و provider بدون هر دو فایل معتبر
+هویت مجاز ارائه نمی‌دهد. نبود یا خرابی فایل‌های دستی دیگر بوت OEM را متوقف
+نمی‌کند: گیرنده با هویت فعال‌نشده بالا می‌آید، callbackهای هویت مقدار
+«ناموجود» برمی‌گردانند و مسیر OEM/نمایشگر/USB دست‌نخورده می‌ماند؛ فقط
+احراز هویت CarPlay ممکن نیست و علت خطا ثبت و از طریق API خوانده می‌شود.
 
 ## ۱. فایل‌ها و قرارداد مسیر
 
@@ -54,6 +58,25 @@ callback `read_file(ctx, path, buffer, cap, length)` مسیر را دقیقاً 
   مقدار `NULL` می‌دهد، state پاک می‌شود و certificate/sign_digest ساختگی ارائه
   نمی‌شود.
 
+## ۲.۱. رفتار بوت و تشخیص فقط‌خواندنی در `assembly407`
+
+- در حالت فایل‌محور (`identity_files`)، خطای بارگذاری گواهی/کلید در
+  `jr_assembly407_cold_start` دیگر `assembly-identity` را fail نمی‌کند؛ بوت
+  OEM کامل می‌شود، `jr_assembly407_identity_loaded()` صفر و
+  `jr_assembly407_identity_error()` کد دقیق `JR_APPLE_AUTH407_ERR_*` را
+  برمی‌گرداند. callbackهای هویت در جدول bridge همچنان امن هستند ولی
+  `protocol_major=0`، `certificate=0` و `sign_digest=0` می‌دهند. در حالت
+  گواهی/امضاکنندهٔ خام (`certificate`/`signer`) قرارداد قبلی سخت‌گیرانه حفظ
+  شده است.
+- `jr_assembly407_identity_probe()` یک بررسی فقط‌خواندنی از فایل‌های تنظیم‌شده
+  است: گواهی و کلید را از طریق `identity_files` دوباره می‌خواند و اعتبارسنجی
+  می‌کند، بدون تغییر هویت فعال، شروع CarPlay، تغییر نقش USB/نمایشگر/OEM یا
+  نوشتن رویدادنامه. خروجی
+  `struct jr_assembly407_identity_diagnostic` شامل `configured`، `loaded`،
+  `error`، `protocol_major` و `certificate_length` است و در نبود
+  `identity_files` مقدار بازگشتی صفر است. حافظهٔ موقت probe پس از هر فراخوانی
+  پاک می‌شود.
+
 ## ۳. تأییدشده با فایل‌های نمونه و تست میزبان
 
 - `test/apple_auth407.c` فایل‌های واقعی نمونهٔ `test/identity/apple-cert.hex` و
@@ -74,7 +97,14 @@ callback `read_file(ctx, path, buffer, cap, length)` مسیر را دقیقاً 
   کوتاه/بلند، hex نامعتبر، OID اشتباه و بازهٔ نامعتبر (`0` و `>= n`) با کد
   خطای مجزا.
 - اتصال به `assembly407`: بوت با provider فایل‌محور، استفاده از certificate/sign
-  همان فایل‌ها و شکست `assembly-identity` در نبود کلید.
+  همان فایل‌ها؛ در نبود کلید بوت OEM کامل می‌شود (`identity_loaded=0`،
+  `identity_error=ERR_KEY_MISSING`، callbackهای هویت ناموجود)،
+  `jr_assembly407_identity_probe` فقدان کلید و سپس بارگذاری موفق فایل‌های کامل
+  را بدون شروع CarPlay/تغییر وضعیت OEM/USB/نمایشگر گزارش می‌دهد و پس از
+  برگرداندن کلید، بوت مجدد هویت را فعال می‌کند.
+- یک تست میزبان جدید در `test/assembly407.c` (`test_identity_files`) هر دو
+  حالت بوت با/بدون کلید، probe فقط‌خواندنی، عدم تغییر شمارنده‌های boot/USB/OEM
+  و حالت خام `certificate`/`signer` را پوشش می‌دهد.
 
 ## ۴. فقط با آیفون واقعی و جلسهٔ احراز هویت قابل اثبات است
 

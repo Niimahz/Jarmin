@@ -60,7 +60,23 @@ Windows 11، آیفون و یک فلش USB؛ بدون تجهیزات اختصا�
 
 ## ۲. حسابرسی callbackها و ماژول‌های متصل به executable نهایی
 
-### یافتهٔ اصلی
+### تأیید پیوند و قرارداد نقطهٔ ورود (به‌روزرسانی)
+
+- `latest/build.sh` اکنون نقشهٔ پیوند `receiver-407-usb.LAB.map` را تولید می‌کند و
+  `latest/check.sh` پس از ساخت، `latest/test/verify_entry407.py` را اجرا می‌کند.
+  این بررسی تأیید می‌کند آدرس ورود ELF دقیقاً `jr_start407` تعریف‌شده در
+  `obj/arm/start407.o` است، همهٔ `usb/*.c` (شامل `receiver407.c`،
+  `boardprofile407.c`، `assembly407.c`، `provider407.c`، `boot407.c`،
+  `native407.c` و ماژول‌های سخت‌افزاری) در نقشهٔ پیوند حاضرند و نمادهای زنجیرهٔ
+  تولیدی تعریف شده‌اند.
+- **محدودیت باقی‌مانده که باید صادقانه ثبت شود:** `jr_start407` در
+  `usb/start407.c` چهار آرگومان (`profile`, `boot`, `client`, `front`) می‌گیرد و
+  هنوز از هیچ بوت‌هوک واقعی 4.07 صدا زده نمی‌شود؛ همچنین مسیر تولیدی
+  `jr_boardprofile407_start` → `jr_receiver407_start` →
+  `jr_assembly407_cold_start` در ELF لینک است ولی از `jr_start407` قابل دسترس
+  نیست. تعیین محل نصب بوت‌هوک، آرگومان‌های واقعی و منبع heap 4096+ بایتی یک
+  وابستگی سخت‌افزاری/دیپلوی است و بدون آن خروجی فقط `LAB BUILD` است.
+- `radio-407-LAB.o` (شیء SH سمت رادیو) به‌تنهایی شاهد قابل‌اجرا بودن روی RHB نیست.
 
 `latest/build.sh` همهٔ `usb/*.c` را با `integrated-provider.LAB.o` لینک می‌کند
 و نقطهٔ ورود ELF را `jr_start407` می‌گذارد. اما از این نقطهٔ ورود فقط این
@@ -106,7 +122,7 @@ jr_start407 (start407.c)
 | `display407`, `display_backend407` | خیر | بله | framebuffer LCD، دیکودر H.264/YUV420، تاچ، snapshot/restore، بک‌لایت/ADC |
 | `media407`, `audio_backend407`, `oem407` | خیر | بله | hookهای PCM/میکروفون، رجیستر gain/mute/route، BT و دوربین عقب |
 | `net407`, `ncm407` | خیر | بله | NCM/شبکهٔ واقعی روی EP0/stream، تایم‌اوت/بستن |
-| `identity407`, `apple_auth407` | خیر | بله | گواهی/کلید Apple یا signer واقعی؛ فایل‌سیستم خواندن گواهی/کلید |
+| `identity407`, `apple_auth407` | خیر | بله | گواهی/کلید Apple یا signer واقعی؛ خواندن فایل‌سیستم؛ نبود فایل‌های دستی اکنون بوت OEM را متوقف نمی‌کند و با `identity_probe` بدون CarPlay گزارش می‌شود |
 | `settings407`, `backup407`, `eventlog407` | خیر | بله | callback خواندن/نوشتن حافظه/فایل پایدار |
 | `button407`, `volkey407`, `thermal407`, `usbguard407` | خیر | بله | GPIO/کلید، سنسور دما، زمان‌سنج، شمارش/آمادگی USB و `usb_board` |
 | `install407` | خیر | خیر (ابزار جدا) | `package_read` و `flash_read/erase/write` با layout واقعی فلش |
@@ -154,6 +170,10 @@ jr_start407 (start407.c)
 - جاگذاری boot hook واقعی در فریمور 4.07 و تعیین محل/نحوهٔ فراخوانی
   `jr_start407` یا `jr_receiver407_start` با `client`/`front` واقعی.
 - اجرای واقعی روی LCD/آیفون/RHB و تأیید BT/دوربین عقب.
+- تعیین/نصب بوت‌هوک 4.07 برای فراخوانی `jr_start407` با چهار آرگومان واقعی
+  یا اتصال `jr_receiver407_start`/`jr_boardprofile407_start` با
+  `struct jr_boardprofile407_config` واقعی؛ تا آن زمان `verify_entry407.py`
+  فقط پیوند و قرارداد فعلی را تأیید می‌کند و شاهد بوت فیزیکی نیست.
 
 ---
 

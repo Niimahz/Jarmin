@@ -67,7 +67,14 @@ jobs:
           FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
           JR_CI_GATE_RESULT: passed
           JR_RELEASE_TAG: ${{ inputs.version_tag }}
+          INSTALL_PACKAGE_KEY_SECRET: ${{ secrets.JR_INSTALL_PACKAGE_KEY }}
         run: |
+          if [ -n "${INSTALL_PACKAGE_KEY_SECRET:-}" ]; then
+            mkdir -p .ci-install-key
+            printf '%s' "$INSTALL_PACKAGE_KEY_SECRET" > .ci-install-key/install-package-key.bin
+            chmod 600 .ci-install-key/install-package-key.bin
+            export JR_INSTALL_PACKAGE_KEY="$PWD/.ci-install-key/install-package-key.bin"
+          fi
           sh make-release.sh "${STOCK_MEDIA:-stock.iso}" \
             "${FIRMWARE_ZIP:-firmware.zip}" \
             receiver-407-usb.LAB.elf release
@@ -116,6 +123,7 @@ jobs:
           tag = os.environ.get('RELEASE_TAG', '')
           if manifest.get('bundle', {}).get('commit') != commit:
               raise SystemExit('manifest bundle commit does not match build SHA')
+          signature = manifest.get('signature') or {}
           summary = {
               'format': 'jarmin-install-release-summary-v1',
               'tag': tag,
@@ -124,6 +132,11 @@ jobs:
               'channel': 'lab',
               'install_ready': False,
               'physical_test_pending': True,
+              'manifest_signature': {
+                  'present': bool(signature),
+                  'algorithm': signature.get('algorithm'),
+                  'key_id': signature.get('key_id'),
+              },
               'files': rows,
           }
           (root / 'release-summary.json').write_text(
@@ -179,6 +192,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
       - name: Download lab release artifact
         uses: actions/download-artifact@v4
         with:
@@ -189,8 +204,20 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.version_tag }}
+          INSTALL_PACKAGE_KEY_SECRET: ${{ secrets.JR_INSTALL_PACKAGE_KEY }}
+          INSTALL_PACKAGE_TRUSTED_KEY_ID: ${{ vars.JR_INSTALL_PACKAGE_TRUSTED_KEY_ID }}
         run: |
           set -euo pipefail
+          if [ -z "${INSTALL_PACKAGE_KEY_SECRET:-}" ] || [ -z "${INSTALL_PACKAGE_TRUSTED_KEY_ID:-}" ]; then
+            echo "install package signing key (JR_INSTALL_PACKAGE_KEY) and trusted key id (JR_INSTALL_PACKAGE_TRUSTED_KEY_ID) must be configured before publishing" >&2
+            exit 1
+          fi
+          mkdir -p .ci-install-key
+          printf '%s' "$INSTALL_PACKAGE_KEY_SECRET" > .ci-install-key/install-package-key.bin
+          chmod 600 .ci-install-key/install-package-key.bin
+          python3 -B ../latest/test/install_provenance.py verify manifest.json \
+            --key .ci-install-key/install-package-key.bin \
+            --trusted-key-id "$INSTALL_PACKAGE_TRUSTED_KEY_ID"
           allowlist=(
             jarmin-install-50.00.07.jrm
             manifest.json

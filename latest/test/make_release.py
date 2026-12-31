@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import build_install_package as b
+import install_provenance as install_provenance
 
 BUNDLE_FORMAT = 'jarmin-release-bundle-v1'
 
@@ -85,6 +86,8 @@ def build_bundle(elf_bytes, cpu0, gcd, release, out_dir, version=None,
         'release': release,
         'flat_image': flat_name,
     }
+    if install_provenance.key_path() is not None:
+        manifest = install_provenance.sign_manifest(manifest)
     manifest_bytes = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
     version_bytes = ('version=%s\nrelease=%s\ncommit=%s\n' %
                      (version, release, commit)).encode('utf-8')
