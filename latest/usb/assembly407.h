@@ -133,6 +133,10 @@ struct jr_assembly407_port_monitor {
     char reason[JR_SELFTEST407_REASON_MAX];
 };
 
+/* Short suppression window between automatic transition-history exports
+ * triggered by route/IO errors or flapping warnings. */
+enum { JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS = 10000 };
+
 struct jr_assembly407_ops {
     void *ctx;
     const char *state_dir;
@@ -387,6 +391,10 @@ struct jr_assembly407 {
     int dashboard_monitor_enabled;
     int dashboard_have_sample;
     uint32_t dashboard_last_ms;
+    int transition_auto_export_valid;
+    uint32_t transition_auto_export_ms;
+    unsigned transition_auto_exports, transition_auto_errors;
+    unsigned transition_auto_suppressed;
     struct jr_assembly407_port_monitor
         port_monitor[JR_USBDIAGSCREEN407_PORTS];
     int idle_enabled;

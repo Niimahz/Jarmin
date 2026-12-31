@@ -252,6 +252,7 @@ struct fake {
     uint32_t usb_count_advance, usb_read_advance, usb_send_advance;
     int usb_ready_result, usb_ready_calls;
     uint16_t usb_cfg, usb_status;
+    int usb_read_fail;
     int usb_pulled, usb_pulls, usb_drains, usb_restores;
     int usb_route_calls, usb_route_fail, usb_route_pending;
     int usb_route_fail_slot[2], usb_route_pending_slot[2];
@@ -1415,6 +1416,7 @@ static int usb_ready(void *ctx)
 static int usb_hw_read16(void *ctx, unsigned offset, uint16_t *value)
 {
     assert(ctx == &f && value);
+    if (f.usb_read_fail) return -1;
     if (offset == JR_R8_BOARD_REG_CFG) {
         *value = f.usb_cfg;
         return 0;
@@ -11258,6 +11260,409 @@ static void test_usbtransition_clear(void)
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
+static void test_usbtransition_auto_export(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
+    unsigned events = 0;
+
+    /* Route error triggers an automatic versioned CRC32 export of the port
+     * history, logs the result, throttles repeated triggers and leaves the
+     * monitor, USB role and OEM state untouched. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.port_monitor_flap_ms = 0;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.dashboard_monitor_enabled && a.usbtransitionreport_enabled &&
+           a.eventlog_enabled);
+    events = jr_assembly407_eventlog_count(&a);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_exports == 0 &&
+           a.transition_auto_errors == 0 &&
+           a.transition_auto_suppressed == 0 &&
+           f.backup_transition_open_write_calls == 0);
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+           JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(a.transition_auto_exports == 1 &&
+           a.transition_auto_errors == 0);
+    assert(f.backup_transition_open_write_calls == 1 &&
+           f.backup_transition_write_calls == 1 &&
+           f.backup_transition_close_write_calls == 1 &&
+           f.backup_transition_present);
+    assert(f.backup_transition_length ==
+           JR_USBTRANSITIONREPORT407_PACKAGE_SIZE);
+    const uint8_t *blob = f.backup_transition_data;
+    assert(blob[0] == 'J' && blob[1] == 'U' && blob[2] == 'T' &&
+           blob[3] == '1');
+    assert(blob[4] == JR_USBTRANSITIONREPORT407_VERSION);
+    assert(blob[5] == JR_USBTRANSITIONSCREEN407_FILTER_ALL);
+    assert(blob[6] == JR_USBTRANSITIONSCREEN407_MAX_RECORDS);
+    assert(blob[7] == 0x01);
+    assert(diag_u32(blob + 8) == 2000);
+    const uint8_t *body =
+        blob + JR_USBTRANSITIONREPORT407_HEADER_SIZE;
+    assert(diag_u32(body) == 3u);
+    const uint8_t *entry =
+        body + JR_USBTRANSITIONREPORT407_EVENT_COUNT_SIZE;
+    assert(entry[9] == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           (int)diag_u32(entry + 10) ==
+               JR_EVENTLOG407_DASHBOARD_HEALTHY);
+    entry += JR_USBTRANSITIONREPORT407_EVENT_SIZE;
+    assert(entry[9] == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           (int)diag_u32(entry + 10) ==
+               JR_EVENTLOG407_DASHBOARD_HEALTHY);
+    entry += JR_USBTRANSITIONREPORT407_EVENT_SIZE;
+    assert(entry[9] == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           (int)diag_u32(entry + 10) ==
+               JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR &&
+           diag_u32(entry + 4) == 2000);
+    int count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == events + 4 &&
+           count == (int)events + 4 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_OK &&
+           rows[count - 1].code == 0);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    /* Another entry within the short window is suppressed without an extra
+     * write or report event. */
+    f.usb_route_fail_slot[0] = 0;
+    f.display_now = 3000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 4000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+           JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(a.transition_auto_exports == 1 &&
+           a.transition_auto_suppressed == 1 &&
+           f.backup_transition_open_write_calls == 1 &&
+           f.backup_transition_write_calls == 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == events + 6 &&
+           count == (int)events + 6 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* IO error also triggers the automatic export with the history. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_read_fail = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 5);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 5 &&
+           rows[count - 1].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_DASHBOARD_IO_ERROR);
+    assert(a.port_monitor[0].state ==
+               JR_ASSEMBLY407_DASHBOARD_IO_ERROR &&
+           a.port_monitor[1].state ==
+               JR_ASSEMBLY407_DASHBOARD_IO_ERROR &&
+           a.port_monitor[0].io_errors == 1 &&
+           a.port_monitor[1].io_errors == 1);
+    assert(a.transition_auto_exports == 1 &&
+           a.transition_auto_suppressed == 1 &&
+           f.backup_transition_open_write_calls == 1 &&
+           f.backup_transition_write_calls == 1);
+    blob = f.backup_transition_data;
+    assert(blob[5] == JR_USBTRANSITIONSCREEN407_FILTER_ALL &&
+           blob[7] == 0x01 && diag_u32(blob + 8) == 2000);
+    body = blob + JR_USBTRANSITIONREPORT407_HEADER_SIZE;
+    assert(diag_u32(body) == 3u);
+    entry = body + JR_USBTRANSITIONREPORT407_EVENT_COUNT_SIZE;
+    entry += 2 * JR_USBTRANSITIONREPORT407_EVENT_SIZE;
+    assert(entry[9] == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           (int)diag_u32(entry + 10) ==
+               JR_ASSEMBLY407_DASHBOARD_IO_ERROR);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* A flapping warning alone (recovery after error) also triggers an
+     * export once the suppression window has elapsed, and the logged flap
+     * event precedes the export result event. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    ops.port_monitor_flap_ms = 20000;
+    ops.port_monitor_flap_count = 2;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_exports == 1 &&
+           a.port_monitor[0].flap_count == 1 &&
+           !a.port_monitor[0].flapping);
+    f.usb_route_fail_slot[0] = 0;
+    f.display_now = 2000 + JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+               JR_ASSEMBLY407_DASHBOARD_HEALTHY &&
+           a.port_monitor[0].flap_count == 2 &&
+           a.port_monitor[0].flapping);
+    assert(a.transition_auto_exports == 2 &&
+           f.backup_transition_open_write_calls == 2 &&
+           f.backup_transition_write_calls == 2);
+    blob = f.backup_transition_data;
+    assert(diag_u32(blob + 8) ==
+           2000u + JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS);
+    body = blob + JR_USBTRANSITIONREPORT407_HEADER_SIZE;
+    assert(diag_u32(body) == 4u);
+    entry = body + JR_USBTRANSITIONREPORT407_EVENT_COUNT_SIZE +
+        JR_USBTRANSITIONREPORT407_EVENT_SIZE;
+    entry += 2 * JR_USBTRANSITIONREPORT407_EVENT_SIZE;
+    assert(entry[9] == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           (int)diag_u32(entry + 10) ==
+               JR_EVENTLOG407_DASHBOARD_HEALTHY);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == events + 7 &&
+           count == (int)events + 7 &&
+           rows[count - 2].type == JR_EVENTLOG407_EVENT_DASHBOARD_FLAP &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_OK);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* USB write failure logs an error and does not stop monitoring, USB
+     * state or OEM return; a later trigger after the window succeeds. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 1000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.backup_transition_write_fail = 1;
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+           JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(a.transition_auto_exports == 0 &&
+           a.transition_auto_errors == 1 &&
+           f.backup_transition_open_write_calls == 1 &&
+           f.backup_transition_write_calls == 1 &&
+           f.backup_transition_close_write_calls == 1);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == events + 4 &&
+           count == (int)events + 4 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_ERROR &&
+           rows[count - 1].code ==
+               JR_USBTRANSITIONREPORT407_ERR_FILE);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    f.backup_transition_write_fail = 0;
+    f.usb_route_fail_slot[0] = 0;
+    f.display_now = 3000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000 + JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.transition_auto_exports == 1 &&
+           a.transition_auto_errors == 1 &&
+           f.backup_transition_open_write_calls == 2 &&
+           f.backup_transition_write_calls == 2 &&
+           f.backup_transition_present);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == events + 7 &&
+           count == (int)events + 7 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_OK);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Disabled monitoring performs no probe, export or report event. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.dashboard_monitor_ms = 0;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(!a.dashboard_monitor_enabled &&
+           a.usbtransitionreport_enabled);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 0);
+    assert(a.transition_auto_exports == 0 &&
+           a.transition_auto_errors == 0 &&
+           f.backup_transition_open_write_calls == 0 &&
+           jr_assembly407_eventlog_count(&a) == events);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup path: no automatic export or write, monitoring, USB
+     * role and OEM return still work. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_path = "";
+    ops.dashboard_monitor_ms = 1000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(a.dashboard_monitor_enabled &&
+           !a.usbtransitionreport_enabled);
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR &&
+           a.port_monitor[0].probes == 2);
+    assert(a.transition_auto_exports == 0 &&
+           a.transition_auto_errors == 0 &&
+           f.backup_transition_open_write_calls == 0 &&
+           f.backup_transition_write_calls == 0);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == events + 3 &&
+           count == (int)events + 3 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup callbacks: same safe disabled behaviour. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    f.usb_hw.port0_route = NULL;
+    f.usb_hw.port0_route_slot = usb_hw_route_slot;
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    ops.backup_path = NULL;
+    ops.dashboard_monitor_ms = 1000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(a.dashboard_monitor_enabled && !a.backup_enabled &&
+           !a.usbtransitionreport_enabled);
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    f.usb_route_fail_slot[0] = 1;
+    f.display_now = 2000;
+    assert(jr_assembly407_dashboard_update(&a) == 1);
+    assert(a.port_monitor[0].state ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR &&
+           a.port_monitor[0].probes == 2);
+    assert(a.transition_auto_exports == 0 &&
+           a.transition_auto_errors == 0 &&
+           f.backup_transition_open_write_calls == 0);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(jr_assembly407_eventlog_count(&a) == events + 3 &&
+           count == (int)events + 3 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[count - 1].code ==
+               JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_dashboard_monitor(void)
 {
     struct jr_boot407_status st;
@@ -11272,6 +11677,7 @@ static void test_dashboard_monitor(void)
     ops.eventlog_read = eventlog_read;
     ops.eventlog_write = eventlog_write;
     ops.dashboard_monitor_ms = 1000;
+    ops.backup_path = NULL;
     f.display_now = 1000;
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     f.usb_hw.port0_route = NULL;
@@ -11705,6 +12111,7 @@ int main(void)
     test_usbtransition_screen();
     test_usbtransition_report_export();
     test_usbtransition_clear();
+    test_usbtransition_auto_export();
     test_dashboard_monitor();
     test_eventlog_integration();
     test_eventlog_backup_restore();

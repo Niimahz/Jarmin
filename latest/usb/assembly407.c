@@ -26,6 +26,7 @@ static int text_same(const char *a, const char *b)
 static int backup_clock_configured(const struct jr_assembly407_ops *ops);
 static uint32_t platform_backup_time_ms(void *ctx);
 static uint32_t platform_dashboard_time_ms(void *ctx);
+static int dashboard_clock_configured(const struct jr_assembly407_ops *ops);
 static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
                                          unsigned port, uint32_t now_ms);
 static uint32_t selftest_norm_coord(uint16_t raw, uint16_t lo, uint16_t hi,
@@ -1406,6 +1407,18 @@ static int transition_record_matches(
     return 1;
 }
 
+static void transition_report_fill_event(
+    struct jr_usbtransitionreport407_event *ev,
+    const struct jr_eventlog407_record *r)
+{
+    ev->sequence = r->sequence;
+    ev->have_time = (r->flags & JR_EVENTLOG407_FLAG_TIME) ? 1 : 0;
+    ev->timestamp = ev->have_time ? r->timestamp : 0;
+    ev->type = r->type;
+    ev->code = r->code;
+    ev->repeat = r->repeat ? r->repeat : 1;
+}
+
 static void usbtransition_report_fill(
     const struct jr_assembly407 *a,
     struct jr_usbtransitionreport407_data *out)
@@ -1420,17 +1433,71 @@ static void usbtransition_report_fill(
          i++) {
         const struct jr_eventlog407_record *r = &s->records[i];
         if (!transition_record_matches(s, r)) continue;
-        struct jr_usbtransitionreport407_event *ev =
-            &out->events[out->event_count++];
-        ev->sequence = r->sequence;
-        ev->have_time = (r->flags & JR_EVENTLOG407_FLAG_TIME) ? 1 : 0;
-        ev->timestamp = ev->have_time ? r->timestamp : 0;
-        ev->type = r->type;
-        ev->code = r->code;
-        ev->repeat = r->repeat ? r->repeat : 1;
+        transition_report_fill_event(&out->events[out->event_count++], r);
     }
     out->checked_ms = s->opened_ms;
     out->have_time = s->have_time;
+}
+
+static void usbtransition_report_fill_log(
+    const struct jr_assembly407 *a, uint32_t checked_ms, int have_time,
+    struct jr_usbtransitionreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    out->filter = JR_USBTRANSITIONSCREEN407_FILTER_ALL;
+    out->checked_ms = checked_ms;
+    out->have_time = have_time ? 1 : 0;
+    struct jr_eventlog407_record
+        records[JR_USBTRANSITIONSCREEN407_MAX_RECORDS];
+    int count = jr_eventlog407_snapshot(&a->eventlog, records,
+                                        JR_USBTRANSITIONSCREEN407_MAX_RECORDS);
+    if (count < 0) return;
+    for (unsigned i = 0;
+         i < (unsigned)count &&
+         out->event_count < JR_USBTRANSITIONSCREEN407_MAX_RECORDS;
+         i++) {
+        const struct jr_eventlog407_record *r = &records[i];
+        if (r->type != JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+            r->type != JR_EVENTLOG407_EVENT_FRONT_PORT)
+            continue;
+        transition_report_fill_event(&out->events[out->event_count++], r);
+    }
+}
+
+static int usbtransition_auto_export(struct jr_assembly407 *a,
+                                     uint32_t now_ms)
+{
+    if (!a || !a->active || !a->dashboard_monitor_enabled) return 0;
+    if (!a->ops || !a->usbtransitionreport_enabled ||
+        !text_present(a->ops->backup_path))
+        return 0;
+    if (a->transition_auto_export_valid &&
+        (uint32_t)(now_ms - a->transition_auto_export_ms) <
+            JR_ASSEMBLY407_AUTO_TRANSITION_EXPORT_MS) {
+        a->transition_auto_suppressed++;
+        return 0;
+    }
+    a->transition_auto_export_valid = 1;
+    a->transition_auto_export_ms = now_ms;
+    char path[JR_USBTRANSITIONREPORT407_PATH_MAX];
+    if (!jr_usbtransitionreport407_path(a->ops->backup_path, path,
+                                        sizeof path)) {
+        usbtransition_report_event(a, JR_USBTRANSITIONREPORT407_ERR_INPUT);
+        a->transition_auto_errors++;
+        return 0;
+    }
+    struct jr_usbtransitionreport407_data data;
+    usbtransition_report_fill_log(a, now_ms,
+        dashboard_clock_configured(a->ops), &data);
+    int result = jr_usbtransitionreport407_export(&a->usbtransitionreport,
+                                                  &data, path);
+    usbtransition_report_event(a, result);
+    if (result == JR_USBTRANSITIONREPORT407_OK) {
+        a->transition_auto_exports++;
+        return 1;
+    }
+    a->transition_auto_errors++;
+    return 0;
 }
 
 static int usbtransition_screen_export(void *ctx)
@@ -4972,14 +5039,14 @@ static void port_monitor_flap_tick(struct jr_assembly407 *a, unsigned port,
         port_monitor_flap_clear(m);
 }
 
-static void port_monitor_flap_update(struct jr_assembly407 *a, unsigned port,
-                                     int prev_state, int new_state,
-                                     uint32_t now_ms)
+static int port_monitor_flap_update(struct jr_assembly407 *a, unsigned port,
+                                    int prev_state, int new_state,
+                                    uint32_t now_ms)
 {
-    if (!port_monitor_flap_enabled(a)) return;
+    if (!port_monitor_flap_enabled(a)) return 0;
     int prev_mode = port_state_mode(prev_state);
     int new_mode = port_state_mode(new_state);
-    if (!prev_mode || !new_mode || prev_mode == new_mode) return;
+    if (!prev_mode || !new_mode || prev_mode == new_mode) return 0;
     struct jr_assembly407_port_monitor *m = &a->port_monitor[port];
     if (!m->flap_count) m->flap_window_start_ms = now_ms;
     m->flap_count++;
@@ -4988,7 +5055,9 @@ static void port_monitor_flap_update(struct jr_assembly407 *a, unsigned port,
         m->flapping = 1;
         eventlog_note(a, port_monitor_flap_event_type(port),
                       (int)m->flap_count);
+        return 1;
     }
+    return 0;
 }
 
 static void port_monitor_apply(struct jr_assembly407 *a, unsigned port,
@@ -5028,7 +5097,11 @@ static void port_monitor_apply(struct jr_assembly407 *a, unsigned port,
         break;
     }
     eventlog_note(a, port_monitor_event_type(port), state);
-    port_monitor_flap_update(a, port, prev_state, state, now_ms);
+    int flap_triggered =
+        port_monitor_flap_update(a, port, prev_state, state, now_ms);
+    if (state == JR_ASSEMBLY407_DASHBOARD_ROUTE_ERROR ||
+        state == JR_ASSEMBLY407_DASHBOARD_IO_ERROR || flap_triggered)
+        (void)usbtransition_auto_export(a, now_ms);
 }
 
 static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
