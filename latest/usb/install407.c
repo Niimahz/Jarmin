@@ -846,11 +846,14 @@ int jr_install407_report_runtime(
     const struct jr_install407_runtime_evidence *evidence)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
+    struct jr_install407_runtime_evidence snapshot;
+    if (evidence) snapshot = *evidence;
+    else clear_bytes(&snapshot, sizeof snapshot);
     clear_runtime_evidence(d);
     if (!evidence) return JR_INSTALL407_ERR_STATE;
-    int rc = runtime_evidence_check(d, evidence, 0);
+    int rc = runtime_evidence_check(d, &snapshot, 0);
     if (rc != JR_INSTALL407_OK) return rc;
-    d->runtime_evidence = *evidence;
+    d->runtime_evidence = snapshot;
     d->runtime_valid = 1;
     return JR_INSTALL407_OK;
 }
@@ -860,10 +863,14 @@ int jr_install407_confirm_runtime(
     const struct jr_install407_runtime_evidence *evidence)
 {
     if (!d || !d->active) return JR_INSTALL407_ERR_STATE;
+    struct jr_install407_runtime_evidence snapshot;
+    if (evidence) snapshot = *evidence;
+    else clear_bytes(&snapshot, sizeof snapshot);
     clear_runtime_evidence(d);
-    int rc = runtime_evidence_check(d, evidence, 1);
+    if (!evidence) return JR_INSTALL407_ERR_STATE;
+    int rc = runtime_evidence_check(d, &snapshot, 1);
     if (rc != JR_INSTALL407_OK) return rc;
-    d->runtime_evidence = *evidence;
+    d->runtime_evidence = snapshot;
     d->runtime_valid = 1;
     return JR_INSTALL407_OK;
 }
