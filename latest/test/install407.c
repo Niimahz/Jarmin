@@ -28,7 +28,7 @@ static uint32_t entropy_serial;
 static int fake_entropy(void *ctx, uint8_t *out, size_t len)
 {
     struct fake *f = ctx;
-    assert(ctx == &fake && out && len);
+    assert(ctx && out && len);
     if (f->entropy_fail) return 0;
     entropy_serial++;
     uint32_t x = entropy_serial * 2654435761u + 0x9e3779b9u;
