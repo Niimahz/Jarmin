@@ -88,6 +88,8 @@ static const char *card_label(unsigned card)
     case JR_STATUSSCREEN407_CARD_USB_DASHBOARD: return "USB DASHBOARD";
     case JR_STATUSSCREEN407_CARD_TRANSITION_EXPORT:
         return "TRANSITION EXPORT";
+    case JR_STATUSSCREEN407_CARD_INSTALL:
+        return "INSTALL PACKAGE";
     default: return "STATUS";
     }
 }
@@ -248,7 +250,8 @@ static void render(struct jr_statusscreen407 *s)
         int col = (int)(card % 2);
         int x = margin + col * (card_w + gap);
         int y = cards_start + row * card_h;
-        int w = card == JR_STATUSSCREEN407_CARDS - 1 ?
+        int w = (JR_STATUSSCREEN407_CARDS % 2) == 1 &&
+            card == JR_STATUSSCREEN407_CARDS - 1 ?
             width - margin * 2 : card_w;
         int h = card_h - 2;
         if (h < 16) h = 16;

@@ -31,6 +31,11 @@ static void dashboard_monitor_probe_port(struct jr_assembly407 *a,
                                          unsigned port, uint32_t now_ms);
 static uint32_t selftest_norm_coord(uint16_t raw, uint16_t lo, uint16_t hi,
                                     int invert);
+static int install_check_path(const char *backup_path, char *out,
+                              size_t cap);
+static const char *install_check_result_name(int result);
+static int install_check_internal(struct jr_assembly407 *a);
+enum { INSTALL_CHECK_PATH_MAX = 160 };
 
 static int fail(struct jr_boot407_status *status, int error, const char *name)
 {
@@ -244,6 +249,87 @@ static void install_check_event(struct jr_assembly407 *a, int result)
         eventlog_note(a, JR_EVENTLOG407_EVENT_INSTALL_CHECK_OK, 0);
     else
         eventlog_note(a, JR_EVENTLOG407_EVENT_INSTALL_CHECK_ERROR, result);
+}
+
+static const char *install_stage_name(int stage)
+{
+    switch (stage) {
+    case JR_ASSEMBLY407_INSTALL_STAGE_INIT: return "init";
+    case JR_ASSEMBLY407_INSTALL_STAGE_LOAD_PACKAGE: return "load-package";
+    case JR_ASSEMBLY407_INSTALL_STAGE_VALIDATE_STOCK:
+        return "validate-stock";
+    case JR_ASSEMBLY407_INSTALL_STAGE_INSTALL: return "install";
+    case JR_ASSEMBLY407_INSTALL_STAGE_BOOT_SELECT: return "boot-select";
+    case JR_ASSEMBLY407_INSTALL_STAGE_CONFIRM: return "confirm";
+    case JR_ASSEMBLY407_INSTALL_STAGE_RECOVER_STOCK: return "recover-stock";
+    default: return "none";
+    }
+}
+
+static int install_stage_event_type(int stage, int ok)
+{
+    switch (stage) {
+    case JR_ASSEMBLY407_INSTALL_STAGE_INIT:
+        return ok ? JR_EVENTLOG407_EVENT_INSTALL_INIT_OK :
+            JR_EVENTLOG407_EVENT_INSTALL_INIT_ERROR;
+    case JR_ASSEMBLY407_INSTALL_STAGE_LOAD_PACKAGE:
+        return ok ? JR_EVENTLOG407_EVENT_INSTALL_LOAD_OK :
+            JR_EVENTLOG407_EVENT_INSTALL_LOAD_ERROR;
+    case JR_ASSEMBLY407_INSTALL_STAGE_VALIDATE_STOCK:
+        return ok ? JR_EVENTLOG407_EVENT_INSTALL_VALIDATE_OK :
+            JR_EVENTLOG407_EVENT_INSTALL_VALIDATE_ERROR;
+    case JR_ASSEMBLY407_INSTALL_STAGE_INSTALL:
+        return ok ? JR_EVENTLOG407_EVENT_INSTALL_WRITE_OK :
+            JR_EVENTLOG407_EVENT_INSTALL_WRITE_ERROR;
+    case JR_ASSEMBLY407_INSTALL_STAGE_BOOT_SELECT:
+        return ok ? JR_EVENTLOG407_EVENT_INSTALL_BOOT_OK :
+            JR_EVENTLOG407_EVENT_INSTALL_BOOT_ERROR;
+    case JR_ASSEMBLY407_INSTALL_STAGE_CONFIRM:
+        return ok ? JR_EVENTLOG407_EVENT_INSTALL_CONFIRM_OK :
+            JR_EVENTLOG407_EVENT_INSTALL_CONFIRM_ERROR;
+    case JR_ASSEMBLY407_INSTALL_STAGE_RECOVER_STOCK:
+        return ok ? JR_EVENTLOG407_EVENT_INSTALL_RECOVER_OK :
+            JR_EVENTLOG407_EVENT_INSTALL_RECOVER_ERROR;
+    default:
+        return 0;
+    }
+}
+
+static const char *install_result_name(int result)
+{
+    switch (result) {
+    case JR_INSTALL407_OK: return "ok";
+    case JR_INSTALL407_ERR_INPUT: return "invalid-input";
+    case JR_INSTALL407_ERR_PACKAGE: return "invalid-package";
+    case JR_INSTALL407_ERR_VERSION: return "version-mismatch";
+    case JR_INSTALL407_ERR_CHECKSUM: return "checksum-mismatch";
+    case JR_INSTALL407_ERR_LAYOUT: return "layout-mismatch";
+    case JR_INSTALL407_ERR_IO: return "io-error";
+    case JR_INSTALL407_ERR_VERIFY: return "verify-error";
+    case JR_INSTALL407_ERR_RECOVERY: return "recovery-error";
+    case JR_INSTALL407_ERR_STATE: return "state-error";
+    default: return "error";
+    }
+}
+
+static void install_record_event(struct jr_assembly407 *a, int stage,
+                                 int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    int ok = result == JR_INSTALL407_OK;
+    int type = install_stage_event_type(stage, ok);
+    if (!type) return;
+    eventlog_note(a, (unsigned)type, ok ? 0 : result);
+}
+
+static void install_report_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_INSTALLREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_INSTALL_REPORT_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_INSTALL_REPORT_ERROR,
+                      result);
 }
 
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
@@ -997,6 +1083,50 @@ static void status_transition_export_card(
     status_card_set(out, card, level, detail);
 }
 
+static void status_install_card(struct jr_assembly407 *a,
+                                struct jr_statusscreen407_snapshot *out)
+{
+    unsigned card = JR_STATUSSCREEN407_CARD_INSTALL;
+    if (!a || !a->ops || !text_present(a->ops->backup_path) ||
+        !a->ops->backup_open_read || !a->ops->backup_read ||
+        !a->ops->backup_close_read) {
+        status_card_set(out, card, JR_STATUSSCREEN407_UNKNOWN,
+                        "usb not configured");
+        return;
+    }
+    if (!a->eventlog_enabled) {
+        status_card_set(out, card, JR_STATUSSCREEN407_UNKNOWN,
+                        "event log unavailable");
+        return;
+    }
+    if (a->install_check_result == JR_ASSEMBLY407_INSTALL_CHECK_NOT_RUN) {
+        status_card_set(out, card, JR_STATUSSCREEN407_UNKNOWN,
+                        "not checked");
+        return;
+    }
+    char detail[JR_STATUSSCREEN407_DETAIL_MAX];
+    detail[0] = 0;
+    size_t used = 0;
+    status_append_text(detail, sizeof detail, &used,
+                       install_check_result_name(a->install_check_result));
+    if (a->install_check_have_time) {
+        status_append_text(detail, sizeof detail, &used, " T=");
+        status_append_uint(detail, sizeof detail, &used,
+                           (unsigned)a->install_check_ms);
+        status_append_text(detail, sizeof detail, &used, "ms");
+    }
+    char path[INSTALL_CHECK_PATH_MAX];
+    if (install_check_path(a->ops->backup_path, path, sizeof path)) {
+        status_append_text(detail, sizeof detail, &used, " ");
+        status_append_text(detail, sizeof detail, &used, path);
+    } else {
+        status_append_text(detail, sizeof detail, &used, " path unavailable");
+    }
+    int level = a->install_check_result == JR_ASSEMBLY407_INSTALL_CHECK_OK ?
+        JR_STATUSSCREEN407_OK : JR_STATUSSCREEN407_ERROR;
+    status_card_set(out, card, level, detail);
+}
+
 static int status_screen_collect(void *ctx,
                                  struct jr_statusscreen407_snapshot *out)
 {
@@ -1160,6 +1290,7 @@ static int status_screen_collect(void *ctx,
     }
     status_usb_dashboard_card(a, out);
     status_transition_export_card(a, out);
+    status_install_card(a, out);
     return 1;
 }
 
@@ -1523,6 +1654,86 @@ static int usbalerts_collect(
         ev->repeat = records[i].repeat ? records[i].repeat : 1;
     }
     return 1;
+}
+
+static int installscreen_collect(
+    void *ctx, struct jr_installrecoveryscreen407_snapshot *out)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !out) return 0;
+    clear_bytes(out, sizeof *out);
+    int configured = a->ops && text_present(a->ops->backup_path) &&
+        a->ops->backup_open_read && a->ops->backup_read &&
+        a->ops->backup_close_read;
+    out->configured = configured ? 1 : 0;
+    out->check_result = a->install_check_result;
+    usbdiag_copy_text(out->check_message, sizeof out->check_message,
+                      configured ?
+                      jr_assembly407_install_check_message(a) :
+                      "usb not configured");
+    out->check_ms = a->install_check_ms;
+    out->check_have_time = a->install_check_have_time ? 1 : 0;
+    out->package_valid = a->install_package_valid ? 1 : 0;
+    if (a->install_package_valid) {
+        out->package_garmin = a->install_package_garmin;
+        out->package_radio = a->install_package_radio;
+        out->package_crc32 = a->install_package_crc32;
+        out->package_size = a->install_package_size;
+    }
+    if (a->ops && a->ops->install_boot_info) {
+        struct jr_assembly407_install_boot_info info;
+        clear_bytes(&info, sizeof info);
+        if (a->ops->install_boot_info(a->ops->ctx, &info) == 1 &&
+            info.valid) {
+            out->boot_info_valid = 1;
+            out->active_slot = info.active_slot;
+            out->state = info.state;
+            out->boot_attempts = info.boot_attempts;
+            out->boot_limit = info.boot_limit;
+        }
+    }
+    out->action_available = a->ops && a->ops->install_action ? 1 : 0;
+    out->log_available = a->eventlog_enabled ? 1 : 0;
+    out->event_count = a->eventlog_enabled ?
+        jr_eventlog407_count(&a->eventlog) : 0;
+    out->op_valid = a->install_op_valid ? 1 : 0;
+    out->op_stage = a->install_op_stage;
+    out->op_result = a->install_op_result;
+    usbdiag_copy_text(out->op_message, sizeof out->op_message,
+                      a->install_op_message);
+    return 1;
+}
+
+static int installscreen_verify(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active) return -1;
+    int result = install_check_internal(a);
+    if (result == JR_ASSEMBLY407_INSTALL_CHECK_OK) return 1;
+    if (result == JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT) return -1;
+    return 0;
+}
+
+static int installscreen_action(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active || !a->ops || !a->ops->install_action) return -1;
+    int action = JR_ASSEMBLY407_INSTALL_ACTION_INSTALL;
+    if (a->ops->install_boot_info) {
+        struct jr_assembly407_install_boot_info info;
+        clear_bytes(&info, sizeof info);
+        if (a->ops->install_boot_info(a->ops->ctx, &info) == 1 &&
+            info.valid &&
+            (info.active_slot == JR_INSTALL407_SLOT_JARMIN ||
+             info.state != JR_INSTALL407_STATE_STOCK))
+            action = JR_ASSEMBLY407_INSTALL_ACTION_RESTORE_STOCK;
+    }
+    int result = a->ops->install_action(a->ops->ctx, action);
+    int stage = action == JR_ASSEMBLY407_INSTALL_ACTION_RESTORE_STOCK ?
+        JR_ASSEMBLY407_INSTALL_STAGE_RECOVER_STOCK :
+        JR_ASSEMBLY407_INSTALL_STAGE_INSTALL;
+    (void)jr_assembly407_install_record(a, stage, result);
+    return result == JR_INSTALL407_OK ? 1 : 0;
 }
 
 static void usbmonitor_report_fill(
@@ -2115,6 +2326,9 @@ static void sync_idle_inhibit(struct jr_assembly407 *a)
         inhibit = 1;
     if (a->usalertscreen_enabled &&
         jr_usbalertscreen407_running(&a->usalertscreen)) inhibit = 1;
+    if (a->installscreen_enabled &&
+        jr_installrecoveryscreen407_running(&a->installscreen))
+        inhibit = 1;
     (void)jr_display407_idle_inhibit(&a->display, inhibit);
 }
 
@@ -2165,6 +2379,12 @@ static int usalerts_screen_running_internal(const struct jr_assembly407 *a)
 {
     return a && a->usalertscreen_enabled &&
         jr_usbalertscreen407_running(&a->usalertscreen);
+}
+
+static int install_screen_running_internal(const struct jr_assembly407 *a)
+{
+    return a && a->installscreen_enabled &&
+        jr_installrecoveryscreen407_running(&a->installscreen);
 }
 
 static void close_selftest_screen(struct jr_assembly407 *a)
@@ -2244,6 +2464,15 @@ static void close_usalerts_screen(struct jr_assembly407 *a)
     if (!a || !a->usalertscreen_enabled) return;
     if (jr_usbalertscreen407_running(&a->usalertscreen)) {
         (void)jr_usbalertscreen407_close(&a->usalertscreen);
+        sync_idle_inhibit(a);
+    }
+}
+
+static void close_install_screen(struct jr_assembly407 *a)
+{
+    if (!a || !a->installscreen_enabled) return;
+    if (jr_installrecoveryscreen407_running(&a->installscreen)) {
+        (void)jr_installrecoveryscreen407_close(&a->installscreen);
         sync_idle_inhibit(a);
     }
 }
@@ -2657,6 +2886,47 @@ static void usbalerts_combo_update(struct jr_assembly407 *a,
     }
 }
 
+static void install_combo_update(struct jr_assembly407 *a, uint32_t now_ms)
+{
+    if (!a || !a->installscreen_enabled || !a->ops ||
+        !a->button_enabled || !a->volkeys_enabled) return;
+    uint32_t hold = usbmonitor_combo_hold_ms(a);
+    if (!hold) return;
+    int oem = a->button_raw_cache == 1;
+    int up = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & JR_VOLKEY407_UP);
+    int mute = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & JR_VOLKEY407_MUTE);
+    int down = a->volume_raw_cache >= 0 &&
+        (a->volume_raw_cache & JR_VOLKEY407_DOWN);
+    if (!oem && up && mute && !down) {
+        if (!a->install_combo_active) {
+            a->install_combo_active = 1;
+            a->install_combo_since_ms = now_ms;
+        } else if (!a->install_combo_suppress &&
+                   !install_screen_running_internal(a) &&
+                   !usalerts_screen_running_internal(a) &&
+                   !usbtransition_screen_running_internal(a) &&
+                   !usbmonitor_screen_running_internal(a) &&
+                   !usbdiag_screen_running_internal(a) &&
+                   !displaytest_screen_running_internal(a) &&
+                   !backup_screen_running_internal(a) &&
+                   !eventlog_screen_running_internal(a) &&
+                   !status_screen_running_internal(a) &&
+                   !(a->selftest_enabled &&
+                     jr_selftest407_running(&a->selftest)) &&
+                   (uint32_t)(now_ms - a->install_combo_since_ms) >=
+                       hold) {
+            if (jr_assembly407_install_screen_open(a))
+                a->install_combo_suppress = 1;
+        }
+    } else {
+        a->install_combo_active = 0;
+        if (a->install_combo_suppress && !(up && mute && !down))
+            a->install_combo_suppress = 0;
+    }
+}
+
 static void button_short_press(void *ctx)
 {
     struct jr_assembly407 *a = ctx;
@@ -2664,8 +2934,13 @@ static void button_short_press(void *ctx)
     if (a->combo_suppress || a->backup_combo_suppress ||
         a->eventlog_combo_suppress || a->usbdiag_combo_suppress ||
         a->displaytest_combo_suppress || a->usbmonitor_combo_suppress ||
-        a->usbtransition_combo_suppress || a->usalerts_combo_suppress)
+        a->usbtransition_combo_suppress || a->usalerts_combo_suppress ||
+        a->install_combo_suppress)
         return;
+    if (install_screen_running_internal(a)) {
+        close_install_screen(a);
+        return;
+    }
     if (usalerts_screen_running_internal(a)) {
         close_usalerts_screen(a);
         return;
@@ -2714,7 +2989,7 @@ static void button_long_press(void *ctx)
     if (a->combo_suppress || a->backup_combo_suppress ||
         a->eventlog_combo_suppress || a->usbdiag_combo_suppress ||
         a->displaytest_combo_suppress || a->usbmonitor_combo_suppress ||
-        a->usbtransition_combo_suppress)
+        a->usbtransition_combo_suppress || a->install_combo_suppress)
         return;
     close_selftest_screen(a);
     end_carplay_session(a);
@@ -2940,6 +3215,13 @@ static int platform_volume_keys_read(void *ctx)
             (JR_VOLKEY407_UP | JR_VOLKEY407_DOWN) &&
         !(mask & JR_VOLKEY407_MUTE))
         mask &= ~(JR_VOLKEY407_UP | JR_VOLKEY407_DOWN);
+    /* Holding volume-up and mute without the OEM key opens the Install &
+     * Recovery screen; hide both bits so it does not change gain or mute. */
+    if (mask > 0 && a->button_raw_cache != 1 && a->installscreen_enabled &&
+        (mask & (JR_VOLKEY407_UP | JR_VOLKEY407_MUTE)) ==
+            (JR_VOLKEY407_UP | JR_VOLKEY407_MUTE) &&
+        !(mask & JR_VOLKEY407_DOWN))
+        mask &= ~(JR_VOLKEY407_UP | JR_VOLKEY407_MUTE);
     return mask;
 }
 
@@ -3556,6 +3838,38 @@ static int platform_usbalertscreen_touch_read(void *ctx, uint16_t *x,
     }
     unsigned width = a->usalertscreen.width ? a->usalertscreen.width : 1;
     unsigned height = a->usalertscreen.height ? a->usalertscreen.height : 1;
+    uint32_t px = (nx * width) >> 16;
+    uint32_t py = (ny * height) >> 16;
+    if (px >= width) px = width - 1;
+    if (py >= height) py = height - 1;
+    *x = (uint16_t)px;
+    *y = (uint16_t)py;
+    *pressed = down ? 1 : 0;
+    return 1;
+}
+
+static int platform_installscreen_touch_read(void *ctx, uint16_t *x,
+                                             uint16_t *y, int *pressed)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !x || !y || !pressed) return -1;
+    uint16_t raw_x = 0, raw_y = 0;
+    int down = 0;
+    int rc = platform_touch_read(a, &raw_x, &raw_y, &down);
+    if (rc <= 0) return rc;
+    uint32_t nx = selftest_norm_coord(raw_x, a->display.touch_x_min,
+                                      a->display.touch_x_max,
+                                      a->display.invert_x);
+    uint32_t ny = selftest_norm_coord(raw_y, a->display.touch_y_min,
+                                      a->display.touch_y_max,
+                                      a->display.invert_y);
+    if (a->display.swap_xy) {
+        uint32_t t = nx;
+        nx = ny;
+        ny = t;
+    }
+    unsigned width = a->installscreen.width ? a->installscreen.width : 1;
+    unsigned height = a->installscreen.height ? a->installscreen.height : 1;
     uint32_t px = (nx * width) >> 16;
     uint32_t py = (ny * height) >> 16;
     if (px >= width) px = width - 1;
@@ -4447,6 +4761,37 @@ static int prepare_usbalertscreen(struct jr_assembly407 *a,
     return 1;
 }
 
+static int prepare_installscreen(struct jr_assembly407 *a,
+                                 const struct jr_assembly407_ops *ops)
+{
+    if (!screen_configured(ops)) return 1;
+    if (!ops->screen_clear || !ops->screen_fill || !ops->screen_line ||
+        !ops->screen_circle || !ops->screen_text || !ops->screen_present ||
+        ops->width < 200 || ops->height < 200) return 0;
+    struct jr_installrecoveryscreen407_ops *o = &a->installscreen_ops;
+    o->ctx = a;
+    o->width = (unsigned)ops->width;
+    o->height = (unsigned)ops->height;
+    o->clear = platform_screen_clear;
+    o->fill_rect = platform_screen_fill;
+    o->draw_line = platform_screen_line;
+    o->draw_circle = platform_screen_circle;
+    o->draw_text = platform_screen_text;
+    o->present = platform_screen_present;
+    o->touch_read = ops->touch_read ?
+        platform_installscreen_touch_read : NULL;
+    o->time_ms = screen_clock_configured(ops) ?
+        platform_selftest_time_ms : NULL;
+    o->collect = installscreen_collect;
+    o->verify = installscreen_verify;
+    o->action = installscreen_action;
+    o->timeout_ms = ops->install_screen_timeout_ms;
+    if (jr_installrecoveryscreen407_init(&a->installscreen, o) != 0)
+        return 0;
+    a->installscreen_enabled = 1;
+    return 1;
+}
+
 static int prepare_calibration(struct jr_assembly407 *a,
                                const struct jr_assembly407_ops *ops)
 {
@@ -4642,6 +4987,20 @@ static int prepare_usbtransitionreport(struct jr_assembly407 *a,
     o->close_write = platform_backup_close_write;
     if (jr_usbtransitionreport407_init(&a->usbtransitionreport, o) == 0)
         a->usbtransitionreport_enabled = 1;
+    return 1;
+}
+
+static int prepare_installreport(struct jr_assembly407 *a,
+                                 const struct jr_assembly407_ops *ops)
+{
+    if (!a->backup_enabled || !text_present(ops->backup_path)) return 1;
+    struct jr_installreport407_ops *o = &a->installreport_ops;
+    o->ctx = a;
+    o->open_write = platform_backup_open_write;
+    o->write = platform_backup_write;
+    o->close_write = platform_backup_close_write;
+    if (jr_installreport407_init(&a->installreport, o) == 0)
+        a->installreport_enabled = 1;
     return 1;
 }
 
@@ -4916,6 +5275,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_usbtransitionreport(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
                     "assembly-usbtransition-report");
+    if (!prepare_installreport(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_BACKUP,
+                    "assembly-install-report");
     if (!prepare_autobackup(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_BACKUP, "assembly-backup");
     if (!prepare_thermal(a, ops))
@@ -4962,6 +5324,9 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
     if (!prepare_usbalertscreen(a, ops))
         return fail(status, JR_ASSEMBLY407_ERR_USBALERTS_SCREEN,
                     "assembly-usbalerts-screen");
+    if (!prepare_installscreen(a, ops))
+        return fail(status, JR_ASSEMBLY407_ERR_STATUS_SCREEN,
+                    "assembly-install-screen");
     a->active = 1;
     boot_restore_settings(a);
     copy_boot_interface(&a->boot_interface, &ops->boot);
@@ -4994,6 +5359,8 @@ int jr_assembly407_shutdown(struct jr_assembly407 *a)
     close_displaytest_screen(a);
     close_usbmonitor_screen(a);
     close_usbtransitions_screen(a);
+    close_usalerts_screen(a);
+    close_install_screen(a);
     if (a->bridge.active) jr_bridge407_shutdown(&a->bridge);
     session_stop_audio(a);
     if (jr_oem407_stage(&a->oem) != JR_OEM407_OEM)
@@ -5047,6 +5414,7 @@ int jr_assembly407_button_update(struct jr_assembly407 *a, uint32_t now_ms)
     usbmonitor_combo_update(a, now_ms);
     usbtransition_combo_update(a, now_ms);
     usbalerts_combo_update(a, now_ms);
+    install_combo_update(a, now_ms);
     return rc;
 }
 
@@ -5678,6 +6046,7 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
         usbmonitor_combo_update(a, now_ms);
         usbtransition_combo_update(a, now_ms);
         usbalerts_combo_update(a, now_ms);
+        install_combo_update(a, now_ms);
         return sample < 0 ? -1 : 1;
     }
     if (!a->volkeys_enabled) return 0;
@@ -5690,12 +6059,14 @@ int jr_assembly407_volume_keys_update(struct jr_assembly407 *a,
     usbmonitor_combo_update(a, now_ms);
     usbtransition_combo_update(a, now_ms);
     usbalerts_combo_update(a, now_ms);
+    install_combo_update(a, now_ms);
     return rc;
 }
 
 int jr_assembly407_selftest_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->selftest_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (status_screen_running_internal(a)) return 0;
     if (usbdiag_screen_running_internal(a)) return 0;
     if (displaytest_screen_running_internal(a)) return 0;
@@ -5978,6 +6349,7 @@ const char *jr_assembly407_diag_export_message(
 int jr_assembly407_backup_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->backupscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (eventlog_screen_running_internal(a)) return 0;
@@ -6020,6 +6392,7 @@ int jr_assembly407_backup_screen_running(const struct jr_assembly407 *a)
 int jr_assembly407_eventlog_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->eventlogscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
@@ -6062,6 +6435,7 @@ int jr_assembly407_eventlog_screen_running(const struct jr_assembly407 *a)
 int jr_assembly407_status_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->statusscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
@@ -6104,6 +6478,7 @@ int jr_assembly407_status_screen_running(const struct jr_assembly407 *a)
 int jr_assembly407_usbdiag_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->usbdiagscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
@@ -6146,6 +6521,7 @@ int jr_assembly407_usbdiag_screen_running(const struct jr_assembly407 *a)
 int jr_assembly407_displaytest_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->displaytestscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
@@ -6197,6 +6573,7 @@ const char *jr_assembly407_displaytest_message(const struct jr_assembly407 *a)
 int jr_assembly407_usbmonitor_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->usbmonitorscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
@@ -6249,6 +6626,7 @@ const char *jr_assembly407_usbmonitor_message(
 int jr_assembly407_usbtransitions_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->usbtransitionscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
@@ -6304,6 +6682,7 @@ const char *jr_assembly407_usbtransitions_message(
 int jr_assembly407_alerts_screen_open(struct jr_assembly407 *a)
 {
     if (!a || !a->active || !a->usalertscreen_enabled) return 0;
+    if (install_screen_running_internal(a)) return 0;
     if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
         return 0;
     if (backup_screen_running_internal(a)) return 0;
@@ -6481,8 +6860,6 @@ const char *jr_assembly407_usbtransitions_restore_message(
     return jr_usbtransitionreport407_result_name(
         a->transition_restore_result);
 }
-
-enum { INSTALL_CHECK_PATH_MAX = 160 };
 
 static uint32_t install_check_get_le32(const uint8_t *p)
 {
@@ -6675,7 +7052,12 @@ static int install_reader_read(void *ctx, uint32_t offset, uint8_t *buffer,
 
 static int install_check_done(struct jr_assembly407 *a, int result)
 {
-    if (a) a->install_check_result = result;
+    if (a) {
+        a->install_check_result = result;
+        a->install_check_have_time = backup_clock_configured(a->ops) ? 1 : 0;
+        a->install_check_ms = a->install_check_have_time ?
+            platform_backup_time_ms(a) : 0;
+    }
     install_check_event(a, result);
     return result;
 }
@@ -6684,6 +7066,11 @@ static int install_check_internal(struct jr_assembly407 *a)
 {
     if (!a || !a->active)
         return JR_ASSEMBLY407_INSTALL_CHECK_ERR_INPUT;
+    a->install_package_valid = 0;
+    a->install_package_garmin = 0;
+    a->install_package_radio = 0;
+    a->install_package_crc32 = 0;
+    a->install_package_size = 0;
     if (!a->ops || !text_present(a->ops->backup_path) ||
         !a->ops->backup_open_read || !a->ops->backup_read ||
         !a->ops->backup_close_read || !a->eventlog_enabled)
@@ -6724,6 +7111,13 @@ static int install_check_internal(struct jr_assembly407 *a)
         platform_backup_close_read(a);
         return install_check_done(a,
             JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE);
+    }
+    if (install_check_header_valid(raw)) {
+        a->install_package_valid = 1;
+        a->install_package_garmin = install_check_get_le32(raw + 12);
+        a->install_package_radio = install_check_get_le32(raw + 16);
+        a->install_package_crc32 = install_check_get_le32(raw + 72);
+        a->install_package_size = install_check_get_le32(raw + 68);
     }
     struct jr_install407_layout layout;
     clear_bytes(&layout, sizeof layout);
@@ -6823,6 +7217,206 @@ const char *jr_assembly407_install_check_message(
         return "usb not configured";
     if (!a->eventlog_enabled) return "event log unavailable";
     return install_check_result_name(a->install_check_result);
+}
+
+int jr_assembly407_install_record(struct jr_assembly407 *a, int stage,
+                                  int result)
+{
+    if (!a || !a->active) return 0;
+    if (stage < JR_ASSEMBLY407_INSTALL_STAGE_INIT ||
+        stage > JR_ASSEMBLY407_INSTALL_STAGE_RECOVER_STOCK) return 0;
+    a->install_op_valid = 1;
+    a->install_op_stage = stage;
+    a->install_op_result = result;
+    a->install_op_have_time = backup_clock_configured(a->ops) ? 1 : 0;
+    a->install_op_ms = a->install_op_have_time ?
+        platform_backup_time_ms(a) : 0;
+    char message[JR_INSTALLRECOVERYSCREEN407_MESSAGE_MAX];
+    size_t used = 0;
+    message[0] = 0;
+    const char *name = install_stage_name(stage);
+    while (name[used] && used + 1 < sizeof message) {
+        message[used] = name[used];
+        used++;
+    }
+    if (used + 1 < sizeof message) message[used++] = ':';
+    if (used + 1 < sizeof message) message[used++] = ' ';
+    const char *result_name = install_result_name(result);
+    for (size_t i = 0; result_name[i] && used + 1 < sizeof message; i++)
+        message[used++] = result_name[i];
+    message[used] = 0;
+    usbdiag_copy_text(a->install_op_message,
+                      sizeof a->install_op_message, message);
+    install_record_event(a, stage, result);
+    return 1;
+}
+
+int jr_assembly407_install_last_stage(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->install_op_valid)
+        return JR_ASSEMBLY407_INSTALL_STAGE_NONE;
+    return a->install_op_stage;
+}
+
+int jr_assembly407_install_last_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return JR_INSTALL407_ERR_INPUT;
+    if (!a->install_op_valid) return 0;
+    return a->install_op_result;
+}
+
+int jr_assembly407_install_last_have_time(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->install_op_valid) return 0;
+    return a->install_op_have_time ? 1 : 0;
+}
+
+int jr_assembly407_install_last_time_ms(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->install_op_valid ||
+        !a->install_op_have_time) return 0;
+    return (int)a->install_op_ms;
+}
+
+const char *jr_assembly407_install_status_message(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    if (!a->install_op_valid) return "not-recorded";
+    return a->install_op_message;
+}
+
+int jr_assembly407_install_package_info(const struct jr_assembly407 *a,
+                                        uint32_t *garmin_version,
+                                        uint32_t *radio_release,
+                                        uint32_t *header_crc32)
+{
+    if (!a || !a->active || !a->install_package_valid) return 0;
+    if (garmin_version) *garmin_version = a->install_package_garmin;
+    if (radio_release) *radio_release = a->install_package_radio;
+    if (header_crc32) *header_crc32 = a->install_package_crc32;
+    return 1;
+}
+
+static void install_report_fill(const struct jr_assembly407 *a,
+                                struct jr_installreport407_data *out)
+{
+    clear_bytes(out, sizeof *out);
+    out->check_result = a->install_check_result;
+    out->check_ms = a->install_check_ms;
+    out->check_have_time = a->install_check_have_time ? 1 : 0;
+    out->package_valid = a->install_package_valid ? 1 : 0;
+    out->hwid = JR_INSTALL407_HWID;
+    out->garmin_version = JR_INSTALL407_GARMIN_407;
+    out->radio_release = JR_INSTALL407_RADIO_500007;
+    if (a->install_package_valid) {
+        out->package_garmin = a->install_package_garmin;
+        out->package_radio = a->install_package_radio;
+        out->package_crc32 = a->install_package_crc32;
+        out->package_size = a->install_package_size;
+    }
+    out->event_count = a->eventlog_enabled ?
+        jr_eventlog407_count(&a->eventlog) : 0;
+    usbdiag_copy_text(out->check_message, sizeof out->check_message,
+                      jr_assembly407_install_check_message(a));
+}
+
+int jr_assembly407_install_export(struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return -1;
+    if (!a->installreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path)) {
+        install_report_event(a, JR_INSTALLREPORT407_ERR_INPUT);
+        return -1;
+    }
+    char path[JR_INSTALLREPORT407_PATH_MAX];
+    if (!jr_installreport407_path(a->ops->backup_path, path, sizeof path)) {
+        install_report_event(a, JR_INSTALLREPORT407_ERR_INPUT);
+        return -1;
+    }
+    struct jr_installreport407_data data;
+    install_report_fill(a, &data);
+    int result = jr_installreport407_export(&a->installreport, &data, path);
+    install_report_event(a, result);
+    if (result == JR_INSTALLREPORT407_OK) return 1;
+    return result == JR_INSTALLREPORT407_ERR_INPUT ? -1 : 0;
+}
+
+int jr_assembly407_install_export_result(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->installreport_enabled)
+        return JR_INSTALLREPORT407_ERR_INPUT;
+    return jr_installreport407_result(&a->installreport);
+}
+
+const char *jr_assembly407_install_export_message(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    if (!a->installreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path))
+        return "usb not configured";
+    return jr_installreport407_result_name(
+        jr_installreport407_result(&a->installreport));
+}
+
+int jr_assembly407_install_screen_open(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->installscreen_enabled) return 0;
+    if (a->selftest_enabled && jr_selftest407_running(&a->selftest))
+        return 0;
+    if (backup_screen_running_internal(a)) return 0;
+    if (eventlog_screen_running_internal(a)) return 0;
+    if (status_screen_running_internal(a)) return 0;
+    if (usbdiag_screen_running_internal(a)) return 0;
+    if (displaytest_screen_running_internal(a)) return 0;
+    if (usbmonitor_screen_running_internal(a)) return 0;
+    if (usbtransition_screen_running_internal(a)) return 0;
+    if (usalerts_screen_running_internal(a)) return 0;
+    if (!jr_installrecoveryscreen407_open(&a->installscreen)) return 0;
+    (void)jr_display407_idle_wake(&a->display);
+    sync_idle_inhibit(a);
+    return 1;
+}
+
+int jr_assembly407_install_screen_close(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->installscreen_enabled) return 0;
+    int was_open = jr_installrecoveryscreen407_running(&a->installscreen);
+    (void)jr_installrecoveryscreen407_close(&a->installscreen);
+    sync_idle_inhibit(a);
+    return was_open;
+}
+
+int jr_assembly407_install_screen_update(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->installscreen_enabled) return -1;
+    int rc = jr_installrecoveryscreen407_update(&a->installscreen);
+    if (!jr_installrecoveryscreen407_running(&a->installscreen))
+        sync_idle_inhibit(a);
+    return rc;
+}
+
+int jr_assembly407_install_screen_running(const struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->installscreen_enabled) return 0;
+    return jr_installrecoveryscreen407_running(&a->installscreen);
+}
+
+int jr_assembly407_install_screen_refresh(struct jr_assembly407 *a)
+{
+    if (!a || !a->active || !a->installscreen_enabled) return 0;
+    return jr_installrecoveryscreen407_refresh(&a->installscreen);
+}
+
+const char *jr_assembly407_install_screen_message(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    if (!a->installscreen_enabled) return "display unavailable";
+    if (a->installscreen.ops && !a->installscreen.ops->touch_read)
+        return "touch callback missing";
+    return "ready";
 }
 
 int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,

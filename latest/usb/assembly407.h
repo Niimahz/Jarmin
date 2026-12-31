@@ -38,6 +38,8 @@
 #include "usbalertscreen407.h"
 #include "diagbundle407.h"
 #include "install407.h"
+#include "installreport407.h"
+#include "installrecoveryscreen407.h"
 #include "target407.h"
 
 struct jr_chain_health;
@@ -89,6 +91,28 @@ enum jr_assembly407_install_check_result {
     JR_ASSEMBLY407_INSTALL_CHECK_ERR_CHECKSUM = -5,
     JR_ASSEMBLY407_INSTALL_CHECK_ERR_LAYOUT = -6,
     JR_ASSEMBLY407_INSTALL_CHECK_ERR_INCOMPLETE = -7
+};
+
+enum jr_assembly407_install_stage {
+    JR_ASSEMBLY407_INSTALL_STAGE_NONE = 0,
+    JR_ASSEMBLY407_INSTALL_STAGE_INIT = 1,
+    JR_ASSEMBLY407_INSTALL_STAGE_LOAD_PACKAGE = 2,
+    JR_ASSEMBLY407_INSTALL_STAGE_VALIDATE_STOCK = 3,
+    JR_ASSEMBLY407_INSTALL_STAGE_INSTALL = 4,
+    JR_ASSEMBLY407_INSTALL_STAGE_BOOT_SELECT = 5,
+    JR_ASSEMBLY407_INSTALL_STAGE_CONFIRM = 6,
+    JR_ASSEMBLY407_INSTALL_STAGE_RECOVER_STOCK = 7
+};
+
+enum jr_assembly407_install_action {
+    JR_ASSEMBLY407_INSTALL_ACTION_INSTALL = 1,
+    JR_ASSEMBLY407_INSTALL_ACTION_RESTORE_STOCK = 2
+};
+
+struct jr_assembly407_install_boot_info {
+    int valid;
+    uint32_t active_slot, state, boot_attempts, boot_limit;
+    uint32_t garmin_version, radio_release;
 };
 
 enum jr_assembly407_boot_restore_state {
@@ -326,6 +350,16 @@ struct jr_assembly407_ops {
      * JR_USBALERTSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock is
      * available. */
     uint32_t usalerts_screen_timeout_ms;
+    /* Optional timeout for the Install & Recovery screen. A zero timeout
+     * uses JR_INSTALLRECOVERYSCREEN407_DEFAULT_TIMEOUT_MS when a screen clock
+     * is available. */
+    uint32_t install_screen_timeout_ms;
+    /* Optional provider hooks for the Install & Recovery screen: report the
+     * current boot record state/attempts and run install or restore-stock
+     * actions. Missing callbacks show explicit unavailable messages. */
+    int (*install_boot_info)(void *,
+                             struct jr_assembly407_install_boot_info *);
+    int (*install_action)(void *, int action);
     /* Optional thermal monitoring and safe-shutdown callbacks. */
     int (*thermal_read)(void *, int32_t *millic);
     uint32_t (*thermal_time_ms)(void *);
@@ -433,6 +467,19 @@ struct jr_assembly407 {
     unsigned transition_auto_suppressed;
     int transition_restore_result;
     int install_check_result;
+    int install_check_have_time;
+    uint32_t install_check_ms;
+    int install_package_valid;
+    uint32_t install_package_garmin, install_package_radio;
+    uint32_t install_package_crc32, install_package_size;
+    int install_op_valid, install_op_stage, install_op_result;
+    int install_op_have_time;
+    uint32_t install_op_ms;
+    char install_op_message[JR_INSTALLRECOVERYSCREEN407_MESSAGE_MAX];
+    int installreport_enabled;
+    int installscreen_enabled;
+    int install_combo_active, install_combo_suppress;
+    uint32_t install_combo_since_ms;
     struct jr_assembly407_port_monitor
         port_monitor[JR_USBDIAGSCREEN407_PORTS];
     int idle_enabled;
@@ -479,6 +526,8 @@ struct jr_assembly407 {
     struct jr_usbmonitorreport407 usbmonitorreport;
     struct jr_usbtransitionreport407 usbtransitionreport;
     struct jr_diagbundle407 diagbundle;
+    struct jr_installreport407 installreport;
+    struct jr_installrecoveryscreen407 installscreen;
     struct jr_idle407 idle;
     struct jr_autobackup407 autobackup;
     struct jr_backupscreen407 backupscreen;
@@ -511,6 +560,8 @@ struct jr_assembly407 {
     struct jr_usbmonitorreport407_ops usbmonitorreport_ops;
     struct jr_usbtransitionreport407_ops usbtransitionreport_ops;
     struct jr_diagbundle407_ops diagbundle_ops;
+    struct jr_installreport407_ops installreport_ops;
+    struct jr_installrecoveryscreen407_ops installscreen_ops;
     struct jr_idle407_ops idle_ops;
     struct jr_autobackup407_ops autobackup_ops;
     struct jr_backupscreen407_ops backupscreen_ops;
@@ -749,6 +800,46 @@ int jr_assembly407_install_check_result(const struct jr_assembly407 *);
  * "version-mismatch", "checksum-mismatch", "layout-mismatch",
  * "incomplete-package" or "invalid-input". */
 const char *jr_assembly407_install_check_message(
+    const struct jr_assembly407 *);
+/* Record the result of one install407 step (init, load-package,
+ * validate-stock, install, boot-select, confirm, recover-stock) in status and
+ * the event log. Status keeps stage/result, time when a platform clock is
+ * available and the last checked package identity. Returns 1 when recorded,
+ * 0 for invalid input/inactive assembly. Never writes flash or changes USB or
+ * OEM state. */
+int jr_assembly407_install_record(struct jr_assembly407 *, int stage,
+                                  int result);
+int jr_assembly407_install_last_stage(const struct jr_assembly407 *);
+int jr_assembly407_install_last_result(const struct jr_assembly407 *);
+int jr_assembly407_install_last_have_time(
+    const struct jr_assembly407 *);
+int jr_assembly407_install_last_time_ms(const struct jr_assembly407 *);
+/* Clear status message of the last install/recovery step or "not-recorded". */
+const char *jr_assembly407_install_status_message(
+    const struct jr_assembly407 *);
+/* Last checked package identity: 1 when valid and fields stored, 0 if none. */
+int jr_assembly407_install_package_info(const struct jr_assembly407 *,
+                                        uint32_t *garmin_version,
+                                        uint32_t *radio_release,
+                                        uint32_t *header_crc32);
+/* Export the on-device install readiness report next to backup_path
+ * ("<backup_path>.install") through the shared USB read/write callbacks.
+ * Headless; returns 1 when written, 0 on USB file error, -1 when unavailable
+ * or inactive. Records the result in the event log without changing USB role
+ * or OEM return. */
+int jr_assembly407_install_export(struct jr_assembly407 *);
+int jr_assembly407_install_export_result(const struct jr_assembly407 *);
+const char *jr_assembly407_install_export_message(
+    const struct jr_assembly407 *);
+/* Install & Recovery LCD screen: package/check/boot state, VERIFY PACKAGE
+ * and INSTALL/RESTORE STOCK touch actions with two-step confirmation,
+ * REFRESH and OEM/timeout exit. */
+int jr_assembly407_install_screen_open(struct jr_assembly407 *);
+int jr_assembly407_install_screen_close(struct jr_assembly407 *);
+int jr_assembly407_install_screen_update(struct jr_assembly407 *);
+int jr_assembly407_install_screen_running(const struct jr_assembly407 *);
+int jr_assembly407_install_screen_refresh(struct jr_assembly407 *);
+const char *jr_assembly407_install_screen_message(
     const struct jr_assembly407 *);
 int jr_assembly407_eventlog_record(struct jr_assembly407 *, unsigned type,
                                    int code);
