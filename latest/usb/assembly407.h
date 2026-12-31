@@ -397,7 +397,7 @@ struct jr_assembly407 {
     int displaytestscreen_enabled;
     int usbmonitorscreen_enabled;
     int usbtransitionscreen_enabled;
-    int usbalertscreen_enabled;
+    int usalertscreen_enabled;
     int usbalerts_combo_active, usbalerts_combo_suppress;
     uint32_t usbalerts_combo_since_ms;
     int statusreport_enabled;
@@ -457,7 +457,7 @@ struct jr_assembly407 {
     struct jr_displaytest407 displaytestscreen;
     struct jr_usbmonitorscreen407 usbmonitorscreen;
     struct jr_usbtransitionscreen407 usbtransitionscreen;
-    struct jr_usbalertscreen407 usbalertscreen;
+    struct jr_usbalertscreen407 usalertscreen;
     struct jr_statusreport407 statusreport;
     struct jr_selftestreport407 selftestreport;
     struct jr_usbdiagreport407 usbdiagreport;
@@ -489,7 +489,7 @@ struct jr_assembly407 {
     struct jr_displaytest407_ops displaytestscreen_ops;
     struct jr_usbmonitorscreen407_ops usbmonitorscreen_ops;
     struct jr_usbtransitionscreen407_ops usbtransitionscreen_ops;
-    struct jr_usbalertscreen407_ops usbalertscreen_ops;
+    struct jr_usbalertscreen407_ops usalertscreen_ops;
     struct jr_statusreport407_ops statusreport_ops;
     struct jr_selftestreport407_ops selftestreport_ops;
     struct jr_usbdiagreport407_ops usbdiagreport_ops;
