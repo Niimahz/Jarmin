@@ -74,8 +74,9 @@ enum jr_eventlog407_type {
     JR_EVENTLOG407_EVENT_FRONT_FLAP = 37,
     JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_OK = 38,
     JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_ERROR = 39,
-    JR_EVENTLOG407_EVENT_MAX =
-        JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_ERROR
+    JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_OK = 40,
+    JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_ERROR = 41,
+    JR_EVENTLOG407_EVENT_MAX = JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_ERROR
 };
 
 enum jr_eventlog407_dashboard_code {
@@ -153,4 +154,8 @@ int jr_eventlog407_import(struct jr_eventlog407 *, const uint8_t *blob,
  * Returns 1 on success, 0 when the storage write fails (the current log is
  * preserved). */
 int jr_eventlog407_clear(struct jr_eventlog407 *);
+/* Remove only dashboard/front port event records, keep the other events in
+ * order and persist the remaining log with a fresh checksum. Returns 1 on
+ * success, 0 on storage write failure (the current log is preserved). */
+int jr_eventlog407_clear_ports(struct jr_eventlog407 *);
 #endif

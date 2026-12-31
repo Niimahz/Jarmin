@@ -543,6 +543,105 @@ static void test_clear(void)
     assert(reloaded.count == 0 && reloaded.corrupt == 0);
 }
 
+static void test_clear_ports(void)
+{
+    reset_fake();
+    ops.max_records = 8;
+    f.now = 100;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_FRONT_PORT,
+        JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    assert(log.count == 5);
+    assert(jr_eventlog407_clear_ports(NULL) == 0);
+    assert(jr_eventlog407_clear_ports(&log) == 1);
+    assert(log.count == 3 && !log.dirty && log.corrupt == 0);
+    struct jr_eventlog407_record rows[8];
+    assert(jr_eventlog407_snapshot(&log, rows, 8) == 3);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[0].sequence == 1 &&
+           rows[1].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[1].sequence == 3 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[2].sequence == 5);
+
+    /* Persisted blob reloads with only the non-port records. */
+    struct jr_eventlog407 reloaded;
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 3 && reloaded.corrupt == 0 &&
+           reloaded.next_sequence == 6);
+    assert(jr_eventlog407_snapshot(&reloaded, rows, 8) == 3);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[1].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[2].type == JR_EVENTLOG407_EVENT_AUTH_RESULT);
+    assert(jr_eventlog407_record(&reloaded,
+        JR_EVENTLOG407_EVENT_PND_ERROR, -5) == 1);
+    assert(reloaded.count == 4 && reloaded.next_sequence == 7);
+    assert(jr_eventlog407_snapshot(&reloaded, rows, 8) == 4);
+    assert(rows[3].sequence == 6 &&
+           rows[3].type == JR_EVENTLOG407_EVENT_PND_ERROR);
+
+    /* Log with only port events becomes empty with reset sequence. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_FRONT_PORT,
+        JR_EVENTLOG407_DASHBOARD_PENDING) == 1);
+    assert(jr_eventlog407_clear_ports(&log) == 1);
+    assert(log.count == 0 && log.next_sequence == 1 && !log.dirty);
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 0);
+    assert(f.blob[8] == 0 && f.blob[9] == 0);
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 0 && reloaded.corrupt == 0 &&
+           reloaded.next_sequence == 1);
+
+    /* Write failure preserves the current log and reports the error. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_FRONT_PORT,
+        JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    f.write_fail = 1;
+    assert(jr_eventlog407_clear_ports(&log) == 0);
+    assert(log.count == 2 && log.write_errors == 1);
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 2);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[1].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT);
+    f.write_fail = 0;
+    assert(jr_eventlog407_clear_ports(&log) == 1);
+    assert(log.count == 1);
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 1);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT);
+
+    /* Corrupt recovery clears the corruption state when persisting. */
+    reset_fake();
+    ops.max_records = 4;
+    f.read_fail = 1;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(log.corrupt == 1 && log.load_errors == 1);
+    f.read_fail = 0;
+    assert(jr_eventlog407_clear_ports(&log) == 1);
+    assert(log.corrupt == 0 && log.load_errors == 0 && log.count == 0);
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 0 && reloaded.corrupt == 0);
+}
+
 int main(void)
 {
     test_init_validation_and_empty();
@@ -553,7 +652,9 @@ int main(void)
     test_dedup();
     test_package_export_import();
     test_clear();
+    test_clear_ports();
     puts("PASS eventlog407: rotation, CRC/version recovery, reboot reload, "
-         "write errors, dedup, snapshots, package export/import and clear");
+         "write errors, dedup, snapshots, package export/import, clear and "
+         "port-event clear");
     return 0;
 }

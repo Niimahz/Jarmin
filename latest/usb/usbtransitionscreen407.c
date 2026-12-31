@@ -75,6 +75,27 @@ static void draw_centered(struct jr_usbtransitionscreen407 *s,
     o->draw_text(o->ctx, x, y, text, color, scale);
 }
 
+static void draw_action_label(struct jr_usbtransitionscreen407 *s, int x,
+                              int y, int w, int h, const char *label,
+                              uint32_t color)
+{
+    const struct jr_usbtransitionscreen407_ops *o = s->ops;
+    int scale = s->width >= 420 && h >= 20 ? 2 : 1;
+    int label_w = text_length(label) * 6 * scale;
+    if (label_w > w - 4) {
+        scale = 1;
+        label_w = text_length(label) * 6;
+    }
+    int label_y = y + (h - 8 * scale) / 2;
+    if (label_y < y + 1) label_y = y + 1;
+    int label_x = x + (w - label_w) / 2;
+    if (label_x < 0) label_x = 0;
+    if (label_w <= w - 4)
+        o->draw_text(o->ctx, label_x, label_y, label, color, scale);
+    else
+        draw_clamped(s, x + 4, label_y, label, color, (w - 8) / 6);
+}
+
 static int is_port_event(unsigned type)
 {
     return type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT ||
@@ -259,7 +280,10 @@ static void render(struct jr_usbtransitionscreen407 *s)
     o->clear(o->ctx, JR_USBTRANSITIONSCREEN407_BG);
     draw_centered(s, "USB Port Transitions", header_y,
                   JR_USBTRANSITIONSCREEN407_WHITE, header_scale);
-    if (s->feedback != JR_USBTRANSITIONSCREEN407_FEEDBACK_READY) {
+    if (s->clear_failed) {
+        draw_centered(s, "CLEAR FAILED", msg_y,
+                      JR_USBTRANSITIONSCREEN407_RED, 1);
+    } else if (s->feedback != JR_USBTRANSITIONSCREEN407_FEEDBACK_READY) {
         draw_centered(s, feedback_text(s->feedback), msg_y,
                       feedback_color(s->feedback), 1);
     } else {
@@ -318,6 +342,9 @@ static void render(struct jr_usbtransitionscreen407 *s)
         if (s->corrupt) {
             message = "LOG CORRUPT";
             message_color = JR_USBTRANSITIONSCREEN407_RED;
+        } else if (s->ports_cleared) {
+            message = "NO PORT TRANSITIONS";
+            message_color = JR_USBTRANSITIONSCREEN407_GRAY;
         } else {
             message = "NO EVENTS LOGGED";
             message_color = JR_USBTRANSITIONSCREEN407_GRAY;
@@ -372,34 +399,35 @@ static void render(struct jr_usbtransitionscreen407 *s)
         }
     }
 
+    int action_gap = 4;
+    int action_total_w = width - margin * 2;
+    int action_scale = width >= 420 && actions_h >= 20 ? 2 : 1;
+    int clear_w = text_length("CONFIRM") * 6 * action_scale + 16;
+    if (clear_w > action_total_w / 2) clear_w = action_total_w / 2;
+    int export_w = action_total_w - clear_w - action_gap;
+    if (export_w < 40) export_w = 40;
+    const char *clear_label = s->clear_pending ? "CONFIRM" : "CLEAR";
+    const char *export_label = "EXPORT REPORT";
     s->export_x = margin;
     s->export_y = actions_y;
-    s->export_w = width - margin * 2;
+    s->export_w = export_w;
     s->export_h = actions_h;
+    s->clear_x = margin + export_w + action_gap;
+    s->clear_y = actions_y;
+    s->clear_w = clear_w;
+    s->clear_h = actions_h;
     o->fill_rect(o->ctx, s->export_x, s->export_y, s->export_w,
                  s->export_h, JR_USBTRANSITIONSCREEN407_BUTTON);
-    int export_scale = width >= 420 && actions_h >= 20 ? 2 : 1;
-    const char *export_label = "EXPORT REPORT";
-    int export_label_w =
-        text_length(export_label) * 6 * export_scale;
-    if (export_label_w > s->export_w - 4) {
-        export_scale = 1;
-        export_label_w = text_length(export_label) * 6;
-    }
-    int export_label_y =
-        actions_y + (actions_h - 8 * export_scale) / 2;
-    if (export_label_y < actions_y + 1) export_label_y = actions_y + 1;
-    int export_label_x =
-        s->export_x + (s->export_w - export_label_w) / 2;
-    if (export_label_x < 0) export_label_x = 0;
-    if (export_label_w <= s->export_w - 4)
-        o->draw_text(o->ctx, export_label_x, export_label_y,
-                     export_label, JR_USBTRANSITIONSCREEN407_WHITE,
-                     export_scale);
-    else
-        draw_clamped(s, s->export_x + 4, export_label_y, export_label,
-                     JR_USBTRANSITIONSCREEN407_WHITE,
-                     (s->export_w - 8) / 6);
+    o->fill_rect(o->ctx, s->clear_x, s->clear_y, s->clear_w,
+                 s->clear_h, s->clear_pending ?
+                     JR_USBTRANSITIONSCREEN407_BUTTON_ACTIVE :
+                     JR_USBTRANSITIONSCREEN407_BUTTON);
+    draw_action_label(s, s->export_x, s->export_y, s->export_w,
+                      s->export_h, export_label,
+                      JR_USBTRANSITIONSCREEN407_WHITE);
+    draw_action_label(s, s->clear_x, s->clear_y, s->clear_w,
+                      s->clear_h, clear_label,
+                      JR_USBTRANSITIONSCREEN407_WHITE);
 
     o->fill_rect(o->ctx, margin, footer_y, width - margin * 2, footer_h,
                  JR_USBTRANSITIONSCREEN407_CARD);
@@ -537,6 +565,9 @@ int jr_usbtransitionscreen407_open(struct jr_usbtransitionscreen407 *s)
     s->open = 1;
     s->touch_down = 0;
     s->feedback = JR_USBTRANSITIONSCREEN407_FEEDBACK_READY;
+    s->clear_pending = 0;
+    s->clear_failed = 0;
+    s->ports_cleared = 0;
     s->filter = JR_USBTRANSITIONSCREEN407_FILTER_ALL;
     s->page = 0;
     (void)load_snapshot(s);
@@ -553,6 +584,7 @@ int jr_usbtransitionscreen407_close(struct jr_usbtransitionscreen407 *s)
     int was_open = s->open;
     s->open = 0;
     s->touch_down = 0;
+    s->clear_pending = 0;
     return was_open;
 }
 
@@ -577,6 +609,26 @@ static void cycle_filter(struct jr_usbtransitionscreen407 *s)
     s->page = 0;
     s->filter_changes++;
     update_shown(s);
+    render(s);
+}
+
+static void run_clear(struct jr_usbtransitionscreen407 *s)
+{
+    s->clear_attempts++;
+    s->clear_pending = 0;
+    if (s->ops && s->ops->clear_ports &&
+        s->ops->clear_ports(s->ops->ctx) == 1) {
+        s->clear_ok++;
+        s->clear_failed = 0;
+        s->feedback = JR_USBTRANSITIONSCREEN407_FEEDBACK_READY;
+        s->ports_cleared = 1;
+        (void)load_snapshot(s);
+        s->page = 0;
+        update_shown(s);
+    } else {
+        s->clear_errors++;
+        s->clear_failed = 1;
+    }
     render(s);
 }
 
@@ -609,21 +661,44 @@ int jr_usbtransitionscreen407_update(struct jr_usbtransitionscreen407 *s)
         }
         if (s->touch_down) continue;
         s->touch_down = 1;
-        if ((int)x >= s->prev_x && (int)y >= s->prev_y &&
+        int in_prev = (int)x >= s->prev_x && (int)y >= s->prev_y &&
             (int)x < s->prev_x + s->prev_w &&
-            (int)y < s->prev_y + s->prev_h) {
+            (int)y < s->prev_y + s->prev_h;
+        int in_next = (int)x >= s->next_x && (int)y >= s->next_y &&
+            (int)x < s->next_x + s->next_w &&
+            (int)y < s->next_y + s->next_h;
+        int in_filter = (int)x >= s->filter_x && (int)y >= s->filter_y &&
+            (int)x < s->filter_x + s->filter_w &&
+            (int)y < s->filter_y + s->filter_h;
+        int in_export = (int)x >= s->export_x && (int)y >= s->export_y &&
+            (int)x < s->export_x + s->export_w &&
+            (int)y < s->export_y + s->export_h;
+        int in_clear = (int)x >= s->clear_x && (int)y >= s->clear_y &&
+            (int)x < s->clear_x + s->clear_w &&
+            (int)y < s->clear_y + s->clear_h;
+        if (in_clear) {
+            if (!s->clear_pending) {
+                s->clear_pending = 1;
+                s->clear_failed = 0;
+                render(s);
+            } else {
+                run_clear(s);
+            }
+            continue;
+        }
+        int cancelled = s->clear_pending;
+        if (cancelled) s->clear_pending = 0;
+        if (in_prev) {
+            unsigned before = s->page_changes;
             (void)change_page(s, -1);
-        } else if ((int)x >= s->next_x && (int)y >= s->next_y &&
-                   (int)x < s->next_x + s->next_w &&
-                   (int)y < s->next_y + s->next_h) {
+            if (cancelled && s->page_changes == before) render(s);
+        } else if (in_next) {
+            unsigned before = s->page_changes;
             (void)change_page(s, 1);
-        } else if ((int)x >= s->filter_x && (int)y >= s->filter_y &&
-                   (int)x < s->filter_x + s->filter_w &&
-                   (int)y < s->filter_y + s->filter_h) {
+            if (cancelled && s->page_changes == before) render(s);
+        } else if (in_filter) {
             cycle_filter(s);
-        } else if ((int)x >= s->export_x && (int)y >= s->export_y &&
-                   (int)x < s->export_x + s->export_w &&
-                   (int)y < s->export_y + s->export_h) {
+        } else if (in_export) {
             s->export_attempts++;
             int result = s->ops->export_report ?
                 s->ops->export_report(s->ops->ctx) : -1;
@@ -640,6 +715,8 @@ int jr_usbtransitionscreen407_update(struct jr_usbtransitionscreen407 *s)
                 s->feedback =
                     JR_USBTRANSITIONSCREEN407_FEEDBACK_EXPORT_FAILED;
             }
+            render(s);
+        } else if (cancelled) {
             render(s);
         }
     }

@@ -443,3 +443,45 @@ int jr_eventlog407_clear(struct jr_eventlog407 *log)
     log->load_errors = 0;
     return 1;
 }
+
+int jr_eventlog407_clear_ports(struct jr_eventlog407 *log)
+{
+    if (!log || !log->active || !log->ops || !log->ops->write) return 0;
+    struct jr_eventlog407 next;
+    clear_bytes(&next, sizeof next);
+    next.max_records = log->max_records;
+    unsigned kept = 0;
+    for (unsigned i = 0; i < log->count; i++) {
+        struct jr_eventlog407_record r;
+        decode_record(record_at_const(log, i), &r);
+        if (r.type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT ||
+            r.type == JR_EVENTLOG407_EVENT_FRONT_PORT)
+            continue;
+        encode_record(record_at(&next, kept), &r);
+        kept++;
+    }
+    next.count = kept;
+    if (kept) {
+        struct jr_eventlog407_record last;
+        decode_record(record_at_const(&next, kept - 1), &last);
+        next.next_sequence = last.sequence + 1u;
+        if (!next.next_sequence) next.next_sequence = 1u;
+    } else {
+        next.next_sequence = 1;
+    }
+    write_header(&next);
+    if (!log->ops->write(log->ops->ctx, next.storage,
+                         blob_size(log->max_records))) {
+        log->write_errors++;
+        return 0;
+    }
+    clear_bytes(log->storage, sizeof log->storage);
+    for (size_t i = 0; i < blob_size(log->max_records); i++)
+        log->storage[i] = next.storage[i];
+    log->count = kept;
+    log->next_sequence = next.next_sequence;
+    log->dirty = 0;
+    log->corrupt = 0;
+    log->load_errors = 0;
+    return 1;
+}

@@ -24,6 +24,8 @@ struct fake {
     int export_result, export_calls;
     int export_label_seen, report_saved_seen, export_failed_seen;
     int unconfigured_seen;
+    int ports_clear_result, ports_clear_calls;
+    int clear_label_seen, confirm_seen, clear_failed_seen;
 };
 
 static struct fake f;
@@ -44,6 +46,7 @@ static void clear_seen(void)
     f.touch_missing_seen = 0;
     f.export_label_seen = f.report_saved_seen = f.export_failed_seen = 0;
     f.unconfigured_seen = 0;
+    f.clear_label_seen = f.confirm_seen = f.clear_failed_seen = 0;
 }
 
 static void clear_cb(void *ctx, uint32_t color)
@@ -120,6 +123,9 @@ static void text_cb(void *ctx, int x, int y, const char *text, uint32_t color,
     if (!strcmp(text, "REPORT SAVED")) f.report_saved_seen = 1;
     if (!strcmp(text, "EXPORT FAILED")) f.export_failed_seen = 1;
     if (!strcmp(text, "USB NOT CONFIGURED")) f.unconfigured_seen = 1;
+    if (!strcmp(text, "CLEAR")) f.clear_label_seen = 1;
+    if (!strcmp(text, "CONFIRM")) f.confirm_seen = 1;
+    if (!strcmp(text, "CLEAR FAILED")) f.clear_failed_seen = 1;
 }
 
 static int present_cb(void *ctx)
@@ -161,6 +167,24 @@ static int export_cb(void *ctx)
     assert(ctx == &f);
     f.export_calls++;
     return f.export_result;
+}
+
+static int clear_ports_cb(void *ctx)
+{
+    assert(ctx == &f);
+    f.ports_clear_calls++;
+    if (!f.ports_clear_result) return 0;
+    unsigned kept = 0;
+    for (unsigned i = 0; i < f.snap.count &&
+         i < JR_USBTRANSITIONSCREEN407_MAX_RECORDS; i++) {
+        unsigned type = f.snap.records[i].type;
+        if (type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT ||
+            type == JR_EVENTLOG407_EVENT_FRONT_PORT)
+            continue;
+        f.snap.records[kept++] = f.snap.records[i];
+    }
+    f.snap.count = kept;
+    return 1;
 }
 
 static void set_record(unsigned index, uint32_t sequence, unsigned type,
@@ -219,10 +243,12 @@ static void reset_fake(void)
     ops.time_ms = time_cb;
     ops.read_log = read_cb;
     ops.export_report = export_cb;
+    ops.clear_ports = clear_ports_cb;
     ops.timeout_ms = 5000;
     f.now = 1000;
     f.read_result = 1;
     f.export_result = 1;
+    f.ports_clear_result = 1;
     fill_snapshot();
 }
 
@@ -551,14 +577,151 @@ static void test_export_report_button(void)
     assert(jr_usbtransitionscreen407_close(&screen) == 1);
 }
 
+static void test_clear_action(void)
+{
+    reset_fake();
+    assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    assert(f.clear_label_seen);
+    assert(screen.clear_x > screen.export_x &&
+           screen.clear_x + screen.clear_w <= screen.width &&
+           screen.clear_y >= 0 && screen.clear_w > 0 &&
+           screen.clear_h > 0);
+    int cx = screen.clear_x + screen.clear_w / 2;
+    int cy = screen.clear_y + screen.clear_h / 2;
+    int fx = screen.filter_x + screen.filter_w / 2;
+    int fy = screen.filter_y + screen.filter_h / 2;
+    int nx = screen.next_x + screen.next_w / 2;
+    int ny = screen.next_y + screen.next_h / 2;
+    assert(cx > 0 && cy > 0 && fx > 0 && fy > 0 && nx > 0 && ny > 0);
+
+    /* First tap arms the confirmation, tapping elsewhere cancels without
+     * changing the log or the displayed list. */
+    unsigned reads = (unsigned)f.read_calls;
+    tap(cx, cy);
+    assert(screen.clear_pending && f.ports_clear_calls == 0 &&
+           f.confirm_seen && screen.count == 9 &&
+           screen.shown_count == 8 && (unsigned)f.read_calls == reads);
+    clear_seen();
+    tap(320, 200);
+    assert(!screen.clear_pending && f.ports_clear_calls == 0 &&
+           screen.count == 9 && screen.shown_count == 8 &&
+           (unsigned)f.read_calls == reads && f.clear_label_seen);
+
+    /* Confirmed clear removes only dashboard/front port events, reloads the
+     * snapshot and shows NO PORT TRANSITIONS. */
+    clear_seen();
+    tap(cx, cy);
+    assert(screen.clear_pending && f.confirm_seen);
+    tap(cx, cy);
+    assert(!screen.clear_pending && !screen.clear_failed &&
+           screen.clear_attempts == 1 && screen.clear_ok == 1 &&
+           screen.clear_errors == 0 && f.ports_clear_calls == 1);
+    assert((unsigned)f.read_calls == reads + 1);
+    assert(f.snap.count == 1 &&
+           f.snap.records[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT);
+    assert(screen.count == 1 && screen.shown_count == 0 &&
+           screen.available && !screen.corrupt);
+    assert(f.no_transitions_seen && !f.no_events_seen);
+    assert(jr_usbtransitionscreen407_feedback(&screen) ==
+           JR_USBTRANSITIONSCREEN407_FEEDBACK_READY);
+    tap(fx, fy);
+    assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD &&
+           screen.filter_changes == 1 && screen.shown_count == 0);
+    assert(jr_usbtransitionscreen407_running(&screen));
+    assert(jr_usbtransitionscreen407_close(&screen) == 1);
+
+    /* Clearing a log that held only port events still shows NO PORT
+     * TRANSITIONS. */
+    reset_fake();
+    memset(&f.snap, 0, sizeof f.snap);
+    f.snap.available = 1;
+    f.snap.count = 2;
+    set_record(0, 1, JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+               JR_EVENTLOG407_DASHBOARD_HEALTHY, 1000, 1);
+    set_record(1, 2, JR_EVENTLOG407_EVENT_FRONT_PORT,
+               JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR, 2000, 1);
+    assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    cx = screen.clear_x + screen.clear_w / 2;
+    cy = screen.clear_y + screen.clear_h / 2;
+    clear_seen();
+    tap(cx, cy);
+    tap(cx, cy);
+    assert(screen.clear_ok == 1 && screen.count == 0 &&
+           screen.shown_count == 0);
+    assert(f.snap.count == 0);
+    assert(f.no_transitions_seen && !f.no_events_seen);
+
+    /* Write failure keeps the displayed rows, shows CLEAR FAILED and leaves
+     * paging/filter/close working. */
+    reset_fake();
+    assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    cx = screen.clear_x + screen.clear_w / 2;
+    cy = screen.clear_y + screen.clear_h / 2;
+    fx = screen.filter_x + screen.filter_w / 2;
+    fy = screen.filter_y + screen.filter_h / 2;
+    nx = screen.next_x + screen.next_w / 2;
+    ny = screen.next_y + screen.next_h / 2;
+    f.ports_clear_result = 0;
+    reads = (unsigned)f.read_calls;
+    clear_seen();
+    tap(cx, cy);
+    tap(cx, cy);
+    assert(!screen.clear_pending && screen.clear_failed &&
+           screen.clear_attempts == 1 && screen.clear_ok == 0 &&
+           screen.clear_errors == 1 && f.ports_clear_calls == 1);
+    assert(f.clear_failed_seen);
+    assert(screen.count == 9 && screen.shown_count == 8 &&
+           (unsigned)f.read_calls == reads);
+    tap(nx, ny);
+    assert(screen.page == 1 && screen.page_changes == 1);
+    tap(fx, fy);
+    assert(screen.filter == JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD &&
+           screen.filter_changes == 1);
+    assert(jr_usbtransitionscreen407_running(&screen));
+    f.ports_clear_result = 1;
+    tap(cx, cy);
+    assert(screen.clear_pending && !screen.clear_failed);
+    tap(cx, cy);
+    assert(!screen.clear_pending && !screen.clear_failed &&
+           screen.clear_attempts == 2 && screen.clear_ok == 1 &&
+           screen.clear_errors == 1);
+    assert(screen.shown_count == 0 && f.no_transitions_seen);
+    assert(jr_usbtransitionscreen407_running(&screen));
+
+    /* Missing clear callback fails safely without breaking paging or close. */
+    reset_fake();
+    ops.clear_ports = NULL;
+    assert(jr_usbtransitionscreen407_init(&screen, &ops) == 0);
+    assert(jr_usbtransitionscreen407_open(&screen) == 1);
+    cx = screen.clear_x + screen.clear_w / 2;
+    cy = screen.clear_y + screen.clear_h / 2;
+    nx = screen.next_x + screen.next_w / 2;
+    ny = screen.next_y + screen.next_h / 2;
+    clear_seen();
+    tap(cx, cy);
+    tap(cx, cy);
+    assert(screen.clear_failed && screen.clear_errors == 1 &&
+           screen.clear_ok == 0 && screen.count == 9 &&
+           screen.shown_count == 8);
+    assert(f.clear_failed_seen);
+    unsigned pages = screen.page_changes;
+    tap(nx, ny);
+    assert(screen.page == 1 && screen.page_changes == pages + 1);
+    assert(jr_usbtransitionscreen407_close(&screen) == 1);
+}
+
 int main(void)
 {
     test_init_validation();
     test_render_paging_filter();
     test_missing_and_timeout();
     test_export_report_button();
+    test_clear_action();
     puts("PASS usbtransitionscreen407: port transition list, paging, "
-         "ALL/DASHBOARD/FRONT filter, EXPORT REPORT feedback, timeout and "
-         "missing log/callback messages");
+         "ALL/DASHBOARD/FRONT filter, EXPORT REPORT feedback, CLEAR "
+         "confirmation, timeout and missing log/callback messages");
     return 0;
 }

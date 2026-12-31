@@ -217,6 +217,15 @@ static void usbtransition_report_event(struct jr_assembly407 *a, int result)
                       result);
 }
 
+static void usbtransition_clear_event(struct jr_assembly407 *a, int ok)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (ok)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_ERROR, -1);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -707,6 +716,16 @@ static int usbtransitionscreen_collect(
     }
     out->count = (unsigned)count;
     return 1;
+}
+
+static int usbtransitionscreen_clear_ports(void *ctx)
+{
+    struct jr_assembly407 *a = ctx;
+    if (!a || !a->active) return 0;
+    int ok = a->eventlog_enabled &&
+        jr_eventlog407_clear_ports(&a->eventlog);
+    usbtransition_clear_event(a, ok);
+    return ok ? 1 : 0;
 }
 
 static void status_card_set(struct jr_statusscreen407_snapshot *out,
@@ -4026,6 +4045,7 @@ static int prepare_usbtransitionscreen(struct jr_assembly407 *a,
         platform_selftest_time_ms : NULL;
     o->read_log = usbtransitionscreen_collect;
     o->export_report = usbtransition_screen_export;
+    o->clear_ports = usbtransitionscreen_clear_ports;
     o->timeout_ms = ops->usbtransitions_screen_timeout_ms;
     if (jr_usbtransitionscreen407_init(&a->usbtransitionscreen, o) != 0)
         return 0;

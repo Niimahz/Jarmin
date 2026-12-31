@@ -9,8 +9,10 @@
  * matching dashboard/front port events and the active ALL/DASHBOARD/FRONT
  * filter, paged newest-first rows with sequence number, time, port/event type,
  * state code and repeat count coloured by state, a report export feedback
- * line, bottom touch PREV/FILTER/NEXT and above them an EXPORT REPORT button
- * plus the OEM exit hint. It only reads the event-log snapshot, closes
+ * line, bottom touch PREV/FILTER/NEXT and above them EXPORT REPORT plus a
+ * CLEAR button with two-step confirmation that removes only dashboard/front
+ * port events from the rotating log, plus the OEM exit hint. It reads, exports
+ * or clears port events from the event-log snapshot, closes
  * through the assembly API/OEM key or timeout when a platform clock is
  * available and never blocks OEM return. Missing log/callback shows explicit
  * messages. */
@@ -73,6 +75,10 @@ struct jr_usbtransitionscreen407_ops {
     /* Optional report export: 1 on success, 0 on USB file error, -1 when the
      * USB path or file callbacks are unavailable. */
     int (*export_report)(void *);
+    /* Optional port-event clear: removes only dashboard/front port events and
+     * persists the remaining log; 1 on success, 0 on write failure or when
+     * clearing is unavailable. */
+    int (*clear_ports)(void *);
     uint32_t timeout_ms;
 };
 
@@ -83,17 +89,20 @@ struct jr_usbtransitionscreen407 {
     uint32_t opened_ms, timeout_ms;
     int have_time, available, corrupt;
     int feedback;
+    int clear_pending, clear_failed, ports_cleared;
     struct jr_eventlog407_record
         records[JR_USBTRANSITIONSCREEN407_MAX_RECORDS];
     unsigned count, shown_count, page, page_count;
     int filter;
     int export_x, export_y, export_w, export_h;
+    int clear_x, clear_y, clear_w, clear_h;
     int prev_x, prev_y, prev_w, prev_h;
     int filter_x, filter_y, filter_w, filter_h;
     int next_x, next_y, next_w, next_h;
     unsigned renders, present_errors, touch_events, touch_errors;
     unsigned timeouts, snapshot_errors, page_changes, filter_changes;
     unsigned export_attempts, export_ok, export_errors, export_unavailable;
+    unsigned clear_attempts, clear_ok, clear_errors;
 };
 
 int jr_usbtransitionscreen407_init(struct jr_usbtransitionscreen407 *,
@@ -101,8 +110,9 @@ int jr_usbtransitionscreen407_init(struct jr_usbtransitionscreen407 *,
                                        jr_usbtransitionscreen407_ops *);
 int jr_usbtransitionscreen407_open(struct jr_usbtransitionscreen407 *);
 int jr_usbtransitionscreen407_close(struct jr_usbtransitionscreen407 *);
-/* Touch PREV/FILTER/NEXT polling and timeout. Returns 1 while open, 0 when
- * closed or timed out, -1 on invalid input or touch-read error. */
+/* Touch PREV/FILTER/NEXT, EXPORT REPORT and CLEAR polling and timeout. Returns
+ * 1 while open, 0 when closed or timed out, -1 on invalid input or touch-read
+ * error. */
 int jr_usbtransitionscreen407_update(struct jr_usbtransitionscreen407 *);
 int jr_usbtransitionscreen407_running(const struct jr_usbtransitionscreen407 *);
 int jr_usbtransitionscreen407_feedback(

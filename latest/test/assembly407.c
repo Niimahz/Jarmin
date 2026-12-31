@@ -141,6 +141,7 @@ struct fake {
     int ut_no_transitions_seen, ut_log_corrupt_seen;
     int ut_export_label_seen, ut_report_saved_seen;
     int ut_export_failed_seen, ut_unconfigured_seen;
+    int ut_clear_seen, ut_confirm_seen, ut_clear_failed_seen;
     unsigned dt_red_clears, dt_green_clears, dt_blue_clears;
     unsigned dt_white_clears, dt_black_clears;
     int ud_green_circles, ud_red_circles, ud_yellow_circles;
@@ -970,6 +971,9 @@ static void screen_text(void *ctx, int x, int y, const char *text,
     if (!strcmp(text, "REPORT SAVED")) f.ut_report_saved_seen = 1;
     if (!strcmp(text, "EXPORT FAILED")) f.ut_export_failed_seen = 1;
     if (!strcmp(text, "USB NOT CONFIGURED")) f.ut_unconfigured_seen = 1;
+    if (!strcmp(text, "CLEAR")) f.ut_clear_seen = 1;
+    if (!strcmp(text, "CONFIRM")) f.ut_confirm_seen = 1;
+    if (!strcmp(text, "CLEAR FAILED")) f.ut_clear_failed_seen = 1;
 }
 
 static int screen_present(void *ctx)
@@ -10976,6 +10980,235 @@ static void test_usbtransition_report_export(void)
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
+static void test_usbtransition_clear(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
+
+    /* CLEAR asks for confirmation, cancels untouched and then removes only
+     * dashboard/front port events, persists the rest and shows NO PORT
+     * TRANSITIONS while logging the outcome. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.usbtransitions_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usbtransitionscreen_enabled && a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    unsigned events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 0) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_FRONT_PORT,
+        JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_IO_ERROR) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 5);
+
+    assert(jr_assembly407_usbtransitions_screen_open(&a) == 1);
+    assert(a.usbtransitionscreen.available &&
+           a.usbtransitionscreen.count == events + 5 &&
+           a.usbtransitionscreen.shown_count == 3);
+    assert(f.ut_clear_seen);
+    int cx = a.usbtransitionscreen.clear_x +
+        a.usbtransitionscreen.clear_w / 2;
+    int cy = a.usbtransitionscreen.clear_y +
+        a.usbtransitionscreen.clear_h / 2;
+    int fx = a.usbtransitionscreen.filter_x +
+        a.usbtransitionscreen.filter_w / 2;
+    int fy = a.usbtransitionscreen.filter_y +
+        a.usbtransitionscreen.filter_h / 2;
+    assert(cx > 0 && cy > 0 && fx > 0 && fy > 0 &&
+           a.usbtransitionscreen.clear_x > a.usbtransitionscreen.export_x);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+
+    /* First tap arms confirmation; cancelling changes nothing. */
+    f.ut_confirm_seen = 0;
+    usbtransition_screen_tap(cx, cy);
+    assert(a.usbtransitionscreen.clear_pending && f.ut_confirm_seen &&
+           jr_assembly407_eventlog_count(&a) == events + 5 &&
+           a.usbtransitionscreen.count == events + 5 &&
+           a.usbtransitionscreen.shown_count == 3);
+    usbtransition_screen_tap((int)a.usbtransitionscreen.width / 2,
+                             (int)a.usbtransitionscreen.height / 2);
+    assert(!a.usbtransitionscreen.clear_pending &&
+           jr_assembly407_eventlog_count(&a) == events + 5 &&
+           a.usbtransitionscreen.count == events + 5 &&
+           a.usbtransitionscreen.shown_count == 3 &&
+           a.usbtransitionscreen.clear_attempts == 0);
+
+    /* Confirmed clear removes only port events, keeps order and persists. */
+    f.ut_no_transitions_seen = 0;
+    cx = a.usbtransitionscreen.clear_x +
+        a.usbtransitionscreen.clear_w / 2;
+    cy = a.usbtransitionscreen.clear_y +
+        a.usbtransitionscreen.clear_h / 2;
+    usbtransition_screen_tap(cx, cy);
+    assert(a.usbtransitionscreen.clear_pending);
+    usbtransition_screen_tap(cx, cy);
+    assert(!a.usbtransitionscreen.clear_pending &&
+           !a.usbtransitionscreen.clear_failed &&
+           a.usbtransitionscreen.clear_attempts == 1 &&
+           a.usbtransitionscreen.clear_ok == 1 &&
+           a.usbtransitionscreen.clear_errors == 0 &&
+           a.usbtransitionscreen.ports_cleared);
+    assert(jr_assembly407_eventlog_count(&a) == events + 3);
+    int count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 3);
+    assert(rows[count - 3].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[count - 2].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_OK &&
+           rows[count - 1].code == 0);
+    for (int i = 0; i < count; i++)
+        assert(rows[i].type != JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+               rows[i].type != JR_EVENTLOG407_EVENT_FRONT_PORT);
+    assert(f.eventlog_length == JR_EVENTLOG407_HEADER_SIZE +
+           JR_EVENTLOG407_DEFAULT_RECORDS * JR_EVENTLOG407_RECORD_SIZE);
+    unsigned blob_count =
+        (unsigned)f.eventlog_blob[8] | ((unsigned)f.eventlog_blob[9] << 8);
+    assert(blob_count == events + 3);
+    for (unsigned i = 0; i < blob_count; i++) {
+        unsigned type = f.eventlog_blob[JR_EVENTLOG407_HEADER_SIZE +
+            i * JR_EVENTLOG407_RECORD_SIZE + 12];
+        assert(type != JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+               type != JR_EVENTLOG407_EVENT_FRONT_PORT);
+    }
+    assert(a.usbtransitionscreen.count == (unsigned)count &&
+           a.usbtransitionscreen.shown_count == 0 &&
+           a.usbtransitionscreen.available &&
+           !a.usbtransitionscreen.corrupt);
+    assert(f.ut_no_transitions_seen);
+    usbtransition_screen_tap(fx, fy);
+    assert(a.usbtransitionscreen.filter ==
+               JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD &&
+           a.usbtransitionscreen.shown_count == 0 &&
+           jr_assembly407_usbtransitions_screen_running(&a));
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 3000) == 1);
+    assert(jr_assembly407_button_update(&a, 3029) == 1);
+    assert(jr_assembly407_button_update(&a, 3030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 3100) == 1);
+    assert(jr_assembly407_button_update(&a, 3129) == 1);
+    assert(jr_assembly407_button_update(&a, 3130) == 1);
+    assert(!jr_assembly407_usbtransitions_screen_running(&a) &&
+           !a.display.idle_inhibited);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Write failure keeps the port events and display rows, shows CLEAR
+     * FAILED and logs the error; paging/filter/close still work and a later
+     * clear succeeds. */
+    reset_env();
+    setup_backup_screen_ops();
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.usbtransitions_screen_timeout_ms = 5000;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usbtransitionscreen_enabled && a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_FRONT_PORT,
+        JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 0) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 2);
+    assert(jr_assembly407_usbtransitions_screen_open(&a) == 1);
+    assert(a.usbtransitionscreen.shown_count == 1);
+    cx = a.usbtransitionscreen.clear_x +
+        a.usbtransitionscreen.clear_w / 2;
+    cy = a.usbtransitionscreen.clear_y +
+        a.usbtransitionscreen.clear_h / 2;
+    fx = a.usbtransitionscreen.filter_x +
+        a.usbtransitionscreen.filter_w / 2;
+    fy = a.usbtransitionscreen.filter_y +
+        a.usbtransitionscreen.filter_h / 2;
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    f.eventlog_write_fail = 1;
+    f.ut_clear_failed_seen = 0;
+    usbtransition_screen_tap(cx, cy);
+    usbtransition_screen_tap(cx, cy);
+    assert(!a.usbtransitionscreen.clear_pending &&
+           a.usbtransitionscreen.clear_failed &&
+           a.usbtransitionscreen.clear_attempts == 1 &&
+           a.usbtransitionscreen.clear_ok == 0 &&
+           a.usbtransitionscreen.clear_errors == 1);
+    assert(f.ut_clear_failed_seen);
+    assert(a.usbtransitionscreen.count == events + 2 &&
+           a.usbtransitionscreen.shown_count == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 3);
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 3 &&
+           rows[count - 3].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[count - 2].type ==
+               JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_ERROR &&
+           rows[count - 1].code == -1);
+    usbtransition_screen_tap(fx, fy);
+    assert(a.usbtransitionscreen.filter ==
+               JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD &&
+           a.usbtransitionscreen.shown_count == 0);
+    usbtransition_screen_tap(fx, fy);
+    assert(a.usbtransitionscreen.filter ==
+               JR_USBTRANSITIONSCREEN407_FILTER_FRONT &&
+           a.usbtransitionscreen.shown_count == 1 &&
+           jr_assembly407_usbtransitions_screen_running(&a));
+    f.eventlog_write_fail = 0;
+    f.ut_no_transitions_seen = 0;
+    usbtransition_screen_tap(cx, cy);
+    assert(a.usbtransitionscreen.clear_pending &&
+           !a.usbtransitionscreen.clear_failed);
+    usbtransition_screen_tap(cx, cy);
+    assert(!a.usbtransitionscreen.clear_pending &&
+           !a.usbtransitionscreen.clear_failed &&
+           a.usbtransitionscreen.clear_attempts == 2 &&
+           a.usbtransitionscreen.clear_ok == 1 &&
+           a.usbtransitionscreen.clear_errors == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 3);
+    assert(a.usbtransitionscreen.count == events + 3 &&
+           a.usbtransitionscreen.shown_count == 0 &&
+           f.ut_no_transitions_seen);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    f.button_raw = 1;
+    assert(jr_assembly407_button_update(&a, 4000) == 1);
+    assert(jr_assembly407_button_update(&a, 4029) == 1);
+    assert(jr_assembly407_button_update(&a, 4030) == 1);
+    f.button_raw = 0;
+    assert(jr_assembly407_button_update(&a, 4100) == 1);
+    assert(jr_assembly407_button_update(&a, 4129) == 1);
+    assert(jr_assembly407_button_update(&a, 4130) == 1);
+    assert(!jr_assembly407_usbtransitions_screen_running(&a) &&
+           !a.display.idle_inhibited);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_dashboard_monitor(void)
 {
     struct jr_boot407_status st;
@@ -11422,6 +11655,7 @@ int main(void)
     test_usbmonitor_flap_detection();
     test_usbtransition_screen();
     test_usbtransition_report_export();
+    test_usbtransition_clear();
     test_dashboard_monitor();
     test_eventlog_integration();
     test_eventlog_backup_restore();
