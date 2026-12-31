@@ -8551,7 +8551,7 @@ static void test_displaytest_report_export(void)
     assert(jr_assembly407_displaytest_screen_open(&a) == 1);
     assert(f.dt_save_label_seen && f.dt_next_color_seen);
     displaytest_screen_tap(120, 90);
-    displaytest_screen_tap(240, 160);
+    displaytest_screen_tap(240, 120);
     assert(jr_displaytest407_color(&a.displaytestscreen) == 2);
     assert(jr_displaytest407_touches(&a.displaytestscreen) == 2);
     int sx = a.displaytestscreen.save_x + a.displaytestscreen.save_w / 2;
@@ -8589,7 +8589,7 @@ static void test_displaytest_report_export(void)
     const uint8_t *body = blob + JR_DISPLAYTESTREPORT407_HEADER_SIZE;
     assert(body[0] == 2 && body[1] == 1 && body[2] == 0 && body[3] == 1);
     assert(diag_u16(body + 4) == 240);
-    assert(diag_u16(body + 6) == 160);
+    assert(diag_u16(body + 6) == 120);
     assert(diag_u32(body + 8) == 2u);
     assert(diag_u32(body + 12) == 5000u);
     assert(diag_u32(body + 16) == 500u);
