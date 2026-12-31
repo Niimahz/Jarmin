@@ -42,7 +42,7 @@ any mismatch and do not call the build install-ready.
 3. Run `jr_install407_init`, `jr_install407_load_package` (with the exact file
    size limit) and `jr_install407_validate_stock` using the real provider
    layout. Expected: init OK, package loads with exact-size/version/CRC checks,
-   current stock CRCs match the bundle. Record any error `-30..-38`.
+   current stock CRCs match the bundle. Record any error `-30..-39`.
 4. Run `jr_install407_boot_select` **without writing**: read current record,
    confirm it reports the existing stock state (or rescue if stock is
    unverified), never an unverified stock as bootable. Record returned slot,
@@ -71,8 +71,9 @@ any mismatch and do not call the build install-ready.
 3. If healthy, record genuine runtime health evidence and confirm with
    `jr_install407_report_runtime` + `jr_install407_confirm` or
    `jr_install407_confirm_runtime`. Evidence must be bound to the current
-   trial (`record_sequence` and `boot_attempts` from the selected trial record),
-   the running build (`jarmin_crc32`, `jarmin_size`, load address, entry,
+   installation and trial (`installation_id` and `trial_id` from the selected
+   record), the current trial (`record_sequence` and `boot_attempts`), the
+   running build (`jarmin_crc32`, `jarmin_size`, load address, entry,
    `header_crc32`) and successful runtime initialization (`initialized=1`,
    `health_result=0`). The old metadata-only `jr_install407_confirm` without a
    runtime report must fail; do not record confirmation unless the running

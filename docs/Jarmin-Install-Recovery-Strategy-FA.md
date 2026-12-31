@@ -67,15 +67,18 @@ python3 -B test/build_install_package.py \
   گرفته شده بارگذاری و از `jarmin_entry` اجرا می‌شود. تصویر Garmin 4.07 در
   بررسی باینری در `0x80100000` بارگذاری می‌شود (این مقدار در manifest ثبت
   می‌شود)، اما آدرس RAM/flash اسلات Jarmin از provider می‌آید.
-- **رکورد بوت:** رکورد ۸۰ بایتی نسخهٔ ۲ با CRC32 در دو کپی افزونه در دو
+- **رکورد بوت:** رکورد ۱۱۲ بایتی نسخهٔ ۳ با CRC32 در دو کپی افزونه در دو
   erase block جداگانه (`boot_record_size = 2 * erase_size`) نگه داشته می‌شود.
   هر نوشتن روی کپی قدیمی‌تر انجام می‌شود و کپی معتبر قبلی دست‌نخورده می‌ماند؛
-  در خواندن، معتبرترین کپی با بزرگ‌ترین `sequence` انتخاب می‌شود. رکورد شامل
-  اسلات فعال (stock/Jarmin)، وضعیت (stock/trial/confirmed/rescue)، تعداد تلاش
-  trial (سقف ۳)، CRC32/اندازهٔ Jarmin، `jarmin_load_address`، `jarmin_entry`،
-  نسخهٔ Garmin/radio، CRC32/اندازهٔ تصاویر استوک CPU0/GCD و CRC هدر بسته است.
-  هویت رکورد با CRC خودش، `version=2`، `record_size=80` و `sequence` بررسی
-  می‌شود.
+  در خواندن، معتبرترین کپی با مقایسهٔ سریال‌شمارهٔ چرخشی (`sequence` با
+  پوشش rollover) انتخاب می‌شود. رکورد شامل اسلات فعال (stock/Jarmin)، وضعیت
+  (stock/trial/confirmed/rescue)، تعداد تلاش trial (سقف ۳)، CRC32/اندازهٔ Jarmin،
+  `jarmin_load_address`، `jarmin_entry`، نسخهٔ Garmin/radio، CRC32/اندازهٔ
+  تصاویر استوک CPU0/GCD، CRC هدر بسته، `installation_id` ۱۶ بایتی و `trial_id`
+  ۱۶ بایتی است. رکوردهای v2 هشتادبایتی خوانده می‌شوند (ID صفر) و در نخستین
+  نوشتن به v3 ارتقا می‌یابند. شناسه‌ها از callback امن `entropy` پلتفرم
+  تولید می‌شوند؛ نبود/خطای entropy در نصب `ERR_ENTROPY` (-39) و در بوت trial
+  fallback امن می‌دهد و تأیید را رد می‌کند.
 - **بدون تغییر دائمی تصاویر استوک:** نصب فقط اسلات Jarmin و رکورد بوت را
   می‌نویسد. بازگشت به OEM یعنی انتخاب stock در رکورد؛ بازنویسی کامل تصاویر استوک
   فقط در `recover_stock(..., restore_images=1)` و از روی همان بستهٔ تأییدشده
@@ -88,7 +91,7 @@ python3 -B test/build_install_package.py \
   `size` برابر `end - load_address` است. بسته‌ساز فقط `entry` داخل
   `[load_address, load_address + size)` را می‌پذیرد؛ جابه‌جایی (relocation) پشتیبانی
   نمی‌شود و CRC32 روی همین بایت‌های flat محاسبه می‌شود.
-- رکورد بوت نسخهٔ ۲ علاوه بر CRC/اندازه، `jarmin_load_address` و `jarmin_entry`
+- رکورد بوت نسخهٔ ۳ علاوه بر CRC/اندازه، `jarmin_load_address` و `jarmin_entry`
   را ذخیره می‌کند و `jr_install407_boot_select`/`confirm_evidence` آن‌ها را با
   هدر بسته تطبیق می‌دهند. `install407` فقط بایت‌های flat را در اسلات می‌نویسد و
   بارگذاری/پرش را انجام نمی‌دهد.
@@ -117,7 +120,7 @@ python3 -B test/build_install_package.py \
    اسلات Jarmin را با erase کامل blockها و write صفحه‌صفحه می‌کند، CRC32
    خوانده‌شده را با هدر مقایسه می‌کند، سپس رکورد بوت trial را در یکی از دو کپی
    (کپی قدیمی‌تر) می‌نویسد و read-back آن را با CRC بررسی می‌کند؛ کپی معتبر قبلی
-   حفظ می‌شود. خطاهای بازگشتی: `-30..-38`
+   حفظ می‌شود. خطاهای بازگشتی: `-30..-39`
    (`INPUT/PACKAGE/VERSION/CHECKSUM/LAYOUT/IO/VERIFY/RECOVERY/STATE`).
 5. `jr_install407_boot_select`: رکورد بوت معتبر را با `sequence` بزرگ‌تر می‌خواند؛
    اگر رکورد rescue باشد اسلات `RESCUE` (۲) برمی‌گردد. اگر نامعتبر، نسخه نامنطبق،
@@ -134,15 +137,18 @@ python3 -B test/build_install_package.py \
 6. `jr_install407_confirm`: تأیید فقط با شاهد سلامت واقعی زمان اجرا انجام می‌شود،
    نه از روی متادیتای رکورد. `jr_install407_report_runtime` یا
    `jr_install407_confirm_runtime` شاهد `struct jr_install407_runtime_evidence`
-   را با این قیدها می‌پذیرد: `record_sequence` و `boot_attempts` برابر رکورد
-   trial فعلی (پیوند به trial جاری)، `jarmin_crc32/size/load_address/entry` و
+   را با این قیدها می‌پذیرد: `installation_id` و `trial_id` غیرصفر و برابر
+   رکورد جاری (پیوند به نصب و trial جاری)، `record_sequence` و `boot_attempts`
+   برابر رکورد trial فعلی، `jarmin_crc32/size/load_address/entry` و
    `header_crc32` برابر رکورد و بستهٔ بارگذاری‌شده (پیوند به build در حال اجرا)،
    `initialized=1` و `health_result=0` (سلامت/مقداردهی موفق)، و CRC اسلات Jarmin
-   روی فلش معتبر. `jr_install407_confirm` بدون گزارش زمان اجرا `ERR_STATE`
-   می‌دهد؛ `confirm_evidence` قدیمی نیز فقط روی شاهد گزارش‌شده کار می‌کند و
-   دیگر از metadata نمی‌سازد. شاهد قدیمی/متعلق به trial یا build دیگر رد می‌شود؛
+   روی فلش معتبر. هر trial boot یک `trial_id` تازه می‌گیرد و هر نصب
+   `installation_id` تازه؛ بنابراین شاهد نصب/تلاش قبلی حتی پس از پاک‌شدن هر دو
+   رکورد و نصب مجدد همان فریمور رد می‌شود. `jr_install407_confirm` بدون گزارش
+   زمان اجرا `ERR_STATE` می‌دهد؛ `confirm_evidence` قدیمی نیز فقط روی شاهد
+   گزارش‌شده کار می‌کند. شاهد قدیمی/متعلق به trial یا build دیگر رد می‌شود؛
    `confirm_runtime` در صورت موفقیت وضعیت را `confirmed` می‌کند و روی حالت
-   confirmed تکرارپذیر است.
+   confirmed با همان شاهد تکرارپذیر است.
 7. `jr_install407_recover_stock`: ابتدا رکورد `RESCUE` را در کپی رکورد می‌نویسد و
    با read-back تأیید می‌کند تا دستگاه حتی در صورت خطای بعدی هرگز stock
    تأییدنشده را قابل بوت اعلام نکند؛ اگر `restore_images=0` فقط CRC تصاویر
