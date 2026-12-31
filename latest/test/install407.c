@@ -459,7 +459,7 @@ static void test_install_confirm_trial(void)
     slot = 99;
     assert(jr_install407_boot_select(&dev, &slot) == 0 &&
            slot == JR_INSTALL407_SLOT_JARMIN);
-    assert(jr_install407_confirm(&dev) == 0);
+    assert(report_and_confirm_current_trial() == 0);
 
     /* Confirmation is tied to the loaded build. */
     struct jr_install407_record rec = dev.record;
