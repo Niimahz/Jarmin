@@ -168,5 +168,6 @@ jobs:
             gh release create "$RELEASE_TAG" "${assets[@]}" \
               --title "$RELEASE_TAG" \
               --target "$GITHUB_SHA" \
-              --notes "Jarmin 4.07 install package built from commit $GITHUB_SHA (workflow run $GITHUB_RUN_ID)."
+              --notes "Jarmin 4.07 install package built from commit $GITHUB_SHA (workflow run $GITHUB_RUN_ID)." \
+              || gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           fi
