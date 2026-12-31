@@ -8692,6 +8692,8 @@ static void test_displaytest_report_export(void)
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(a.displaytestscreen_enabled && !a.displaytestreport_enabled &&
            a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
     assert(jr_assembly407_displaytest_screen_open(&a) == 1);
     events = jr_assembly407_eventlog_count(&a);
     stage = jr_oem407_stage(&a.oem);
@@ -8738,6 +8740,8 @@ static void test_displaytest_report_export(void)
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(!a.backup_enabled && !a.displaytestreport_enabled &&
            a.displaytestscreen_enabled && a.eventlog_enabled);
+    assert(jr_assembly407_set_touch_settings(&a, 0, 640, 0, 480,
+                                             0, 0, 0) == 1);
     assert(jr_assembly407_displaytest_screen_open(&a) == 1);
     events = jr_assembly407_eventlog_count(&a);
     stage = jr_oem407_stage(&a.oem);
