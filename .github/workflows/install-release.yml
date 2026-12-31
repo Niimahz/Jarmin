@@ -55,11 +55,13 @@ jobs:
           FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
         run: |
           sh check.sh "${STOCK_MEDIA:-stock.iso}" "${FIRMWARE_ZIP:-firmware.zip}"
-      - name: Build install package and release bundle
+      - name: Build install package, release bundle and readiness report
         working-directory: latest
         env:
           STOCK_MEDIA: ${{ inputs.stock_media || vars.JR_STOCK_MEDIA }}
           FIRMWARE_ZIP: ${{ inputs.firmware_zip || vars.JR_FIRMWARE_ZIP }}
+          JR_CI_GATE_RESULT: passed
+          JR_RELEASE_TAG: ${{ inputs.version_tag }}
         run: |
           sh make-release.sh "${STOCK_MEDIA:-stock.iso}" \
             "${FIRMWARE_ZIP:-firmware.zip}" \
@@ -134,6 +136,8 @@ jobs:
             latest/release/jarmin-4.07-release.zip
             latest/release/jarmin-407.bin
             latest/release/VERSION
+            latest/release/install-readiness.html
+            latest/release/install-readiness.md
             latest/release-summary.json
           if-no-files-found: error
       - name: Publish GitHub Release

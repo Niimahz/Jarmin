@@ -41,6 +41,8 @@
 | `validation/stock_cpu0.bin` | بلاب استوک CPU0 برای اعتبارسنجی میزبان |
 | `validation/stock_gcd.bin` | بلاب استوک GCD برای اعتبارسنجی میزبان |
 | `validation/install_validate407` | اعتبارسنج میزبان `jr_install407_load_package/validate_stock` |
+| `install-readiness.html` | گزارش آمادگی نصب HTML برای GitHub Release (manifest، CRC32/SHA-256 بخش‌ها، نتیجهٔ CI و چک‌لیست فیزیکی) |
+| `install-readiness.md` | نسخهٔ Markdown گزارش آمادگی نصب |
 
 فایل‌های `validation/` فقط برای اعتبارسنجی میزبان/بازبینی هستند و داخل
 `jarmin-4.07-release.zip` قرار نمی‌گیرند. `make-release.sh` بسته را پیش از

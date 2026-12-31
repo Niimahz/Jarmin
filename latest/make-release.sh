@@ -30,5 +30,11 @@ cc -std=c11 -Wall -Wextra -Werror -Iusb test/install_validate407.c \
     "$out_dir/validation/stock_cpu0.bin" \
     "$out_dir/validation/stock_gcd.bin"
 
+python3 -B test/install_readiness.py --release "$out_dir" \
+    --ci-result "${JR_CI_GATE_RESULT:-not-recorded}" \
+    --tag "${JR_RELEASE_TAG:-}"
+
 printf 'make-release.sh: release bundle ready at %s/jarmin-4.07-release.zip\n' \
     "$out_dir"
+printf 'make-release.sh: readiness report at %s/install-readiness.html and %s/install-readiness.md\n' \
+    "$out_dir" "$out_dir"
