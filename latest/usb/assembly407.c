@@ -227,6 +227,16 @@ static void usbtransition_clear_event(struct jr_assembly407 *a, int ok)
         eventlog_note(a, JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_ERROR, -1);
 }
 
+static void usbtransition_restore_event(struct jr_assembly407 *a, int result)
+{
+    if (!a || !a->eventlog_enabled) return;
+    if (result == JR_USBTRANSITIONREPORT407_OK)
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_OK, 0);
+    else
+        eventlog_note(a, JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_ERROR,
+                      result);
+}
+
 static int assembly_eventlog_path(const struct jr_assembly407 *a,
                                   char *out, size_t cap)
 {
@@ -4528,6 +4538,7 @@ int jr_assembly407_cold_start(struct jr_assembly407 *a,
         return fail(status, JR_ASSEMBLY407_ERR_INPUT, "assembly-input");
     clear_bytes(a, sizeof *a);
     a->ops = ops;
+    a->transition_restore_result = JR_USBTRANSITIONREPORT407_ERR_INPUT;
     a->dashboard_monitor_enabled = ops->dashboard_monitor_ms &&
         dashboard_clock_configured(ops);
     for (unsigned port = 0; port < JR_USBDIAGSCREEN407_PORTS; port++) {
@@ -5935,6 +5946,130 @@ const char *jr_assembly407_usbtransitions_message(
         !a->usbtransitionscreen.ops->touch_read)
         return "touch callback missing";
     return "ready";
+}
+
+static int transition_restore_done(struct jr_assembly407 *a, int result)
+{
+    if (a) a->transition_restore_result = result;
+    usbtransition_restore_event(a, result);
+    return result;
+}
+
+static int transition_restore_internal(struct jr_assembly407 *a)
+{
+    if (!a || !a->active)
+        return JR_USBTRANSITIONREPORT407_ERR_INPUT;
+    if (!a->usbtransitionreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path) ||
+        !a->ops->backup_open_read || !a->ops->backup_read ||
+        !a->ops->backup_close_read || !a->eventlog_enabled)
+        return transition_restore_done(a,
+            JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    char path[JR_USBTRANSITIONREPORT407_PATH_MAX];
+    if (!jr_usbtransitionreport407_path(a->ops->backup_path, path,
+                                        sizeof path))
+        return transition_restore_done(a,
+            JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    size_t declared = 0;
+    if (!platform_backup_open_read(a, path, &declared))
+        return transition_restore_done(a,
+            JR_USBTRANSITIONREPORT407_ERR_FILE);
+    if (declared > JR_USBTRANSITIONREPORT407_PACKAGE_SIZE) {
+        platform_backup_close_read(a);
+        return transition_restore_done(a,
+            JR_USBTRANSITIONREPORT407_ERR_SIZE);
+    }
+    uint8_t blob[JR_USBTRANSITIONREPORT407_PACKAGE_SIZE];
+    size_t total = 0;
+    int read_ok = 1;
+    int too_big = 0;
+    while (total < JR_USBTRANSITIONREPORT407_PACKAGE_SIZE) {
+        size_t got = 0;
+        size_t remaining =
+            JR_USBTRANSITIONREPORT407_PACKAGE_SIZE - total;
+        if (!platform_backup_read(a, blob + total, remaining, &got)) {
+            read_ok = 0;
+            break;
+        }
+        if (got == 0) break;
+        if (got > remaining) {
+            read_ok = 0;
+            break;
+        }
+        total += got;
+    }
+    if (read_ok && total == JR_USBTRANSITIONREPORT407_PACKAGE_SIZE) {
+        uint8_t extra = 0;
+        size_t got = 0;
+        if (!platform_backup_read(a, &extra, 1, &got)) read_ok = 0;
+        else if (got) too_big = 1;
+    }
+    platform_backup_close_read(a);
+    if (!read_ok)
+        return transition_restore_done(a,
+            JR_USBTRANSITIONREPORT407_ERR_FILE);
+    if (too_big ||
+        total != JR_USBTRANSITIONREPORT407_PACKAGE_SIZE)
+        return transition_restore_done(a,
+            JR_USBTRANSITIONREPORT407_ERR_SIZE);
+    struct jr_usbtransitionreport407_data data;
+    int result = jr_usbtransitionreport407_decode(blob, total, &data);
+    if (result != JR_USBTRANSITIONREPORT407_OK)
+        return transition_restore_done(a, result);
+    struct jr_eventlog407_record
+        records[JR_USBTRANSITIONSCREEN407_MAX_RECORDS];
+    clear_bytes(records, sizeof records);
+    for (unsigned i = 0; i < data.event_count; i++) {
+        const struct jr_usbtransitionreport407_event *ev =
+            &data.events[i];
+        records[i].sequence = ev->sequence;
+        records[i].timestamp = ev->have_time ? ev->timestamp : 0;
+        records[i].code = ev->code;
+        records[i].type = (uint8_t)ev->type;
+        records[i].flags =
+            ev->have_time ? JR_EVENTLOG407_FLAG_TIME : 0;
+        records[i].repeat = (uint16_t)ev->repeat;
+    }
+    int replaced = jr_eventlog407_replace_ports(
+        &a->eventlog, records, data.event_count);
+    if (replaced == JR_EVENTLOG407_REPLACE_OK)
+        result = JR_USBTRANSITIONREPORT407_OK;
+    else if (replaced == JR_EVENTLOG407_REPLACE_ERR_RANGE)
+        result = JR_USBTRANSITIONREPORT407_ERR_RANGE;
+    else if (replaced == JR_EVENTLOG407_REPLACE_ERR_STORAGE)
+        result = JR_USBTRANSITIONREPORT407_ERR_STORAGE;
+    else
+        result = JR_USBTRANSITIONREPORT407_ERR_INPUT;
+    return transition_restore_done(a, result);
+}
+
+int jr_assembly407_usbtransitions_restore(struct jr_assembly407 *a)
+{
+    if (!a || !a->active)
+        return JR_USBTRANSITIONREPORT407_ERR_INPUT;
+    return transition_restore_internal(a);
+}
+
+int jr_assembly407_usbtransitions_restore_result(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active)
+        return JR_USBTRANSITIONREPORT407_ERR_INPUT;
+    return a->transition_restore_result;
+}
+
+const char *jr_assembly407_usbtransitions_restore_message(
+    const struct jr_assembly407 *a)
+{
+    if (!a || !a->active) return "disabled";
+    if (!a->usbtransitionreport_enabled || !a->ops ||
+        !text_present(a->ops->backup_path) ||
+        !a->ops->backup_open_read || !a->ops->backup_read ||
+        !a->ops->backup_close_read)
+        return "usb not configured";
+    if (!a->eventlog_enabled) return "event log unavailable";
+    return jr_usbtransitionreport407_result_name(
+        a->transition_restore_result);
 }
 
 int jr_assembly407_eventlog_record(struct jr_assembly407 *a, unsigned type,

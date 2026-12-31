@@ -642,6 +642,180 @@ static void test_clear_ports(void)
     assert(reloaded.count == 0 && reloaded.corrupt == 0);
 }
 
+static void test_replace_ports(void)
+{
+    reset_fake();
+    ops.max_records = 8;
+    f.now = 100;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_FRONT_PORT,
+        JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    assert(log.count == 5);
+    struct jr_eventlog407_record restored[3];
+    memset(restored, 0, sizeof restored);
+    restored[0].sequence = 2;
+    restored[0].timestamp = 222;
+    restored[0].code = JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR;
+    restored[0].type = JR_EVENTLOG407_EVENT_DASHBOARD_PORT;
+    restored[0].flags = JR_EVENTLOG407_FLAG_TIME;
+    restored[0].repeat = 2;
+    restored[1].sequence = 4;
+    restored[1].timestamp = 444;
+    restored[1].code = JR_EVENTLOG407_DASHBOARD_HEALTHY;
+    restored[1].type = JR_EVENTLOG407_EVENT_FRONT_PORT;
+    restored[1].flags = JR_EVENTLOG407_FLAG_TIME;
+    restored[1].repeat = 1;
+    restored[2].sequence = 6;
+    restored[2].timestamp = 666;
+    restored[2].code = JR_EVENTLOG407_DASHBOARD_IO_ERROR;
+    restored[2].type = JR_EVENTLOG407_EVENT_DASHBOARD_PORT;
+    restored[2].flags = JR_EVENTLOG407_FLAG_TIME;
+    restored[2].repeat = 1;
+    assert(jr_eventlog407_replace_ports(NULL, restored, 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_INPUT);
+    assert(jr_eventlog407_replace_ports(&log, NULL, 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_INPUT);
+    assert(jr_eventlog407_replace_ports(
+               &log, restored, JR_EVENTLOG407_MAX_RECORDS + 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_RANGE);
+    struct jr_eventlog407_record bad = restored[0];
+    bad.type = JR_EVENTLOG407_EVENT_IPHONE_CONNECT;
+    assert(jr_eventlog407_replace_ports(&log, &bad, 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_RANGE);
+    bad = restored[0];
+    bad.repeat = 0;
+    assert(jr_eventlog407_replace_ports(&log, &bad, 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_RANGE);
+    bad = restored[0];
+    bad.sequence = 0;
+    assert(jr_eventlog407_replace_ports(&log, &bad, 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_RANGE);
+    bad = restored[0];
+    bad.flags = 0x02;
+    assert(jr_eventlog407_replace_ports(&log, &bad, 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_RANGE);
+    assert(log.count == 5);
+
+    assert(jr_eventlog407_replace_ports(&log, restored, 3) ==
+           JR_EVENTLOG407_REPLACE_OK);
+    assert(log.count == 6 && !log.dirty && log.corrupt == 0);
+    struct jr_eventlog407_record rows[8];
+    assert(jr_eventlog407_snapshot(&log, rows, 8) == 6);
+    assert(rows[0].sequence == 1 &&
+           rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[1].sequence == 2 &&
+           rows[1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[1].code == JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR);
+    assert(rows[1].timestamp == 222 && rows[1].repeat == 2 &&
+           rows[2].sequence == 3 &&
+           rows[2].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE &&
+           rows[3].sequence == 4 &&
+           rows[3].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[3].timestamp == 444 &&
+           rows[4].sequence == 5 &&
+           rows[4].type == JR_EVENTLOG407_EVENT_AUTH_RESULT &&
+           rows[5].sequence == 6 &&
+           rows[5].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[5].code == JR_EVENTLOG407_DASHBOARD_IO_ERROR &&
+           rows[5].timestamp == 666);
+    struct jr_eventlog407 reloaded;
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 6 && reloaded.corrupt == 0 &&
+           reloaded.next_sequence == 7);
+    assert(jr_eventlog407_snapshot(&reloaded, rows, 8) == 6);
+    assert(rows[1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           rows[1].repeat == 2 &&
+           rows[3].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[5].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT);
+    assert(jr_eventlog407_record(&reloaded,
+        JR_EVENTLOG407_EVENT_PND_ERROR, -5) == 1);
+    assert(reloaded.count == 7 && reloaded.next_sequence == 8);
+
+    /* Storage failure preserves the current log and reports the error. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    struct jr_eventlog407_record one;
+    memset(&one, 0, sizeof one);
+    one.sequence = 5;
+    one.code = JR_EVENTLOG407_DASHBOARD_HEALTHY;
+    one.type = JR_EVENTLOG407_EVENT_FRONT_PORT;
+    one.repeat = 1;
+    f.write_fail = 1;
+    assert(jr_eventlog407_replace_ports(&log, &one, 1) ==
+           JR_EVENTLOG407_REPLACE_ERR_STORAGE);
+    assert(log.count == 2 && log.write_errors == 1);
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 2);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT);
+    f.write_fail = 0;
+    assert(jr_eventlog407_replace_ports(&log, &one, 1) ==
+           JR_EVENTLOG407_REPLACE_OK);
+    assert(log.count == 2);
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 2);
+    assert(rows[0].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT &&
+           rows[1].type == JR_EVENTLOG407_EVENT_FRONT_PORT &&
+           rows[1].sequence == 5 && rows[1].timestamp == 0);
+
+    /* Overflow keeps the newest records within max_records. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_PND_ERROR, -5) == 1);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    struct jr_eventlog407_record two[2];
+    memset(two, 0, sizeof two);
+    two[0].sequence = 5;
+    two[0].type = JR_EVENTLOG407_EVENT_DASHBOARD_PORT;
+    two[0].code = JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR;
+    two[0].repeat = 1;
+    two[1].sequence = 6;
+    two[1].type = JR_EVENTLOG407_EVENT_FRONT_PORT;
+    two[1].code = JR_EVENTLOG407_DASHBOARD_HEALTHY;
+    two[1].repeat = 1;
+    assert(jr_eventlog407_replace_ports(&log, two, 2) ==
+           JR_EVENTLOG407_REPLACE_OK);
+    assert(log.count == 4);
+    assert(jr_eventlog407_snapshot(&log, rows, 4) == 4);
+    assert(rows[0].sequence == 2 && rows[1].sequence == 3 &&
+           rows[2].sequence == 5 && rows[3].sequence == 6);
+
+    /* Empty replacement removes all port events and persists. */
+    reset_fake();
+    ops.max_records = 4;
+    assert(jr_eventlog407_init(&log, &ops) == 0);
+    assert(jr_eventlog407_record(&log,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    assert(jr_eventlog407_replace_ports(&log, restored, 0) ==
+           JR_EVENTLOG407_REPLACE_OK);
+    assert(log.count == 0 && log.next_sequence == 1);
+    assert(jr_eventlog407_init(&reloaded, &ops) == 0);
+    assert(reloaded.count == 0 && reloaded.corrupt == 0);
+}
+
 int main(void)
 {
     test_init_validation_and_empty();
@@ -653,8 +827,9 @@ int main(void)
     test_package_export_import();
     test_clear();
     test_clear_ports();
+    test_replace_ports();
     puts("PASS eventlog407: rotation, CRC/version recovery, reboot reload, "
-         "write errors, dedup, snapshots, package export/import, clear and "
-         "port-event clear");
+         "write errors, dedup, snapshots, package export/import, clear, "
+         "port-event clear and port replacement");
     return 0;
 }

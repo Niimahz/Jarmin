@@ -19,6 +19,12 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
+static uint32_t get_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
 {
     for (size_t i = 0; i < n; i++) {
@@ -76,6 +82,17 @@ const char *jr_usbtransitionreport407_result_name(int result)
     case JR_USBTRANSITIONREPORT407_OK: return "ok";
     case JR_USBTRANSITIONREPORT407_ERR_INPUT: return "invalid-input";
     case JR_USBTRANSITIONREPORT407_ERR_FILE: return "usb-file-error";
+    case JR_USBTRANSITIONREPORT407_ERR_SIZE: return "transition-size-error";
+    case JR_USBTRANSITIONREPORT407_ERR_MAGIC:
+        return "transition-magic-mismatch";
+    case JR_USBTRANSITIONREPORT407_ERR_VERSION:
+        return "transition-version-mismatch";
+    case JR_USBTRANSITIONREPORT407_ERR_CHECKSUM:
+        return "transition-checksum-mismatch";
+    case JR_USBTRANSITIONREPORT407_ERR_RANGE:
+        return "transition-out-of-range";
+    case JR_USBTRANSITIONREPORT407_ERR_STORAGE:
+        return "transition-storage-error";
     default: return "unknown";
     }
 }
@@ -144,6 +161,60 @@ int jr_usbtransitionreport407_encode(
                        JR_USBTRANSITIONREPORT407_HEADER_SIZE);
     put_u32(out + 12, crc ^ 0xffffffffu);
     *length = JR_USBTRANSITIONREPORT407_PACKAGE_SIZE;
+    return JR_USBTRANSITIONREPORT407_OK;
+}
+
+int jr_usbtransitionreport407_decode(
+    const uint8_t *blob, size_t length,
+    struct jr_usbtransitionreport407_data *out)
+{
+    if (!blob || !out) return JR_USBTRANSITIONREPORT407_ERR_INPUT;
+    clear_bytes(out, sizeof *out);
+    if (length != JR_USBTRANSITIONREPORT407_PACKAGE_SIZE)
+        return JR_USBTRANSITIONREPORT407_ERR_SIZE;
+    if (blob[0] != 'J' || blob[1] != 'U' || blob[2] != 'T' ||
+        blob[3] != '1')
+        return JR_USBTRANSITIONREPORT407_ERR_MAGIC;
+    if (blob[4] != JR_USBTRANSITIONREPORT407_VERSION)
+        return JR_USBTRANSITIONREPORT407_ERR_VERSION;
+    if (blob[6] != JR_USBTRANSITIONSCREEN407_MAX_RECORDS)
+        return JR_USBTRANSITIONREPORT407_ERR_SIZE;
+    if (blob[7] & ~0x01u) return JR_USBTRANSITIONREPORT407_ERR_RANGE;
+    const uint8_t *body =
+        blob + JR_USBTRANSITIONREPORT407_HEADER_SIZE;
+    uint32_t crc = 0xffffffffu;
+    crc = crc32_update(crc, blob, 12);
+    crc = crc32_update(crc, body,
+                       JR_USBTRANSITIONREPORT407_PACKAGE_SIZE -
+                       JR_USBTRANSITIONREPORT407_HEADER_SIZE);
+    if (get_u32(blob + 12) != (crc ^ 0xffffffffu))
+        return JR_USBTRANSITIONREPORT407_ERR_CHECKSUM;
+    if (blob[5] >= JR_USBTRANSITIONSCREEN407_FILTER_COUNT)
+        return JR_USBTRANSITIONREPORT407_ERR_RANGE;
+    out->filter = blob[5];
+    out->have_time = blob[7] & 0x01;
+    out->checked_ms = get_u32(blob + 8);
+    unsigned count = get_u32(body);
+    if (count > JR_USBTRANSITIONSCREEN407_MAX_RECORDS)
+        return JR_USBTRANSITIONREPORT407_ERR_RANGE;
+    const uint8_t *events =
+        body + JR_USBTRANSITIONREPORT407_EVENT_COUNT_SIZE;
+    for (unsigned i = 0; i < count; i++) {
+        const uint8_t *entry =
+            events + i * JR_USBTRANSITIONREPORT407_EVENT_SIZE;
+        struct jr_usbtransitionreport407_event *ev = &out->events[i];
+        ev->sequence = get_u32(entry);
+        ev->timestamp = get_u32(entry + 4);
+        ev->have_time = entry[8] == 1 ? 1 : 0;
+        ev->type = entry[9];
+        ev->code = (int)get_u32(entry + 10);
+        ev->repeat = get_u32(entry + 14);
+        if (entry[8] > 1 || !port_event_type(ev->type) ||
+            !ev->sequence || !ev->repeat || ev->repeat > 0xffffu)
+            return JR_USBTRANSITIONREPORT407_ERR_RANGE;
+        if (!ev->have_time) ev->timestamp = 0;
+    }
+    out->event_count = count;
     return JR_USBTRANSITIONREPORT407_OK;
 }
 

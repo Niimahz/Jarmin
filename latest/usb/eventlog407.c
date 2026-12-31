@@ -485,3 +485,78 @@ int jr_eventlog407_clear_ports(struct jr_eventlog407 *log)
     log->load_errors = 0;
     return 1;
 }
+
+int jr_eventlog407_replace_ports(
+    struct jr_eventlog407 *log,
+    const struct jr_eventlog407_record *records, unsigned count)
+{
+    if (!log || !log->active || !log->ops || !log->ops->write)
+        return JR_EVENTLOG407_REPLACE_ERR_INPUT;
+    if (!records && count) return JR_EVENTLOG407_REPLACE_ERR_INPUT;
+    if (count > JR_EVENTLOG407_MAX_RECORDS)
+        return JR_EVENTLOG407_REPLACE_ERR_RANGE;
+    for (unsigned i = 0; i < count; i++) {
+        const struct jr_eventlog407_record *r = &records[i];
+        if ((r->type != JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+             r->type != JR_EVENTLOG407_EVENT_FRONT_PORT) ||
+            r->repeat < 1 || r->sequence == 0 ||
+            (r->flags & ~JR_EVENTLOG407_FLAG_TIME))
+            return JR_EVENTLOG407_REPLACE_ERR_RANGE;
+    }
+    unsigned limit = log->max_records;
+    if (limit > JR_EVENTLOG407_MAX_RECORDS)
+        limit = JR_EVENTLOG407_MAX_RECORDS;
+    struct jr_eventlog407_record
+        merged[JR_EVENTLOG407_MAX_RECORDS];
+    unsigned kept = 0;
+    for (unsigned i = 0; i < log->count && kept < limit; i++) {
+        struct jr_eventlog407_record r;
+        decode_record(record_at_const(log, i), &r);
+        if (r.type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT ||
+            r.type == JR_EVENTLOG407_EVENT_FRONT_PORT)
+            continue;
+        merged[kept++] = r;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        struct jr_eventlog407_record r = records[i];
+        if (!(r.flags & JR_EVENTLOG407_FLAG_TIME)) r.timestamp = 0;
+        unsigned pos = 0;
+        while (pos < kept && merged[pos].sequence <= r.sequence) pos++;
+        if (kept >= limit) {
+            if (r.sequence < merged[0].sequence) continue;
+            for (unsigned j = 1; j < kept; j++) merged[j - 1] = merged[j];
+            kept--;
+            if (pos) pos--;
+        }
+        for (unsigned j = kept; j > pos; j--) merged[j] = merged[j - 1];
+        merged[pos] = r;
+        kept++;
+    }
+    struct jr_eventlog407 next;
+    clear_bytes(&next, sizeof next);
+    next.max_records = log->max_records;
+    next.count = kept;
+    for (unsigned i = 0; i < kept; i++)
+        encode_record(record_at(&next, i), &merged[i]);
+    if (kept) {
+        next.next_sequence = merged[kept - 1].sequence + 1u;
+        if (!next.next_sequence) next.next_sequence = 1u;
+    } else {
+        next.next_sequence = 1;
+    }
+    write_header(&next);
+    if (!log->ops->write(log->ops->ctx, next.storage,
+                         blob_size(log->max_records))) {
+        log->write_errors++;
+        return JR_EVENTLOG407_REPLACE_ERR_STORAGE;
+    }
+    clear_bytes(log->storage, sizeof log->storage);
+    for (size_t i = 0; i < blob_size(log->max_records); i++)
+        log->storage[i] = next.storage[i];
+    log->count = kept;
+    log->next_sequence = next.next_sequence;
+    log->dirty = 0;
+    log->corrupt = 0;
+    log->load_errors = 0;
+    return JR_EVENTLOG407_REPLACE_OK;
+}

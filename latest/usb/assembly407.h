@@ -395,6 +395,7 @@ struct jr_assembly407 {
     uint32_t transition_auto_export_ms;
     unsigned transition_auto_exports, transition_auto_errors;
     unsigned transition_auto_suppressed;
+    int transition_restore_result;
     struct jr_assembly407_port_monitor
         port_monitor[JR_USBDIAGSCREEN407_PORTS];
     int idle_enabled;
@@ -662,6 +663,21 @@ int jr_assembly407_usbtransitions_screen_running(
  * unavailable" when the screen callbacks are missing, "touch callback missing"
  * when enabled without a touch callback, otherwise "ready". */
 const char *jr_assembly407_usbtransitions_message(
+    const struct jr_assembly407 *);
+/* Restore the USB port transition history from the versioned CRC32 package
+ * next to backup_path ("<backup_path>.usbtransitions") through the existing
+ * USB file read callbacks. A validated package replaces only the dashboard/
+ * front port events in the rotating log while keeping other events; invalid,
+ * incomplete, corrupted or version-mismatched packages are rejected with a
+ * specific result and leave the current history unchanged. The result is
+ * logged in the event log and neither the USB role nor OEM return changes.
+ * Returns a jr_usbtransitionreport407_result code. */
+int jr_assembly407_usbtransitions_restore(struct jr_assembly407 *);
+int jr_assembly407_usbtransitions_restore_result(
+    const struct jr_assembly407 *);
+/* Clear restore status message: "disabled", "usb not configured",
+ * "event log unavailable", "ok" or a specific package/file error name. */
+const char *jr_assembly407_usbtransitions_restore_message(
     const struct jr_assembly407 *);
 int jr_assembly407_eventlog_record(struct jr_assembly407 *, unsigned type,
                                    int code);

@@ -237,6 +237,11 @@ struct fake {
     int backup_transition_close_write_calls;
     int backup_transition_open_write_fail, backup_transition_write_fail;
     int backup_writing_transition;
+    int backup_transition_open_read_calls, backup_transition_read_calls;
+    int backup_transition_close_read_calls;
+    int backup_transition_open_read_fail, backup_transition_read_fail;
+    size_t backup_transition_read_pos;
+    int backup_reading_transition;
     int32_t thermal_temp;
     int thermal_fail;
     uint32_t thermal_now;
@@ -1210,6 +1215,16 @@ static int backup_open_read(void *ctx, const char *path, size_t *size)
     int kind = backup_path_kind(path);
     f.backup_reading_prev = kind == 1;
     f.backup_reading_log = kind == 2;
+    f.backup_reading_transition = kind == 9;
+    if (kind == 9) {
+        f.backup_transition_open_read_calls++;
+        if (f.backup_transition_open_read_fail ||
+            !f.backup_transition_present)
+            return 0;
+        f.backup_transition_read_pos = 0;
+        *size = f.backup_transition_length;
+        return 1;
+    }
     if (kind == 2) {
         f.backup_log_open_read_calls++;
         if (f.backup_log_open_read_fail || !f.backup_log_present)
@@ -1236,6 +1251,23 @@ static int backup_open_read(void *ctx, const char *path, size_t *size)
 static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 {
     assert(ctx == &f && buffer && length && cap > 0);
+    if (f.backup_reading_transition) {
+        f.backup_transition_read_calls++;
+        if (f.backup_transition_read_fail) return 0;
+        if (f.backup_transition_read_pos >= f.backup_transition_length) {
+            *length = 0;
+            return 1;
+        }
+        size_t remaining = f.backup_transition_length -
+            f.backup_transition_read_pos;
+        size_t take = remaining < cap ? remaining : cap;
+        memcpy(buffer,
+               f.backup_transition_data + f.backup_transition_read_pos,
+               take);
+        f.backup_transition_read_pos += take;
+        *length = take;
+        return 1;
+    }
     if (f.backup_reading_log) {
         f.backup_log_read_calls++;
         if (f.backup_log_read_fail) return 0;
@@ -1281,7 +1313,9 @@ static int backup_read(void *ctx, uint8_t *buffer, size_t cap, size_t *length)
 static void backup_close_read(void *ctx)
 {
     assert(ctx == &f);
-    if (f.backup_reading_log) f.backup_log_close_read_calls++;
+    if (f.backup_reading_transition)
+        f.backup_transition_close_read_calls++;
+    else if (f.backup_reading_log) f.backup_log_close_read_calls++;
     else if (f.backup_reading_prev) f.backup_prev_close_read_calls++;
     else f.backup_close_read_calls++;
 }
@@ -11663,6 +11697,306 @@ static void test_usbtransition_auto_export(void)
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 }
 
+static void fake_set_transition_package(const uint8_t *blob, size_t length)
+{
+    assert(length <= sizeof f.backup_transition_data);
+    memcpy(f.backup_transition_data, blob, length);
+    f.backup_transition_length = length;
+    f.backup_transition_present = 1;
+    f.backup_transition_read_pos = 0;
+}
+
+static int count_snapshot_type(const struct jr_eventlog407_record *rows,
+                               int count, unsigned type)
+{
+    int n = 0;
+    for (int i = 0; i < count; i++)
+        if (rows[i].type == type) n++;
+    return n;
+}
+
+static void test_usbtransitions_restore(void)
+{
+    struct jr_boot407_status st;
+    memset(&st, 0, sizeof st);
+    struct jr_eventlog407_record rows[JR_EVENTLOG407_MAX_RECORDS];
+
+    /* Valid restore replaces only port events with the package events, keeps
+     * other events, persists the merged log, logs the result and leaves USB
+     * role and OEM state untouched. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(a.usbtransitionreport_enabled && a.eventlog_enabled);
+    unsigned events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_IPHONE_CONNECT, 7) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_DASHBOARD_PORT,
+        JR_EVENTLOG407_DASHBOARD_HEALTHY) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_ROUTE_CHANGE, 2) == 1);
+    assert(jr_assembly407_eventlog_record(&a,
+        JR_EVENTLOG407_EVENT_AUTH_RESULT, 1) == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 4);
+    int stage = jr_oem407_stage(&a.oem);
+    int rear = f.rear;
+    int rear_sets = f.rear_set_calls;
+
+    struct jr_usbtransitionreport407_data data;
+    memset(&data, 0, sizeof data);
+    data.filter = JR_USBTRANSITIONSCREEN407_FILTER_ALL;
+    data.checked_ms = 4321;
+    data.have_time = 1;
+    data.event_count = 2;
+    data.events[0].sequence = 10;
+    data.events[0].timestamp = 3000;
+    data.events[0].have_time = 1;
+    data.events[0].type = JR_EVENTLOG407_EVENT_DASHBOARD_PORT;
+    data.events[0].code = JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR;
+    data.events[0].repeat = 2;
+    data.events[1].sequence = 20;
+    data.events[1].timestamp = 6000;
+    data.events[1].have_time = 1;
+    data.events[1].type = JR_EVENTLOG407_EVENT_FRONT_PORT;
+    data.events[1].code = JR_EVENTLOG407_DASHBOARD_HEALTHY;
+    data.events[1].repeat = 1;
+    uint8_t package[JR_USBTRANSITIONREPORT407_PACKAGE_SIZE];
+    size_t package_length = 0;
+    assert(jr_usbtransitionreport407_encode(&data, package,
+                                            sizeof package,
+                                            &package_length) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(package_length == JR_USBTRANSITIONREPORT407_PACKAGE_SIZE);
+    fake_set_transition_package(package, package_length);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(jr_assembly407_usbtransitions_restore_result(&a) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "ok"));
+    assert(f.backup_transition_open_read_calls == 1 &&
+           f.backup_transition_read_calls >= 1 &&
+           f.backup_transition_close_read_calls == 1);
+    assert(jr_assembly407_eventlog_count(&a) == events + 6);
+    int count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                                 JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 6);
+    for (int i = 1; i < count; i++)
+        assert(rows[i - 1].sequence < rows[i].sequence);
+    assert(rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_OK &&
+           rows[count - 1].code == 0);
+    assert(count_snapshot_type(rows, count,
+                               JR_EVENTLOG407_EVENT_DASHBOARD_PORT) == 1 &&
+           count_snapshot_type(rows, count,
+                               JR_EVENTLOG407_EVENT_FRONT_PORT) == 1);
+    int restored_dash = 0, restored_front = 0, nonports = 0;
+    for (int i = 0; i < count; i++) {
+        if (rows[i].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT) {
+            assert(rows[i].sequence == 10 &&
+                   rows[i].code == JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR &&
+                   rows[i].timestamp == 3000 && rows[i].repeat == 2 &&
+                   (rows[i].flags & JR_EVENTLOG407_FLAG_TIME));
+            restored_dash = 1;
+        } else if (rows[i].type == JR_EVENTLOG407_EVENT_FRONT_PORT) {
+            assert(rows[i].sequence == 20 &&
+                   rows[i].code == JR_EVENTLOG407_DASHBOARD_HEALTHY &&
+                   rows[i].timestamp == 6000 && rows[i].repeat == 1 &&
+                   (rows[i].flags & JR_EVENTLOG407_FLAG_TIME));
+            restored_front = 1;
+        } else if (rows[i].type == JR_EVENTLOG407_EVENT_IPHONE_CONNECT ||
+                   rows[i].type == JR_EVENTLOG407_EVENT_ROUTE_CHANGE ||
+                   rows[i].type == JR_EVENTLOG407_EVENT_AUTH_RESULT) {
+            nonports++;
+        }
+    }
+    assert(restored_dash && restored_front && nonports == 3);
+    assert(f.eventlog_length >= JR_EVENTLOG407_HEADER_SIZE &&
+           ((unsigned)f.eventlog_blob[8] |
+            ((unsigned)f.eventlog_blob[9] << 8)) ==
+               (unsigned)count);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+
+    /* Invalid packages are rejected with specific messages and leave the
+     * restored port history untouched. */
+    uint8_t bad[JR_USBTRANSITIONREPORT407_PACKAGE_SIZE];
+    memcpy(bad, package, package_length);
+    fake_set_transition_package(bad, package_length - 1);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_SIZE);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "transition-size-error"));
+    f.backup_transition_open_read_fail = 1;
+    fake_set_transition_package(package, package_length);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_FILE);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "usb-file-error"));
+    f.backup_transition_open_read_fail = 0;
+    fake_set_transition_package(package, package_length);
+    f.backup_transition_read_fail = 1;
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_FILE);
+    f.backup_transition_read_fail = 0;
+    fake_set_transition_package(package, package_length);
+    f.backup_transition_length = package_length + 1;
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_SIZE);
+    memcpy(bad, package, package_length);
+    bad[0] = 'K';
+    fake_set_transition_package(bad, package_length);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_MAGIC);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "transition-magic-mismatch"));
+    memcpy(bad, package, package_length);
+    bad[4] = JR_USBTRANSITIONREPORT407_VERSION + 1;
+    fake_set_transition_package(bad, package_length);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_VERSION);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "transition-version-mismatch"));
+    memcpy(bad, package, package_length);
+    bad[package_length - 1] ^= 0x40;
+    fake_set_transition_package(bad, package_length);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_CHECKSUM);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "transition-checksum-mismatch"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_ERROR &&
+           rows[count - 1].code ==
+               JR_USBTRANSITIONREPORT407_ERR_CHECKSUM);
+    int still_dash = 0, still_front = 0;
+    for (int i = 0; i < count; i++) {
+        if (rows[i].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT)
+            still_dash = rows[i].sequence == 10 &&
+                rows[i].code == JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR &&
+                rows[i].repeat == 2;
+        if (rows[i].type == JR_EVENTLOG407_EVENT_FRONT_PORT)
+            still_front = rows[i].sequence == 20 &&
+                rows[i].code == JR_EVENTLOG407_DASHBOARD_HEALTHY;
+    }
+    assert(still_dash && still_front);
+
+    /* Event-log storage failure returns a storage error and the later valid
+     * restore still succeeds; USB and OEM state remain unchanged. */
+    fake_set_transition_package(package, package_length);
+    f.eventlog_write_fail = 1;
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_STORAGE);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "transition-storage-error"));
+    f.eventlog_write_fail = 0;
+    fake_set_transition_package(package, package_length);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(jr_assembly407_usbtransitions_restore_result(&a) ==
+           JR_USBTRANSITIONREPORT407_OK &&
+           !strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "ok"));
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           f.usb_drains == 0 && f.usb_restores == 0 &&
+           !f.usb_board_dev.owned);
+    assert(f.rear == rear && f.rear_set_calls == rear_sets &&
+           jr_oem407_stage(&a.oem) == stage);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing backup path reports the clear message, logs the error result
+     * and leaves USB and OEM state intact. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_path = "";
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.usbtransitionreport_enabled && a.eventlog_enabled);
+    events = jr_assembly407_eventlog_count(&a);
+    stage = jr_oem407_stage(&a.oem);
+    rear = f.rear;
+    rear_sets = f.rear_set_calls;
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(jr_assembly407_usbtransitions_restore_result(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "usb not configured"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_ERROR &&
+           rows[count - 1].code ==
+               JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(f.usb_cfg_writes == 0 && f.usb_pulls == 0 &&
+           !f.usb_board_dev.owned &&
+           jr_oem407_stage(&a.oem) == stage &&
+           f.rear == rear && f.rear_set_calls == rear_sets);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Missing USB file callbacks report the clear message and log result. */
+    reset_env();
+    setup_backup_screen_ops();
+    setup_usb_board_ops(11);
+    ops.eventlog_read = eventlog_read;
+    ops.eventlog_write = eventlog_write;
+    ops.backup_open_write = NULL;
+    ops.backup_write = NULL;
+    ops.backup_close_write = NULL;
+    ops.backup_open_read = NULL;
+    ops.backup_read = NULL;
+    ops.backup_close_read = NULL;
+    ops.backup_path = NULL;
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.backup_enabled && !a.usbtransitionreport_enabled);
+    events = jr_assembly407_eventlog_count(&a);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "usb not configured"));
+    count = jr_assembly407_eventlog_snapshot(&a, rows,
+                                             JR_EVENTLOG407_MAX_RECORDS);
+    assert(count == (int)events + 1 &&
+           rows[count - 1].type ==
+               JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_ERROR);
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+
+    /* Missing event log reports that explicitly; inactive calls are safe. */
+    reset_env();
+    setup_backup_screen_ops();
+    f.display_now = 1000;
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(!a.eventlog_enabled && a.usbtransitionreport_enabled);
+    assert(jr_assembly407_usbtransitions_restore(&a) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(&a),
+                   "event log unavailable"));
+    assert(jr_assembly407_shutdown(&a) == 0);
+    assert(jr_assembly407_usbtransitions_restore(NULL) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(jr_assembly407_usbtransitions_restore_result(NULL) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(!strcmp(jr_assembly407_usbtransitions_restore_message(NULL),
+                   "disabled"));
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
+}
+
 static void test_dashboard_monitor(void)
 {
     struct jr_boot407_status st;
@@ -12112,6 +12446,7 @@ int main(void)
     test_usbtransition_report_export();
     test_usbtransition_clear();
     test_usbtransition_auto_export();
+    test_usbtransitions_restore();
     test_dashboard_monitor();
     test_eventlog_integration();
     test_eventlog_backup_restore();

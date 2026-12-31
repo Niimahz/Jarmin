@@ -25,7 +25,13 @@ enum {
 enum jr_usbtransitionreport407_result {
     JR_USBTRANSITIONREPORT407_OK = 0,
     JR_USBTRANSITIONREPORT407_ERR_INPUT = -1,
-    JR_USBTRANSITIONREPORT407_ERR_FILE = -2
+    JR_USBTRANSITIONREPORT407_ERR_FILE = -2,
+    JR_USBTRANSITIONREPORT407_ERR_SIZE = -3,
+    JR_USBTRANSITIONREPORT407_ERR_MAGIC = -4,
+    JR_USBTRANSITIONREPORT407_ERR_VERSION = -5,
+    JR_USBTRANSITIONREPORT407_ERR_CHECKSUM = -6,
+    JR_USBTRANSITIONREPORT407_ERR_RANGE = -7,
+    JR_USBTRANSITIONREPORT407_ERR_STORAGE = -8
 };
 
 struct jr_usbtransitionreport407_event {
@@ -69,6 +75,11 @@ int jr_usbtransitionreport407_path(const char *backup_path, char *out,
 int jr_usbtransitionreport407_encode(
     const struct jr_usbtransitionreport407_data *data, uint8_t *out,
     size_t cap, size_t *length);
+/* Validate a versioned CRC32 transition report package (size, magic,
+ * version, header fields, CRC32 and event fields) and decode it. */
+int jr_usbtransitionreport407_decode(
+    const uint8_t *blob, size_t length,
+    struct jr_usbtransitionreport407_data *out);
 int jr_usbtransitionreport407_export(
     struct jr_usbtransitionreport407 *,
     const struct jr_usbtransitionreport407_data *, const char *path);

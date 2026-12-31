@@ -34,6 +34,13 @@ enum jr_eventlog407_package_result {
     JR_EVENTLOG407_PACKAGE_ERR_STORAGE = -7
 };
 
+enum jr_eventlog407_replace_result {
+    JR_EVENTLOG407_REPLACE_OK = 0,
+    JR_EVENTLOG407_REPLACE_ERR_INPUT = -1,
+    JR_EVENTLOG407_REPLACE_ERR_RANGE = -2,
+    JR_EVENTLOG407_REPLACE_ERR_STORAGE = -3
+};
+
 enum jr_eventlog407_type {
     JR_EVENTLOG407_EVENT_IPHONE_CONNECT = 1,
     JR_EVENTLOG407_EVENT_IPHONE_DISCONNECT = 2,
@@ -76,7 +83,9 @@ enum jr_eventlog407_type {
     JR_EVENTLOG407_EVENT_USBTRANSITION_REPORT_ERROR = 39,
     JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_OK = 40,
     JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_ERROR = 41,
-    JR_EVENTLOG407_EVENT_MAX = JR_EVENTLOG407_EVENT_USBTRANSITION_CLEAR_ERROR
+    JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_OK = 42,
+    JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_ERROR = 43,
+    JR_EVENTLOG407_EVENT_MAX = JR_EVENTLOG407_EVENT_USBTRANSITION_RESTORE_ERROR
 };
 
 enum jr_eventlog407_dashboard_code {
@@ -158,4 +167,12 @@ int jr_eventlog407_clear(struct jr_eventlog407 *);
  * order and persist the remaining log with a fresh checksum. Returns 1 on
  * success, 0 on storage write failure (the current log is preserved). */
 int jr_eventlog407_clear_ports(struct jr_eventlog407 *);
+/* Replace the dashboard/front port event records with the provided port
+ * records, keeping all other events in order and persisting the merged log.
+ * Records are kept ordered by sequence; when the merged log exceeds
+ * max_records the newest records are kept. Returns a replace result; storage
+ * failure leaves the current log unchanged. */
+int jr_eventlog407_replace_ports(struct jr_eventlog407 *,
+                                 const struct jr_eventlog407_record *,
+                                 unsigned count);
 #endif

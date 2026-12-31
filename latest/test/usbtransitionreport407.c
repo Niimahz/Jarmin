@@ -74,6 +74,25 @@ static uint32_t get_u32(const uint8_t *p)
         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+    p[2] = (uint8_t)((v >> 16) & 0xff);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void fix_crc(uint8_t *blob)
+{
+    uint32_t crc = 0xffffffffu;
+    crc = crc32_bytes(crc, blob, 12);
+    crc = crc32_bytes(
+        crc, blob + JR_USBTRANSITIONREPORT407_HEADER_SIZE,
+        JR_USBTRANSITIONREPORT407_PACKAGE_SIZE -
+            JR_USBTRANSITIONREPORT407_HEADER_SIZE);
+    put_u32(blob + 12, crc ^ 0xffffffffu);
+}
+
 static void fill_data(struct jr_usbtransitionreport407_data *data)
 {
     memset(data, 0, sizeof *data);
@@ -280,13 +299,159 @@ static void test_invalid_and_file_errors(void)
            JR_USBTRANSITIONREPORT407_ERR_INPUT);
 }
 
+static void test_decode_package(void)
+{
+    reset_fake();
+    assert(jr_usbtransitionreport407_init(&report, &ops) == 0);
+    struct jr_usbtransitionreport407_data data;
+    fill_data(&data);
+    uint8_t blob[JR_USBTRANSITIONREPORT407_PACKAGE_SIZE];
+    size_t length = 0;
+    assert(jr_usbtransitionreport407_encode(&data, blob, sizeof blob,
+                                            &length) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(length == JR_USBTRANSITIONREPORT407_PACKAGE_SIZE);
+    struct jr_usbtransitionreport407_data out;
+    assert(jr_usbtransitionreport407_decode(blob, length, &out) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(out.filter == JR_USBTRANSITIONSCREEN407_FILTER_DASHBOARD &&
+           out.checked_ms == 0x11223344u && out.have_time &&
+           out.event_count == 2);
+    assert(out.events[0].sequence == 5 &&
+           out.events[0].timestamp == 2000 && out.events[0].have_time &&
+           out.events[0].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           out.events[0].code ==
+               JR_EVENTLOG407_DASHBOARD_ROUTE_ERROR &&
+           out.events[0].repeat == 2);
+    assert(out.events[1].sequence == 8 &&
+           out.events[1].timestamp == 5000 && out.events[1].have_time &&
+           out.events[1].type == JR_EVENTLOG407_EVENT_DASHBOARD_PORT &&
+           out.events[1].code == JR_EVENTLOG407_DASHBOARD_HEALTHY &&
+           out.events[1].repeat == 1);
+    assert(jr_usbtransitionreport407_decode(NULL, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(jr_usbtransitionreport407_decode(blob, length, NULL) ==
+           JR_USBTRANSITIONREPORT407_ERR_INPUT);
+    assert(jr_usbtransitionreport407_decode(blob, length - 1, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_SIZE);
+    assert(jr_usbtransitionreport407_decode(blob, length + 1, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_SIZE);
+
+    uint8_t bad[JR_USBTRANSITIONREPORT407_PACKAGE_SIZE];
+    memcpy(bad, blob, length);
+    bad[0] = 'K';
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_MAGIC);
+    memcpy(bad, blob, length);
+    bad[4] = JR_USBTRANSITIONREPORT407_VERSION + 1;
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_VERSION);
+    memcpy(bad, blob, length);
+    bad[6] = JR_USBTRANSITIONSCREEN407_MAX_RECORDS - 1;
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_SIZE);
+    memcpy(bad, blob, length);
+    bad[length - 1] ^= 0x20;
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_CHECKSUM);
+    memcpy(bad, blob, length);
+    bad[12] ^= 0x01;
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_CHECKSUM);
+
+    const size_t body = JR_USBTRANSITIONREPORT407_HEADER_SIZE;
+    const size_t e0 =
+        body + JR_USBTRANSITIONREPORT407_EVENT_COUNT_SIZE;
+    memcpy(bad, blob, length);
+    bad[5] = JR_USBTRANSITIONSCREEN407_FILTER_COUNT;
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+    memcpy(bad, blob, length);
+    bad[7] = 0x02;
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+    memcpy(bad, blob, length);
+    put_u32(bad + body,
+            JR_USBTRANSITIONSCREEN407_MAX_RECORDS + 1);
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+    memcpy(bad, blob, length);
+    bad[e0 + 9] = JR_EVENTLOG407_EVENT_IPHONE_CONNECT;
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+    memcpy(bad, blob, length);
+    put_u32(bad + e0 + 14, 0);
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+    memcpy(bad, blob, length);
+    put_u32(bad + e0 + 14, 0x10000u);
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+    memcpy(bad, blob, length);
+    put_u32(bad + e0, 0);
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+    memcpy(bad, blob, length);
+    bad[e0 + 8] = 2;
+    fix_crc(bad);
+    assert(jr_usbtransitionreport407_decode(bad, length, &out) ==
+           JR_USBTRANSITIONREPORT407_ERR_RANGE);
+
+    /* No-time records reset timestamps to zero when decoded. */
+    memset(&data, 0, sizeof data);
+    data.filter = JR_USBTRANSITIONSCREEN407_FILTER_ALL;
+    data.event_count = 1;
+    data.events[0].sequence = 3;
+    data.events[0].timestamp = 777;
+    data.events[0].have_time = 0;
+    data.events[0].type = JR_EVENTLOG407_EVENT_FRONT_PORT;
+    data.events[0].code = JR_EVENTLOG407_DASHBOARD_HEALTHY;
+    data.events[0].repeat = 1;
+    assert(jr_usbtransitionreport407_encode(&data, blob, sizeof blob,
+                                            &length) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(jr_usbtransitionreport407_decode(blob, length, &out) ==
+           JR_USBTRANSITIONREPORT407_OK);
+    assert(out.have_time == 0 && out.event_count == 1 &&
+           out.events[0].have_time == 0 &&
+           out.events[0].timestamp == 0 &&
+           out.events[0].type == JR_EVENTLOG407_EVENT_FRONT_PORT);
+
+    assert(!strcmp(jr_usbtransitionreport407_result_name(
+                       JR_USBTRANSITIONREPORT407_ERR_SIZE),
+                   "transition-size-error"));
+    assert(!strcmp(jr_usbtransitionreport407_result_name(
+                       JR_USBTRANSITIONREPORT407_ERR_MAGIC),
+                   "transition-magic-mismatch"));
+    assert(!strcmp(jr_usbtransitionreport407_result_name(
+                       JR_USBTRANSITIONREPORT407_ERR_VERSION),
+                   "transition-version-mismatch"));
+    assert(!strcmp(jr_usbtransitionreport407_result_name(
+                       JR_USBTRANSITIONREPORT407_ERR_CHECKSUM),
+                   "transition-checksum-mismatch"));
+    assert(!strcmp(jr_usbtransitionreport407_result_name(
+                       JR_USBTRANSITIONREPORT407_ERR_RANGE),
+                   "transition-out-of-range"));
+    assert(!strcmp(jr_usbtransitionreport407_result_name(
+                       JR_USBTRANSITIONREPORT407_ERR_STORAGE),
+                   "transition-storage-error"));
+}
+
 int main(void)
 {
     test_path_and_init();
     test_export_package();
     test_invalid_and_file_errors();
+    test_decode_package();
     puts("PASS usbtransitionreport407: versioned CRC32 USB transition "
-         "history report path, filtered event fields, USB file failures and "
-         "result counters");
+         "history report path, filtered event fields, package decode and "
+         "validation, USB file failures and result counters");
     return 0;
 }
