@@ -641,6 +641,7 @@ static void test_fault_points_and_restart(void)
         unsigned limit = kind == 0 ? erase_ops : write_ops;
         for (unsigned at = 1; at <= limit; at++) {
             install_trial();
+            fake.erase_calls = fake.write_calls = 0;
             if (kind == 0)
                 fake.fail_erase_at = (int)at;
             else if (kind == 1)

@@ -5115,23 +5115,33 @@ static int prepare_identity(struct jr_assembly407 *a,
         cfg.ops = ops->identity_files;
         cfg.certificate_path = ops->identity_certificate_path;
         cfg.key_path = ops->identity_key_path;
-        if (jr_apple_auth407_init(&a->apple_auth, &cfg) !=
-            JR_APPLE_AUTH407_OK)
-            return 0;
+        a->identity_file_mode = 1;
+        int rc = jr_apple_auth407_init(&a->apple_auth, &cfg);
+        a->identity_error = rc;
+        if (rc != JR_APPLE_AUTH407_OK) {
+            a->apple_auth_enabled = 0;
+            a->identity_loaded = 0;
+            return 1;
+        }
         a->apple_auth_enabled = 1;
+        a->identity_loaded = 1;
         return 1;
     }
-    return jr_identity407_init(&a->identity, ops->certificate,
-                               ops->certificate_length, ops->signer,
-                               ops->signer_ctx) == 0;
+    int rc = jr_identity407_init(&a->identity, ops->certificate,
+                                 ops->certificate_length, ops->signer,
+                                 ops->signer_ctx);
+    a->identity_error = rc;
+    a->identity_loaded = rc == 0 ? 1 : 0;
+    return rc == 0;
 }
 
 static const struct rhb_identity *active_identity(
     const struct jr_assembly407 *a)
 {
     if (!a) return NULL;
-    if (a->apple_auth_enabled)
-        return jr_apple_auth407_identity(&a->apple_auth);
+    if (a->identity_file_mode)
+        return a->apple_auth_enabled ?
+            jr_apple_auth407_identity(&a->apple_auth) : NULL;
     return jr_identity407_identity(&a->identity);
 }
 
@@ -5144,7 +5154,7 @@ static int prepare_bridge(struct jr_assembly407 *a,
         !ops->audio_reset) return 0;
     const struct rhb_net *net = jr_net407_net(&a->net);
     const struct rhb_identity *id = active_identity(a);
-    if (!net || !id) return 0;
+    if (!net) return 0;
     struct jr_bridge407_ops *o = &a->bridge_ops;
     o->ctx = a;
     o->state_dir = ops->state_dir;
@@ -5155,7 +5165,8 @@ static int prepare_bridge(struct jr_assembly407 *a,
     o->close_phone = bridge_close_phone;
     o->preflight = bridge_preflight;
     copy_net(&o->net, net);
-    copy_identity(&o->identity, id);
+    clear_bytes(&o->identity, sizeof o->identity);
+    if (id) copy_identity(&o->identity, id);
     o->present_rgb565 = platform_present;
     o->open_pcm16 = bridge_open_pcm16;
     o->write_pcm16 = bridge_write_pcm16;
@@ -5406,6 +5417,44 @@ const struct rhb_bridge_v1 *jr_assembly407_bridge(
 int jr_assembly407_booted(const struct jr_assembly407 *a)
 {
     return a && a->active && a->booted ? 1 : 0;
+}
+
+int jr_assembly407_identity_loaded(const struct jr_assembly407 *a)
+{
+    return a && a->identity_loaded ? 1 : 0;
+}
+
+int jr_assembly407_identity_error(const struct jr_assembly407 *a)
+{
+    if (!a) return JR_APPLE_AUTH407_ERR_INPUT;
+    return a->identity_error;
+}
+
+int jr_assembly407_identity_probe(
+    struct jr_assembly407 *a,
+    struct jr_assembly407_identity_diagnostic *out)
+{
+    if (!a || !out) return 0;
+    clear_bytes(out, sizeof *out);
+    if (!a->identity_file_mode || !a->ops || !a->ops->identity_files)
+        return 0;
+    out->configured = 1;
+    struct jr_apple_auth407_config cfg;
+    cfg.ops = a->ops->identity_files;
+    cfg.certificate_path = a->ops->identity_certificate_path;
+    cfg.key_path = a->ops->identity_key_path;
+    int rc = jr_apple_auth407_init(&a->identity_probe, &cfg);
+    out->error = rc;
+    if (rc == JR_APPLE_AUTH407_OK) {
+        const struct rhb_identity *id =
+            jr_apple_auth407_identity(&a->identity_probe);
+        out->loaded = 1;
+        out->protocol_major = id && id->protocol_major ?
+            id->protocol_major(id->ctx) : 0;
+        out->certificate_length = a->identity_probe.certificate_length;
+    }
+    clear_bytes(&a->identity_probe, sizeof a->identity_probe);
+    return 1;
 }
 
 int jr_assembly407_mic_read(struct jr_assembly407 *a, int16_t *samples,

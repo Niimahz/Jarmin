@@ -502,7 +502,11 @@ struct jr_assembly407 {
     struct jr_net407 net;
     struct jr_identity407 identity;
     struct jr_apple_auth407 apple_auth;
+    struct jr_apple_auth407 identity_probe;
+    int identity_file_mode;
     int apple_auth_enabled;
+    int identity_loaded;
+    int identity_error;
     struct jr_button407 button;
     struct jr_settings407 settings;
     struct jr_calibration407 calibration;
@@ -589,6 +593,26 @@ int jr_assembly407_cold_start(struct jr_assembly407 *,
 int jr_assembly407_shutdown(struct jr_assembly407 *);
 const struct rhb_bridge_v1 *jr_assembly407_bridge(const struct jr_assembly407 *);
 int jr_assembly407_booted(const struct jr_assembly407 *);
+/* Apple identity status. Missing or invalid identity files configure an
+ * OEM-functional boot with no authorized identity instead of failing
+ * assembly-identity; raw certificate/signer mode keeps its strict contract.
+ * Returns 1 only when a valid identity is active, and the last load error
+ * (JR_APPLE_AUTH407_OK or negative) in identity_error(). */
+int jr_assembly407_identity_loaded(const struct jr_assembly407 *);
+int jr_assembly407_identity_error(const struct jr_assembly407 *);
+struct jr_assembly407_identity_diagnostic {
+    int configured;
+    int loaded;
+    int error;
+    int protocol_major;
+    size_t certificate_length;
+};
+/* Read-only probe of the configured manual Apple identity files. Re-reads and
+ * validates them through identity_files without changing the active identity,
+ * starting CarPlay, touching USB/display/OEM state or logging. Returns 1 when
+ * a probe ran, 0 when identity_files is not configured or input is invalid. */
+int jr_assembly407_identity_probe(struct jr_assembly407 *,
+                                  struct jr_assembly407_identity_diagnostic *);
 int jr_assembly407_mic_read(struct jr_assembly407 *, int16_t *, size_t,
                             size_t *, uint32_t *);
 int jr_assembly407_button_update(struct jr_assembly407 *, uint32_t now_ms);

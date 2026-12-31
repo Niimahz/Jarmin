@@ -208,6 +208,28 @@ static int fake_preflight(void *ctx)
     return 1;
 }
 
+static int fake_install_boot_info(void *ctx,
+                                  struct jr_assembly407_install_boot_info *out)
+{
+    assert(ctx == &f && out);
+    out->valid = 1;
+    out->active_slot = 1;
+    out->state = 1;
+    out->boot_attempts = 2;
+    out->boot_limit = 3;
+    out->garmin_version = 407;
+    out->radio_release = 500007;
+    return 1;
+}
+
+static int fake_install_action(void *ctx, int action)
+{
+    assert(ctx == &f);
+    f.route_calls++;
+    f.route_slot = (unsigned)action;
+    return 0;
+}
+
 static int fake_audio_config(void *ctx, int rate, int channels, int format)
 {
     assert(ctx == &f);
@@ -857,6 +879,31 @@ static void test_full_connection(void)
     assert(profile.board.board.acquire(&profile.board, 1, 1) == -1);
     assert(profile.board.board.finish(&profile.board) == 0);
     assert(profile.board.owned == 0);
+
+    /* Optional install callbacks are forwarded with the provider context;
+     * leaving them unset keeps them null. */
+    assert(ops->install_boot_info == NULL && ops->install_action == NULL);
+    struct jr_boardprofile407_config install_cfg = cfg;
+    install_cfg.install_boot_info = fake_install_boot_info;
+    install_cfg.install_action = fake_install_action;
+    struct jr_boardprofile407 install_profile;
+    assert(jr_boardprofile407_init(&install_profile, &install_cfg) ==
+           JR_BOARDPROFILE407_OK);
+    const struct jr_assembly407_ops *iops =
+        jr_boardprofile407_ops(&install_profile);
+    assert(iops && iops->install_boot_info && iops->install_action);
+    struct jr_assembly407_install_boot_info boot_info;
+    memset(&boot_info, 0, sizeof boot_info);
+    assert(iops->install_boot_info(iops->ctx, &boot_info) == 1 &&
+           boot_info.valid && boot_info.active_slot == 1 &&
+           boot_info.state == 1 && boot_info.boot_attempts == 2 &&
+           boot_info.boot_limit == 3 && boot_info.garmin_version == 407 &&
+           boot_info.radio_release == 500007);
+    int actions = f.route_calls;
+    assert(iops->install_action(iops->ctx,
+                                JR_ASSEMBLY407_INSTALL_ACTION_INSTALL) == 0);
+    assert(f.route_calls == actions + 1 && f.route_slot ==
+           JR_ASSEMBLY407_INSTALL_ACTION_INSTALL);
 
     /* The provider may supply the 16-bit window through either a register
      * pointer or the read16/write16 callback pair. */

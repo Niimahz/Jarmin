@@ -5231,6 +5231,8 @@ static void test_identity_files(void)
     struct jr_boot407_status st;
     memset(&st, 0, sizeof st);
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_identity_loaded(&a) == 1 &&
+           jr_assembly407_identity_error(&a) == JR_APPLE_AUTH407_OK);
     const struct rhb_bridge_v1 *base = jr_assembly407_bridge(&a);
     assert(base && base->identity.certificate && base->identity.sign_digest);
     uint8_t cert[36];
@@ -5242,16 +5244,89 @@ static void test_identity_files(void)
            == 1 && f.signer_calls == 0);
     assert(jr_assembly407_shutdown(&a) == 0);
 
+    /* Missing Apple key no longer prevents OEM boot: the assembly boots with
+     * no authorized identity, identity callbacks report unavailable and OEM
+     * display/USB/rear-camera state is untouched. */
     reset_env();
+    files.calls = 0;
     files.missing_key = 1;
     ops.identity_files = &file_ops;
     ops.identity_certificate_path = "project/identity/cert.der";
     ops.identity_key_path = "/usb/identity/apple-key.hex";
     memset(&st, 0, sizeof st);
-    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) ==
-           JR_ASSEMBLY407_ERR_IDENTITY);
-    assert(st.stage_name && !strcmp(st.stage_name, "assembly-identity"));
-    assert(!jr_assembly407_booted(&a));
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(st.result == 0 && st.stage == JR_BOOT407_STAGE_READY);
+    assert(jr_assembly407_booted(&a));
+    assert(!jr_assembly407_identity_loaded(&a) &&
+           jr_assembly407_identity_error(&a) ==
+               JR_APPLE_AUTH407_ERR_KEY_MISSING);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM &&
+           !jr_bridge407_display_owned(&a.bridge) &&
+           f.display_allowed_calls == 0 && f.rear_set_calls == 0 &&
+           f.bluetooth_set_calls == 0 && f.pcm_open_calls == 0);
+    base = jr_assembly407_bridge(&a);
+    assert(base && base->identity.protocol_major &&
+           base->identity.certificate && base->identity.sign_digest);
+    assert(base->identity.protocol_major(base->identity.ctx) == 0);
+    assert(base->identity.certificate(base->identity.ctx, cert, sizeof cert)
+           == 0);
+    assert(base->identity.sign_digest(base->identity.ctx, digest, signature)
+           == 0);
+
+    /* Read-only probe reports the missing key, then the valid files after the
+     * key appears, without starting CarPlay or changing active identity/OEM
+     * state and without touching USB or display ownership. */
+    struct jr_assembly407_identity_diagnostic diag;
+    assert(jr_assembly407_identity_probe(NULL, &diag) == 0);
+    assert(jr_assembly407_identity_probe(&a, NULL) == 0);
+    unsigned reads = files.calls;
+    int prepares = prepare_calls, starts = start_calls;
+    int cfg_writes = f.usb_cfg_writes, pulls = f.usb_pulls;
+    int drains = f.usb_drains, restores = f.usb_restores;
+    assert(jr_assembly407_identity_probe(&a, &diag) == 1);
+    assert(diag.configured && !diag.loaded &&
+           diag.error == JR_APPLE_AUTH407_ERR_KEY_MISSING &&
+           diag.protocol_major == 0 && diag.certificate_length == 0);
+    assert(files.calls > reads);
+    assert(jr_assembly407_identity_probe(&a, &diag) == 1);
+    files.missing_key = 0;
+    reads = files.calls;
+    assert(jr_assembly407_identity_probe(&a, &diag) == 1);
+    assert(diag.configured && diag.loaded &&
+           diag.error == JR_APPLE_AUTH407_OK &&
+           diag.protocol_major == 3 &&
+           diag.certificate_length == sizeof auth_test_cert);
+    assert(files.calls > reads);
+    assert(prepare_calls == prepares && start_calls == starts);
+    assert(f.usb_cfg_writes == cfg_writes && f.usb_pulls == pulls &&
+           f.usb_drains == drains && f.usb_restores == restores);
+    assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM &&
+           !jr_bridge407_display_owned(&a.bridge));
+    assert(!jr_assembly407_identity_loaded(&a) &&
+           jr_assembly407_identity_error(&a) ==
+               JR_APPLE_AUTH407_ERR_KEY_MISSING);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* With both files present the restarted assembly loads the identity. */
+    reset_env();
+    ops.identity_files = &file_ops;
+    ops.identity_certificate_path = "project/identity/cert.der";
+    ops.identity_key_path = "/usb/identity/apple-key.hex";
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    assert(jr_assembly407_identity_loaded(&a) == 1 &&
+           jr_assembly407_identity_error(&a) == JR_APPLE_AUTH407_OK);
+    assert(jr_assembly407_shutdown(&a) == 0);
+
+    /* Raw certificate/signer mode still rejects missing identity fields and
+     * reports that the file probe is not configured. */
+    reset_env();
+    memset(&st, 0, sizeof st);
+    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
+    memset(&diag, 0xff, sizeof diag);
+    assert(jr_assembly407_identity_probe(&a, &diag) == 0);
+    assert(diag.configured == 0 && diag.loaded == 0);
+    assert(jr_assembly407_shutdown(&a) == 0);
 }
 
 static void test_selftest_screen(void)
