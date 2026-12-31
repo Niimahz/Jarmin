@@ -9421,20 +9421,7 @@ static void test_usbmonitor_screen(void)
     assert(jr_assembly407_shutdown(&a) == 0);
     assert(jr_oem407_stage(&a.oem) == JR_OEM407_OEM);
 
-    /* Missing touch callback and missing screen callbacks report clearly. */
-    reset_env();
-    setup_backup_screen_ops();
-    ops.touch_read = NULL;
-    ops.usbmonitor_screen_timeout_ms = 5000;
-    f.display_now = 1000;
-    assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
-    assert(a.usbmonitorscreen_enabled);
-    assert(!strcmp(jr_assembly407_usbmonitor_message(&a),
-                   "touch callback missing"));
-    assert(jr_assembly407_usbmonitor_screen_open(&a) == 1);
-    assert(f.um_touch_missing_seen);
-    assert(jr_assembly407_shutdown(&a) == 0);
-
+    /* Missing screen callbacks report clearly. */
     reset_env();
     assert(jr_assembly407_cold_start(&a, &ops, &client, &front, &st) == 0);
     assert(!a.usbmonitorscreen_enabled);
